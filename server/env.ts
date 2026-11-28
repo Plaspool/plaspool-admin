@@ -11,6 +11,7 @@ const Schema = z
   .object({
     DB_BACKEND: z.enum(['postgres', 'mongo']).default('postgres'),
     DATABASE_URL: z.string().trim().default(''),
+    DATABASE_URL_DIRECT: z.string().trim().default(''),
     MONGODB_URI: z.string().trim().default(''),
     MONGODB_DB: z.string().trim().default(''),
     SESSION_SECRET: z.string().min(32),
