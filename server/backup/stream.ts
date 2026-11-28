@@ -32,7 +32,7 @@ export interface StreamingArchiveSummary {
 
 export interface ArchiveSink {
   write(bytes: Uint8Array): Promise<void>;
-  close(): Promise<void>;
+  close(): Promise<unknown>;
   abort?(): Promise<void>;
 }
 

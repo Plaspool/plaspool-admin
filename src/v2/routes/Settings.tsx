@@ -4,6 +4,7 @@ import {
   Bell,
   ChevronRight,
   CreditCard,
+  Database,
   Gift,
   MapPin,
   MapPinned,
@@ -76,6 +77,12 @@ const DOORS: SettingsDoor[] = [
     icon: <Users />,
     title: 'Team',
     body: 'Who can sign in, and what each of them is allowed to do.',
+  },
+  {
+    to: '/settings/database',
+    icon: <Database />,
+    title: 'Database backup',
+    body: 'Export the full database as an encrypted archive and receive a one-use download link.',
   },
   {
     to: '/settings/writing',

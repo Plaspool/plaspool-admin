@@ -123,6 +123,7 @@ export const NAV_FOOT: NavEntry[] = [
       { to: '/settings/mystery-box', label: 'Mystery box' },
       { to: '/settings/notifications', label: 'Notifications' },
       { to: '/settings/team', label: 'Team' },
+      { to: '/settings/database', label: 'Database backup' },
       { to: '/settings/writing', label: 'Writing' },
     ],
   },

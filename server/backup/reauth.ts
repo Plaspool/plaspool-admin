@@ -1,3 +1,4 @@
+import type { Pool, PoolClient, QueryResult, QueryResultRow } from 'pg';
 import { getEnv } from '../env';
 
 export interface ReauthChallenge {
@@ -120,4 +121,62 @@ export async function verifyReauthChallenge(
 ): Promise<ReauthGrant> {
   const verified = await store.verifyChallenge(userId, await hashCode(code), now);
   return store.createGrant(verified.id, verified.userId, now + (options.grantTtlMs ?? 500), now);
+}
+
+interface Queryable {
+  query<T extends QueryResultRow = QueryResultRow>(text: string, values?: unknown[]): Promise<QueryResult<T>>;
+}
+
+export function createPgReauthStore(db: Pool | PoolClient | Queryable): ReauthStore {
+  const query = db.query.bind(db) as Queryable['query'];
+  return {
+    async createChallenge(userId, now, ttlMs) {
+      const code = newCode();
+      const id = crypto.randomUUID();
+      await query(
+        `INSERT INTO plaspool_control.reauth_challenges
+           (id, user_id, code_hash, expires_at, attempts, created_at)
+         VALUES ($1,$2,$3,$4,0,$5)`,
+        [id, userId, await hashCode(code), now + ttlMs, now],
+      );
+      return { id, code };
+    },
+
+    async verifyChallenge(userId, codeHash, now) {
+      const updated = await query<{ id: string; code_hash: string }>(
+        `UPDATE plaspool_control.reauth_challenges
+            SET attempts = attempts + 1
+          WHERE id = (
+            SELECT id FROM plaspool_control.reauth_challenges
+             WHERE user_id=$1 AND consumed_at IS NULL AND expires_at>$2 AND attempts<5
+             ORDER BY created_at DESC LIMIT 1
+          )
+          RETURNING id, code_hash`,
+        [userId, now],
+      );
+      const row = updated.rows[0];
+      if (!row) throw new Error('Reauthentication challenge expired, consumed, or attempt limit reached');
+      if (!constantTimeEqual(row.code_hash, codeHash)) throw new Error('Reauthentication code is invalid');
+      await query('UPDATE plaspool_control.reauth_challenges SET consumed_at=$2 WHERE id=$1', [row.id, now]);
+      return { id: row.id, userId };
+    },
+
+    async createGrant(challengeId, userId, expiresAt, now) {
+      const grant: ReauthGrant = { id: crypto.randomUUID(), userId, challengeId, expiresAt, createdAt: now };
+      await query(
+        `INSERT INTO plaspool_control.reauth_grants (id,user_id,challenge_id,expires_at,created_at)
+         VALUES ($1,$2,$3,$4,$5)`,
+        [grant.id, grant.userId, grant.challengeId, grant.expiresAt, grant.createdAt],
+      );
+      return grant;
+    },
+
+    async hasRecentGrant(userId, now) {
+      const result = await query(
+        `SELECT 1 FROM plaspool_control.reauth_grants WHERE user_id=$1 AND expires_at>$2 LIMIT 1`,
+        [userId, now],
+      );
+      return result.rowCount === 1;
+    },
+  };
 }

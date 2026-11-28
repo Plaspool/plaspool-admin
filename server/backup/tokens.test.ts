@@ -24,7 +24,7 @@ describe('backup download tokens', () => {
 
     expect(verifyDownloadToken(token, { ...payload, jobId: 'other' })).toBe(false);
     expect(verifyDownloadToken(token, { ...payload, artifactId: 'other' })).toBe(false);
-    expect(verifyDownloadToken(token, { ...payload, action: 'resend' })).toBe(false);
+    expect(verifyDownloadToken(token, { ...payload, action: 'resend' as 'download' })).toBe(false);
     expect(verifyDownloadToken(token, { ...payload, expiresAt: 999 })).toBe(false);
   });
 

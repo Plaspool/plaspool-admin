@@ -30,13 +30,13 @@ describe('backup job state machine', () => {
     const claimed = await store.claim(job.id, 'worker-1', 1_000, 500);
     expect(claimed?.status).toBe('running');
 
-    const checkpointed = await store.checkpoint(job.id, 'worker-1', claimed!.fencingToken, {
+    const checkpointed = await store.checkpoint(job.id, 'worker-1', claimed!.fencingToken!, {
       archiveId: 'archive-1',
       completedFrames: 3,
     }, 1_100);
     expect(checkpointed.checkpoint).toEqual({ archiveId: 'archive-1', completedFrames: 3 });
 
-    const completed = await store.transition(job.id, checkpointed.version, { status: 'completed' }, 'worker-1', checkpointed.fencingToken);
+    const completed = await store.transition(job.id, checkpointed.version, { status: 'completed' }, 'worker-1', checkpointed.fencingToken!);
     expect(completed.status).toBe('completed');
   });
 
@@ -53,10 +53,10 @@ describe('backup job state machine', () => {
     await store.transition(job.id, job.version, { status: 'queued' });
     const claimed = await store.claim(job.id, 'worker-1', 1_000, 10);
 
-    await expect(store.checkpoint(job.id, 'worker-1', claimed!.fencingToken, {}, 1_011)).rejects.toBeInstanceOf(JobConflictError);
+    await expect(store.checkpoint(job.id, 'worker-1', claimed!.fencingToken!, {}, 1_011)).rejects.toBeInstanceOf(JobConflictError);
     const reclaimed = await store.claim(job.id, 'worker-2', 1_020, 100);
     expect(reclaimed?.fencingToken).not.toBe(claimed?.fencingToken);
-    await expect(store.checkpoint(job.id, 'worker-1', claimed!.fencingToken, {}, 1_021)).rejects.toBeInstanceOf(JobConflictError);
+    await expect(store.checkpoint(job.id, 'worker-1', claimed!.fencingToken!, {}, 1_021)).rejects.toBeInstanceOf(JobConflictError);
   });
 
   it('pauses interrupted cryptographic work for passphrase resupply', async () => {
@@ -69,7 +69,7 @@ describe('backup job state machine', () => {
       claimed!.version,
       { status: 'awaiting_passphrase', errorCode: 'worker_interrupted' },
       'worker-1',
-      claimed!.fencingToken,
+      claimed!.fencingToken!,
     );
 
     expect(paused.status).toBe('awaiting_passphrase');
@@ -82,7 +82,7 @@ describe('backup job state machine', () => {
     const job = await store.create({ kind: 'import', requestedBy: owner, idempotencyKey: 'i1', includeSecrets: false });
     await store.transition(job.id, job.version, { status: 'queued' });
     let current = await store.claim(job.id, 'worker-1', 1_000, 100);
-    current = await store.transition(job.id, current!.version, { status: 'awaiting_upload' }, 'worker-1', current!.fencingToken);
+    current = await store.transition(job.id, current!.version, { status: 'awaiting_upload' }, 'worker-1', current!.fencingToken!);
     current = await store.transition(current.id, current.version, { status: 'verifying' });
     current = await store.transition(current.id, current.version, { status: 'verified', stagingSchema: 'pl_stg_1' });
     current = await store.transition(current.id, current.version, { status: 'completed', candidateSchema: 'pl_can_1' });
@@ -97,7 +97,7 @@ describe('backup job state machine', () => {
     const job = await store.create({ kind: 'export', requestedBy: owner, idempotencyKey: 'e5', includeSecrets: false });
     await store.transition(job.id, job.version, { status: 'queued' });
     let claimed = await store.claim(job.id, 'worker-1', 1_000, 100);
-    claimed = await store.transition(job.id, claimed!.version, { status: 'failed', errorCode: 'temporary' }, 'worker-1', claimed!.fencingToken);
+    claimed = await store.transition(job.id, claimed!.version, { status: 'failed', errorCode: 'temporary' }, 'worker-1', claimed!.fencingToken!);
     expect(claimed.status).toBe('failed');
 
     const retried = await store.retry(job.id, 1_100);
@@ -105,7 +105,7 @@ describe('backup job state machine', () => {
     expect(retried.attempts).toBe(1);
     const claimedAgain = await store.claim(job.id, 'worker-2', 1_200, 100);
     expect(claimedAgain?.attempts).toBe(2);
-    const failedAgain = await store.transition(job.id, claimedAgain!.version, { status: 'failed', errorCode: 'temporary' }, 'worker-2', claimedAgain!.fencingToken);
+    const failedAgain = await store.transition(job.id, claimedAgain!.version, { status: 'failed', errorCode: 'temporary' }, 'worker-2', claimedAgain!.fencingToken!);
     expect(failedAgain.status).toBe('failed');
     await expect(store.retry(job.id, 1_300)).rejects.toBeInstanceOf(JobConflictError);
     const dead = await store.deadLetter(job.id, failedAgain.version);

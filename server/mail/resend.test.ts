@@ -31,7 +31,7 @@ describe('Resend detailed delivery', () => {
     }, { idempotencyKey: 'delivery-1' });
 
     expect(result).toEqual({ providerMessageId: 'msg-1', status: 'accepted' });
-    const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    const init = (fetchMock.mock.calls[0] as unknown as [unknown, RequestInit])[1];
     const headers = new Headers(init.headers);
     expect(headers.get('idempotency-key')).toBe('delivery-1');
     expect(init.signal).toBeInstanceOf(AbortSignal);

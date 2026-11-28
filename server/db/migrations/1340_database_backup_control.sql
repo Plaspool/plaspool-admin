@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS plaspool_control.artifacts (
   size_bytes bigint,
   checksum text,
   token_hash text,
+  key_envelope jsonb,
   expires_at bigint NOT NULL,
   redeemed_at bigint,
   created_at bigint NOT NULL

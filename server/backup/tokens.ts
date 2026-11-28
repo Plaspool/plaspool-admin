@@ -51,11 +51,15 @@ function mac(payload: DownloadTokenPayload, nonce: string): string {
   return hex(hmac(sha256, secret(), new TextEncoder().encode(canonicalJson({ ...payload, nonce }))));
 }
 
+export function hashDownloadToken(token: string): string {
+  return hex(hmac(sha256, secret(), new TextEncoder().encode(token)));
+}
+
 export function mintDownloadToken(payload: DownloadTokenPayload): { token: string; tokenHash: string } {
   const nonce = base64url(crypto.getRandomValues(new Uint8Array(32)));
   const signature = mac(payload, nonce);
   const token = `${nonce}.${signature}`;
-  return { token, tokenHash: hex(hmac(sha256, secret(), new TextEncoder().encode(token))) };
+  return { token, tokenHash: hashDownloadToken(token) };
 }
 
 export function verifyDownloadToken(token: string, payload: DownloadTokenPayload): boolean {

@@ -56,6 +56,11 @@ import type { Mailer } from './mail/port';
 import type { PaymentProvider } from './shop/payments/provider/types';
 import type { ProviderFactories } from './shop/payments/routing';
 import type { AppEnv } from './app-env';
+import type { BackupDeps } from './backup/deps';
+import { createDefaultBackupDeps } from './backup/composition';
+import { createDatabaseBackupRoutes } from './routes/database-backup';
+import { createBackupDownloadRoutes } from './routes/backup-download';
+import { createResendWebhookRoutes, type ResendWebhookDeps } from './routes/resend-webhook';
 
 export type { AppEnv } from './app-env';
 
@@ -145,6 +150,11 @@ export interface AppDeps {
    * `resolveAppProvider(deps)`, not a fresh `paystackProvider()`.
    */
   factories?: ProviderFactories;
+
+  /** Full database backup/import control plane. Omitted means the feature is not mounted. */
+  backup?: BackupDeps;
+  /** Signed Resend delivery webhook. Omitted means the webhook is not mounted. */
+  resendWebhook?: ResendWebhookDeps;
 }
 
 /**
@@ -199,6 +209,8 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
     typeof db === 'function' ? (db as () => Db) : db ? () => db : getDb;
 
   const app = new Hono<AppEnv>();
+  const backupDeps = deps.backup ?? createDefaultBackupDeps(deps.mailer ?? resendMailer());
+  const resendWebhook = deps.resendWebhook ?? { deliveryStore: backupDeps.deliveries, audit: backupDeps.audit };
 
   /*
    * ORDER EMAIL, WIRED TO A REAL TRANSPORT — the single line HANDOFF §1.11 calls
@@ -549,6 +561,15 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
    */
   app.route(API_PREFIX, createLogisticsWebhookRoutes());
 
+  app.route(
+    `${API_PREFIX}/admin/backup/download`,
+    createBackupDownloadRoutes({
+      artifactRepository: backupDeps.artifactRepository,
+      artifacts: backupDeps.artifacts,
+    }),
+  );
+  app.route(`${API_PREFIX}/webhooks/resend`, createResendWebhookRoutes(resendWebhook));
+
   /*
    * UNSUBSCRIBE, AND IT IS ABOVE `originGuard` FOR THE SAME REASON THE WEBHOOK IS.
    *
@@ -680,6 +701,8 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
    * argument, including why the admin catch-all is owner/developer-only.
    */
   app.use(`${API_PREFIX}/*`, rolePermissions());
+
+  app.route(`${API_PREFIX}/admin/backup`, createDatabaseBackupRoutes(backupDeps));
 
   app.route(API_PREFIX, createAuthRoutes({ mailer: deps.mailer }));
   /*

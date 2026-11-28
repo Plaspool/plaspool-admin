@@ -122,6 +122,7 @@ const RULES: readonly Rule[] = [
   { prefix: '/api/users', domain: 'team' },
   { prefix: '/api/invites', domain: 'team' },
   { prefix: '/api/backup', domain: 'danger' },
+  { prefix: '/api/admin/backup', domain: 'danger' },
   { prefix: '/api/export', domain: 'danger' },
   /* `/api/import` restores a POST bundle into the importing writer's own
    * account (`server/routes/revisions.ts` pins the author) — content work,

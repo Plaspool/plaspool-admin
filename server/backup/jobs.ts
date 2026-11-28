@@ -97,10 +97,10 @@ export class JobConflictError extends Error {
 }
 
 const ALLOWED: Record<BackupJobStatus, readonly BackupJobStatus[]> = {
-  awaiting_passphrase: ['queued', 'cancelled'],
+  awaiting_passphrase: ['queued', 'awaiting_upload', 'cancelled'],
   queued: ['running', 'cancelled'],
   running: ['awaiting_passphrase', 'awaiting_upload', 'verifying', 'verified', 'completed', 'failed', 'cancelled'],
-  awaiting_upload: ['verifying', 'failed', 'cancelled'],
+  awaiting_upload: ['awaiting_passphrase', 'verifying', 'failed', 'cancelled'],
   verifying: ['verified', 'failed'],
   verified: ['completed', 'failed'],
   completed: [],

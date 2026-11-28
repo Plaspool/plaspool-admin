@@ -35,7 +35,8 @@ describe('backup recent reauthentication', () => {
     const store = createInMemoryReauthStore();
     const challenge = await store.createChallenge(USER, 1_000, 100);
     const stored = store.snapshot();
-
+    expect(stored).not.toBeNull();
+    if (!stored) throw new Error('challenge missing');
     expect(stored.codeHash).not.toBe(challenge.code);
     expect(JSON.stringify(stored)).not.toContain(challenge.code);
   });

@@ -43,6 +43,7 @@ import SettingsNotifications from './routes/SettingsNotifications';
 import SettingsShipping from './routes/SettingsShipping';
 import SettingsDeliveryCourier from './routes/SettingsDeliveryCourier';
 import SettingsTeam from './routes/SettingsTeam';
+import SettingsDatabase from './routes/SettingsDatabase';
 import SettingsWriting from './routes/SettingsWriting';
 import SettingsMysteryBox from './routes/SettingsMysteryBox';
 import EmailBroadcasts from './routes/EmailBroadcasts';
@@ -246,6 +247,7 @@ const router = createHashRouter([
       { path: '/settings', element: <Settings /> },
       { path: '/settings/payments', element: <SettingsPayments /> },
       { path: '/settings/notifications', element: <SettingsNotifications /> },
+      { path: '/settings/database', element: <SettingsDatabase /> },
       { path: '/settings/shipping', element: <SettingsShipping /> },
       { path: '/settings/delivery-courier', element: <SettingsDeliveryCourier /> },
       { path: '/settings/team', element: <SettingsTeam /> },

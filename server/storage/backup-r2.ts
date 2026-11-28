@@ -24,6 +24,7 @@ type SignUrl = (
 export interface BackupR2Store {
   createUpload(input: { key: string; contentType: string; totalBytes: number }): Promise<{ uploadId: string; partSize: number; totalParts: number }>;
   signPart(input: { key: string; uploadId: string; partNumber: number; checksumSha256?: string }): Promise<{ url: string; headers: Record<string, string>; expiresIn: number }>;
+  uploadPart(input: { key: string; uploadId: string; partNumber: number; data: Uint8Array }): Promise<{ etag: string }>;
   completeUpload(input: { key: string; uploadId: string; parts: Array<{ partNumber: number; etag: string }> }): Promise<void>;
   abortUpload(input: { key: string; uploadId: string }): Promise<void>;
   listParts(input: { key: string; uploadId: string }): Promise<Array<{ partNumber: number; etag: string; sizeBytes: number }>>;
@@ -88,6 +89,20 @@ export function createBackupR2Store(config: BackupR2Config): BackupR2Store {
         ...(signableHeaders.size > 0 ? { signableHeaders } : {}),
       });
       return { url, headers, expiresIn: PRESIGN_TTL_SECONDS };
+    },
+
+    async uploadPart({ key, uploadId, partNumber, data }) {
+      assertKey(key);
+      if (!Number.isSafeInteger(partNumber) || partNumber < 1 || partNumber > MAX_PARTS) throw new Error('Backup part number is invalid');
+      const result = await config.client.send(new UploadPartCommand({
+        Bucket: config.bucket,
+        Key: key,
+        UploadId: uploadId,
+        PartNumber: partNumber,
+        Body: data,
+      }));
+      if (!result.ETag) throw new Error('Backup part upload did not return an ETag');
+      return { etag: result.ETag };
     },
 
     async completeUpload({ key, uploadId, parts }) {

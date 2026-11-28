@@ -23,13 +23,13 @@ afterAll(async () => {
 
 describe('candidate generation', () => {
   it('copies staging rows without mutating verified staging', async () => {
-    const stage = await client.query(`SELECT count(*)::int AS count FROM ${STAGING}.users`);
-    const candidate = await client.query(`SELECT count(*)::int AS count FROM ${CANDIDATE}.users`);
+    const stage = await client.query<{ count: number }>(`SELECT count(*)::int AS count FROM ${STAGING}.users`);
+    const candidate = await client.query<{ count: number }>(`SELECT count(*)::int AS count FROM ${CANDIDATE}.users`);
 
     expect(stage.rows[0]?.count).toBe(1);
     expect(candidate.rows[0]?.count).toBe(1);
     await client.query(`DELETE FROM ${CANDIDATE}.users`);
-    const stageAfter = await client.query(`SELECT count(*)::int AS count FROM ${STAGING}.users`);
+    const stageAfter = await client.query<{ count: number }>(`SELECT count(*)::int AS count FROM ${STAGING}.users`);
     expect(stageAfter.rows[0]?.count).toBe(1);
   });
 
@@ -74,7 +74,7 @@ describe('candidate promotion', () => {
     });
 
     expect(result.generation).toBe('gen-2');
-    const marker = await client.query('SELECT value FROM public.promotion_marker');
+    const marker = await client.query<{ value: string }>('SELECT value FROM public.promotion_marker');
     expect(marker.rows[0]?.value).toBe('new');
     const authority = await client.query('SELECT generation, version FROM plaspool_control.authority WHERE id=1');
     expect(authority.rows[0]).toMatchObject({ generation: 'gen-2', version: 2 });
