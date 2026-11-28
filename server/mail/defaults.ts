@@ -102,6 +102,7 @@ export const SYSTEM_KEYS = [
   /* The catalog namespace: staff-facing, not customer-facing — see the
      template for why it still lives beside the rest. */
   'catalog.export',
+  'backup.export',
 ] as const;
 
 export type SystemKey = (typeof SYSTEM_KEYS)[number];
@@ -980,6 +981,32 @@ const CATALOG_EXPORT: SystemTemplate = {
     `it can download the file, so treat it like the spreadsheet itself.\n`,
 };
 
+const BACKUP_EXPORT: SystemTemplate = {
+  key: 'backup.export',
+  name: 'Database export ready',
+  description: 'Sent to the owner who requested an encrypted full-database export.',
+  variables: ['{{download_url}}', '{{archive_id}}', '{{expiry_days}}', '{{support_email}}'],
+  subject: 'Your encrypted database export is ready',
+  html: shell({
+    title: 'Your encrypted database export is ready',
+    preheader: 'The full database archive you requested is ready to download.',
+    body:
+      badge('Backup ready') +
+      h1('Your database export is ready') +
+      p('The encrypted archive <strong>{{archive_id}}</strong> is ready. Keep your passphrase private; it is not included in this email.') +
+      button('Download the encrypted archive', '{{download_url}}') +
+      small(
+        'The link works for {{expiry_days}} days and can be redeemed once. Anyone holding it can download the archive, so treat it like the database itself. Not expecting this? Ignore it, or write to ' + SUPPORT + '.',
+      ),
+    footer: `Sent by PlaSpool. Did not ask for this? Write to ${SUPPORT}.`,
+  }),
+  text:
+    `Your encrypted database export is ready: {{archive_id}}\n\n` +
+    `{{download_url}}\n\n` +
+    `The link works for {{expiry_days}} days and can be redeemed once. Keep your\n` +
+    `passphrase private; it is not included in this email.\n`,
+};
+
 /**
  * Every default, by key.
  *
@@ -1003,6 +1030,7 @@ export const DEFAULT_TEMPLATES: Record<SystemKey, SystemTemplate> = {
   'review.invite': REVIEW_INVITE,
   'review.approved': REVIEW_APPROVED,
   'catalog.export': CATALOG_EXPORT,
+  'backup.export': BACKUP_EXPORT,
 };
 
 export function defaultTemplate(key: SystemKey): SystemTemplate {

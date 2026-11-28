@@ -11,8 +11,18 @@
  */
 
 /** One message. `text` and `html` are both required: no client sees only one. */
+export interface MailDeliveryReceipt {
+  providerMessageId: string | null;
+  status: 'accepted';
+}
+
 export interface Mailer {
   send(msg: { to: string; subject: string; text: string; html: string }): Promise<void>;
+
+  sendDetailed?(
+    msg: { to: string; subject: string; text: string; html: string },
+    options: { idempotencyKey: string; signal?: AbortSignal },
+  ): Promise<MailDeliveryReceipt>;
 
   /**
    * Throw if this transport could not possibly deliver. OPTIONAL, and additive

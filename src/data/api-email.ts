@@ -85,6 +85,7 @@ export const SYSTEM_TEMPLATE_STAGES: Record<string, string> = {
      list gives the operator no other way to tell: a template that emails US
      reads exactly like one that emails a customer. */
   'catalog.export': 'Staff — product export ready',
+  'backup.export': 'Owner — encrypted database export ready',
 };
 
 /** True for a template the application itself sends from. */

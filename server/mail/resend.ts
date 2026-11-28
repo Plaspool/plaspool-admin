@@ -47,37 +47,55 @@ function config(): { apiKey: string; from: string } {
 }
 
 export function resendMailer(): Mailer {
+  const sendDetailed = async (
+    msg: { to: string; subject: string; text: string; html: string },
+    options: { idempotencyKey: string; signal?: AbortSignal },
+  ) => {
+    const { apiKey, from } = config();
+    const timeout = AbortSignal.timeout(10_000);
+    const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
+    const res = await fetch(ENDPOINT, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${apiKey}`,
+        'content-type': 'application/json',
+        'idempotency-key': options.idempotencyKey,
+      },
+      body: JSON.stringify({
+        from,
+        to: [msg.to],
+        subject: msg.subject,
+        text: msg.text,
+        html: msg.html,
+      }),
+      signal,
+    });
+
+    if (!res.ok) {
+      /*
+       * STATUS ONLY. Not the request (it carries the reset token), not the
+       * headers (they carry the API key), and not the response body — Resend
+       * echoes parts of the submitted message back in an error. The one thing
+       * safe to say is how it failed.
+       */
+      throw new Error(`resend refused the message: HTTP ${res.status}`);
+    }
+    const body = await res.json().catch(() => ({})) as { id?: unknown };
+    return {
+      providerMessageId: typeof body.id === 'string' ? body.id : null,
+      status: 'accepted' as const,
+    };
+  };
+
   return {
     assertConfigured() {
       config();
     },
 
     async send(msg) {
-      const { apiKey, from } = config();
-      const res = await fetch(ENDPOINT, {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${apiKey}`,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          from,
-          to: [msg.to],
-          subject: msg.subject,
-          text: msg.text,
-          html: msg.html,
-        }),
-      });
-
-      if (!res.ok) {
-        /*
-         * STATUS ONLY. Not the request (it carries the reset token), not the
-         * headers (they carry the API key), and not the response body — Resend
-         * echoes parts of the submitted message back in an error. The one thing
-         * safe to say is how it failed.
-         */
-        throw new Error(`resend refused the message: HTTP ${res.status}`);
-      }
+      await sendDetailed(msg, { idempotencyKey: crypto.randomUUID() });
     },
+
+    sendDetailed,
   };
 }
