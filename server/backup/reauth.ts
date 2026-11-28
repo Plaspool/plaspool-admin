@@ -1,0 +1,123 @@
+import { getEnv } from '../env';
+
+export interface ReauthChallenge {
+  id: string;
+  userId: string;
+  codeHash: string;
+  expiresAt: number;
+  attempts: number;
+  consumedAt: number | null;
+  createdAt: number;
+}
+
+export interface ReauthGrant {
+  id: string;
+  userId: string;
+  challengeId: string;
+  expiresAt: number;
+  createdAt: number;
+}
+
+export interface ReauthStore {
+  createChallenge(userId: string, now: number, ttlMs: number): Promise<{ id: string; code: string }>;
+  verifyChallenge(userId: string, codeHash: string, now: number): Promise<{ id: string; userId: string }>;
+  createGrant(challengeId: string, userId: string, expiresAt: number, now: number): Promise<ReauthGrant>;
+  hasRecentGrant(userId: string, now: number): Promise<boolean>;
+}
+
+function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let mismatch = 0;
+  for (let index = 0; index < a.length; index += 1) mismatch |= a.charCodeAt(index) ^ b.charCodeAt(index);
+  return mismatch === 0;
+}
+
+async function hashCode(code: string): Promise<string> {
+  const secret = getEnv().SESSION_SECRET;
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const signature = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(code));
+  return Array.from(new Uint8Array(signature), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function newCode(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(4));
+  const value = ((bytes[0] << 24) >>> 0) % 1_000_000;
+  return value.toString().padStart(6, '0');
+}
+
+export function createInMemoryReauthStore(): ReauthStore & { snapshot(): ReauthChallenge | null } {
+  const challenges = new Map<string, ReauthChallenge>();
+  const grants = new Map<string, ReauthGrant>();
+
+  function latest(userId: string): ReauthChallenge | undefined {
+    return Array.from(challenges.values())
+      .filter((challenge) => challenge.userId === userId)
+      .sort((a, b) => b.createdAt - a.createdAt)[0];
+  }
+
+  return {
+    async createChallenge(userId, now, ttlMs) {
+      const code = newCode();
+      const challenge: ReauthChallenge = {
+        id: crypto.randomUUID(),
+        userId,
+        codeHash: await hashCode(code),
+        expiresAt: now + ttlMs,
+        attempts: 0,
+        consumedAt: null,
+        createdAt: now,
+      };
+      challenges.set(challenge.id, challenge);
+      return { id: challenge.id, code };
+    },
+
+    async verifyChallenge(userId, codeHash, now) {
+      const challenge = latest(userId);
+      if (!challenge) throw new Error('Reauthentication challenge not found');
+      if (challenge.consumedAt !== null) throw new Error('Reauthentication challenge already consumed');
+      if (challenge.expiresAt <= now) throw new Error('Reauthentication challenge expired');
+      if (challenge.attempts >= 5) throw new Error('Reauthentication attempt limit reached');
+      challenge.attempts += 1;
+      if (!constantTimeEqual(challenge.codeHash, codeHash)) throw new Error('Reauthentication code is invalid');
+      challenge.consumedAt = now;
+      return { id: challenge.id, userId: challenge.userId };
+    },
+
+    async createGrant(challengeId, userId, expiresAt, now) {
+      const grant: ReauthGrant = {
+        id: crypto.randomUUID(),
+        userId,
+        challengeId,
+        expiresAt,
+        createdAt: now,
+      };
+      grants.set(grant.id, grant);
+      return grant;
+    },
+
+    async hasRecentGrant(userId, now) {
+      return Array.from(grants.values()).some((grant) => grant.userId === userId && grant.expiresAt > now);
+    },
+
+    snapshot() {
+      return Array.from(challenges.values()).sort((a, b) => b.createdAt - a.createdAt)[0] ?? null;
+    },
+  };
+}
+
+export async function verifyReauthChallenge(
+  store: ReauthStore,
+  userId: string,
+  code: string,
+  now: number,
+  options: { grantTtlMs?: number } = {},
+): Promise<ReauthGrant> {
+  const verified = await store.verifyChallenge(userId, await hashCode(code), now);
+  return store.createGrant(verified.id, verified.userId, now + (options.grantTtlMs ?? 500), now);
+}

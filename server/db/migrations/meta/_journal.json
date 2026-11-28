@@ -561,6 +561,13 @@
                         "when":  1786600005890,
                         "tag":  "1320_payment_intent_sync",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  80,
+                        "version":  "7",
+                        "when":  1786600005900,
+                        "tag":  "1340_database_backup_control",
+                        "breakpoints":  true
                     }
                 ]
 }
