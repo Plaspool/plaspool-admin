@@ -47,6 +47,12 @@ export interface ArchiveWriter {
   abort(): Promise<void>;
 }
 
+export interface DecodedStreamingArchive {
+  archiveId: string;
+  frames: ArchiveFrame[];
+  summary: StreamingArchiveSummary;
+}
+
 export interface CreateArchiveWriterOptions {
   archiveId: string;
   key: Uint8Array;
@@ -328,7 +334,7 @@ async function readExact(source: ArchiveSource, length: number): Promise<Uint8Ar
 export async function readArchive(
   source: ArchiveSource,
   keyOrOptions: Uint8Array | ReadArchiveOptions,
-): Promise<{ archiveId: string; frames: ArchiveFrame[]; summary: StreamingArchiveSummary }> {
+): Promise<DecodedStreamingArchive> {
   const options: ReadArchiveOptions = keyOrOptions instanceof Uint8Array ? { key: keyOrOptions } : keyOrOptions;
   assertKey(options.key);
   const maxFrameBytes = options.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES;
