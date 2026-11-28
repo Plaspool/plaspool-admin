@@ -90,6 +90,10 @@ Platform
   Every text and surface pairing is verified to WCAG AA in both.
 - **Keyboard-complete.** Every shortcut is enumerated in-app (``?``, or
   ``Ctrl/Cmd+/``), and each one is covered by a test.
+- **Encrypted database backup and restore.** Owners can export every application
+  table into a self-contained encrypted archive, receive a one-use download link
+  by email, upload the archive in parts, verify it in isolated staging, and
+  explicitly promote the verified candidate.
 
 
 Technology
@@ -118,17 +122,30 @@ variables at boot and throws naming anything missing — never the values.
 ===========================  ================================================
 Variable                     Purpose
 ===========================  ================================================
-``DATABASE_URL``             Neon Postgres connection string. **Required.**
+``DATABASE_URL``             Neon/Supabase Postgres connection string.
+                             **Required when DB_BACKEND=postgres.**
+``DB_BACKEND``              ``postgres`` (default) or ``mongo``.
+``DATABASE_URL_DIRECT``     Direct, snapshot-capable Postgres URL for
+                             backup/export/import workers.
+``MONGODB_URI``             MongoDB connection string. **Required when
+                             DB_BACKEND=mongo.**
+``MONGODB_DB``              MongoDB database name. **Required when
+                             DB_BACKEND=mongo.**
 ``SESSION_SECRET``           Session signing key, minimum 32 characters.
-                             **Required.**
+                              **Required.**
 ``APP_ORIGINS``              Comma-separated exact origins, matched by
-                             equality and never by suffix. **Required.**
-``RESEND_API_KEY``           Outbound mail for password reset. Optional.
+                              equality and never by suffix. **Required.**
+``RESEND_API_KEY``           Outbound mail for password reset and backup
+                              delivery. Optional.
 ``MAIL_FROM``                Verified sender address. Optional.
+``RESEND_WEBHOOK_SECRET``    Signed Resend delivery/bounce webhook secret.
 ``R2_ACCOUNT_ID``            Cloudflare R2 account identifier.
-``R2_BUCKET``                R2 bucket name.
-``R2_ACCESS_KEY_ID``         R2 access key.
-``R2_SECRET_ACCESS_KEY``     R2 secret key.
+``R2_BUCKET``                R2 media bucket name.
+``R2_ACCESS_KEY_ID``         R2 media access key.
+``R2_SECRET_ACCESS_KEY``     R2 media secret key.
+``R2_BACKUP_BUCKET``         Isolated R2 bucket for encrypted archives.
+``R2_BACKUP_ACCESS_KEY_ID``  Least-privilege backup artifact access key.
+``R2_BACKUP_SECRET_ACCESS_KEY`` Backup artifact secret key.
 ===========================  ================================================
 
 Mail configuration may be left blank: the application boots and serves
@@ -184,6 +201,31 @@ Two boundaries are load-bearing. ``src/data/api.ts`` is the only file under
 and server cannot hold two different answers to the same question.
 
 
+Database backup and restore
+===========================
+
+The owner-only ``/settings/database`` screen performs the full backup workflow:
+
+1. Request and verify an emailed reauthentication code.
+2. Choose a passphrase of at least 14 characters.
+3. Create an encrypted export. Resend emails a one-use download link.
+4. Keep the passphrase private; it is not stored or emailed.
+5. To restore, upload the archive in parts and enter its passphrase.
+6. The API restores into a unique staging schema, verifies counts and
+   invariants, clones an immutable candidate, and requires a separate owner
+   promotion before it becomes authoritative.
+
+Backup workers require ``DATABASE_URL_DIRECT`` and the isolated
+``R2_BACKUP_*`` credentials. The archive contains its wrapped key envelope, so
+it remains restorable even if the original database control rows are lost.
+Configured secret values are excluded unless the owner explicitly includes
+them, and they remain inside the encrypted archive.
+
+Run ``npm run test:workers`` for the workerd archive/Mongo lifecycle checks.
+The Mongo replica-set integration suite uses the locally installed MongoDB
+binary and never touches the existing standalone MongoDB service.
+
+
 Development
 ===========
 
@@ -195,6 +237,7 @@ Command                      Effect
 ``npm run dev:all``          Both concurrently — the normal target
 ``npm run build``            Type-check, then build client and server bundles
 ``npm test``                 Run the Vitest suite
+``npm run test:workers``     Run archive/Mongo checks inside workerd
 ``npm run lint``             Run oxlint
 ``npm run db:generate``      Generate a Drizzle migration from schema changes
 ``npm run db:migrate``       Apply pending migrations
