@@ -13,6 +13,7 @@ export interface ScryptProfile {
 export interface PassphraseEnvelope {
   version: 1;
   kdf: 'scrypt';
+  archiveId: string;
   profile: ScryptProfile;
   salt: Uint8Array;
   nonce: Uint8Array;
@@ -22,6 +23,7 @@ export interface PassphraseEnvelope {
 export interface SerializedPassphraseEnvelope {
   version: 1;
   kdf: 'scrypt';
+  archiveId: string;
   profile: ScryptProfile;
   salt: string;
   nonce: string;
@@ -34,6 +36,7 @@ export interface CreatedPassphraseEnvelope {
 }
 
 export interface CreatePassphraseEnvelopeOptions {
+  archiveId?: string;
   profile?: ScryptProfile;
   salt?: Uint8Array;
   nonce?: Uint8Array;
@@ -44,7 +47,9 @@ function normalizePassphrase(passphrase: string): string {
   if (typeof passphrase !== 'string' || passphrase.trim().length < 14 || passphrase.length > 256) {
     throw new Error('Archive passphrase must contain at least 14 non-blank characters and at most 256 characters');
   }
-  return passphrase.normalize('NFKC');
+  const normalized = passphrase.normalize('NFKC');
+  if (/^(.)\1+$/.test(normalized)) throw new Error('Archive passphrase is too weak');
+  return normalized;
 }
 
 function validateProfile(profile: ScryptProfile): void {
@@ -52,10 +57,13 @@ function validateProfile(profile: ScryptProfile): void {
     !Number.isSafeInteger(profile.N) ||
     profile.N < 2 ||
     (profile.N & (profile.N - 1)) !== 0 ||
+    profile.N > 2 ** 20 ||
     !Number.isSafeInteger(profile.r) ||
     profile.r <= 0 ||
+    profile.r > 32 ||
     !Number.isSafeInteger(profile.p) ||
     profile.p <= 0 ||
+    profile.p > 16 ||
     profile.dkLen !== 32
   ) {
     throw new Error('Archive scrypt profile is invalid');
@@ -78,6 +86,10 @@ function fromHex(value: string, expectedLength?: number): Uint8Array {
     throw new Error('Archive envelope contains invalid hex data');
   }
   return Uint8Array.from(value.match(/.{2}/g) ?? [], (pair) => Number.parseInt(pair, 16));
+}
+
+function assertArchiveId(archiveId: string): void {
+  if (typeof archiveId !== 'string' || archiveId.length > 128) throw new Error('Archive identity is invalid');
 }
 
 async function deriveKek(passphrase: string, envelope: PassphraseEnvelope): Promise<Uint8Array> {
@@ -122,6 +134,8 @@ export async function createPassphraseEnvelope(
 ): Promise<CreatedPassphraseEnvelope> {
   const profile = { ...(options.profile ?? DEFAULT_SCRYPT_PROFILE) };
   validateProfile(profile);
+  const archiveId = options.archiveId ?? '';
+  assertArchiveId(archiveId);
   const salt = options.salt ?? crypto.getRandomValues(new Uint8Array(16));
   const nonce = options.nonce ?? crypto.getRandomValues(new Uint8Array(12));
   const masterKey = options.masterKey ?? crypto.getRandomValues(new Uint8Array(32));
@@ -131,6 +145,7 @@ export async function createPassphraseEnvelope(
   const envelope: PassphraseEnvelope = {
     version: 1,
     kdf: 'scrypt',
+    archiveId,
     profile,
     salt,
     nonce,
@@ -139,7 +154,7 @@ export async function createPassphraseEnvelope(
   const kek = await deriveKek(passphrase, envelope);
   const cryptoKey = await crypto.subtle.importKey('raw', toArrayBuffer(kek), 'AES-GCM', false, ['encrypt']);
   const aad = new TextEncoder().encode(
-    canonicalJson({ version: 1, kdf: 'scrypt', profile, salt: hex(salt) }),
+    canonicalJson({ version: 1, kdf: 'scrypt', archiveId, profile, salt: hex(salt) }),
   );
   envelope.wrappedMasterKey = new Uint8Array(
     await crypto.subtle.encrypt(
@@ -159,6 +174,7 @@ export async function unwrapPassphraseEnvelope(
     throw new Error('Archive envelope version or KDF is unsupported');
   }
   validateProfile(envelope.profile);
+  assertArchiveId(envelope.archiveId);
   if (envelope.salt.byteLength !== 16 || envelope.nonce.byteLength !== 12 || envelope.wrappedMasterKey.byteLength !== 48) {
     throw new Error('Archive envelope key material has invalid length');
   }
@@ -168,6 +184,7 @@ export async function unwrapPassphraseEnvelope(
     canonicalJson({
       version: envelope.version,
       kdf: envelope.kdf,
+      archiveId: envelope.archiveId,
       profile: envelope.profile,
       salt: hex(envelope.salt),
     }),
@@ -191,6 +208,7 @@ export function encodePassphraseEnvelope(envelope: PassphraseEnvelope): Serializ
   return {
     version: envelope.version,
     kdf: envelope.kdf,
+    archiveId: envelope.archiveId,
     profile: { ...envelope.profile },
     salt: hex(envelope.salt),
     nonce: hex(envelope.nonce),
@@ -205,6 +223,7 @@ export function decodePassphraseEnvelope(value: unknown): PassphraseEnvelope {
   const envelope = value as Partial<SerializedPassphraseEnvelope>;
   if (envelope.version !== 1) throw new Error('Archive envelope version is unsupported');
   if (envelope.kdf !== 'scrypt') throw new Error('Archive envelope KDF is unsupported');
+  if (typeof envelope.archiveId !== 'string') throw new Error('Archive envelope identity is missing');
   if (!envelope.profile || typeof envelope.profile !== 'object') throw new Error('Archive envelope profile is missing');
   if (typeof envelope.salt !== 'string' || typeof envelope.nonce !== 'string' || typeof envelope.wrappedMasterKey !== 'string') {
     throw new Error('Archive envelope key material is missing');
@@ -212,6 +231,7 @@ export function decodePassphraseEnvelope(value: unknown): PassphraseEnvelope {
   const decoded: PassphraseEnvelope = {
     version: 1,
     kdf: 'scrypt',
+    archiveId: envelope.archiveId,
     profile: { ...envelope.profile },
     salt: fromHex(envelope.salt, 16),
     nonce: fromHex(envelope.nonce, 12),

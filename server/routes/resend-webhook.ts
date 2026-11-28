@@ -27,6 +27,8 @@ export function createResendWebhookRoutes(deps: ResendWebhookDeps): Hono {
     }
     const status = deliveryStatusForResendEvent(event.type);
     if (!status) return c.json({ ok: true, ignored: true });
+    const fresh = await deps.deliveryStore.recordWebhookEvent(event.id, (deps.clock ?? Date.now)());
+    if (!fresh) return c.json({ ok: true, duplicate: true });
     const record = await deps.deliveryStore.markByProviderMessageId({
       providerMessageId: event.providerMessageId,
       status,

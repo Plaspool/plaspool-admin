@@ -81,8 +81,11 @@ export function resendMailer(): Mailer {
       throw new Error(`resend refused the message: HTTP ${res.status}`);
     }
     const body = await res.json().catch(() => ({})) as { id?: unknown };
+    if (typeof body.id !== 'string' || body.id.length === 0) {
+      throw new Error('resend accepted the message without a provider message ID');
+    }
     return {
-      providerMessageId: typeof body.id === 'string' ? body.id : null,
+      providerMessageId: body.id,
       status: 'accepted' as const,
     };
   };

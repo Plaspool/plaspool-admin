@@ -94,6 +94,7 @@ import * as schema from './schema';
 import type { Db } from './client';
 import { assertJournalApplied, readJournal, readLedger } from './replay';
 import { getEnv } from '../env';
+import { assertPostgresOperation } from './direct';
 
 /** Same table `replay.ts` reads and writes. Not imported from there because
  *  it is not exported — a two-word `sql` literal is not worth widening that
@@ -380,6 +381,7 @@ export function formatPlan(plan: ReconcilePlan, folder: string): string {
 // ------------------------------------------------------- CLI entrypoint
 
 async function main(): Promise<void> {
+  assertPostgresOperation();
   const write = process.argv.includes('--write');
 
   const db = drizzle(neon(getEnv().DATABASE_URL), { schema }) as unknown as Db;

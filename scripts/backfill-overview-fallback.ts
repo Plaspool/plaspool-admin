@@ -35,6 +35,7 @@
 import { sql } from 'drizzle-orm';
 import { neon } from '@neondatabase/serverless';
 import { drizzle } from 'drizzle-orm/neon-http';
+import { assertPostgresOperation } from '../server/db/direct';
 import { summarise } from '../shared/doc';
 import type { DocNode } from '../shared/types';
 
@@ -56,6 +57,7 @@ function asDoc(value: unknown): DocNode | null {
 }
 
 async function main(): Promise<void> {
+  assertPostgresOperation();
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL is not set');
   const db = drizzle(neon(url));

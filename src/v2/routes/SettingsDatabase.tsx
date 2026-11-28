@@ -127,25 +127,12 @@ export default function SettingsDatabase() {
       await backupApi.runJob(created.job.id, importPassphrase);
       setImportFile(null);
       setImportPassphrase('');
-      toast.show('Archive restored to isolated staging. Review the verified job before promotion.');
+      toast.show('Archive restored to isolated staging. Cutover remains disabled until the generation-checked protocol is enabled.');
       await load();
     } catch (cause) {
       toast.show(cause instanceof Error ? cause.message : 'The restore could not be prepared.', 'critical');
     } finally {
       setImportPassphrase('');
-      setBusy(false);
-    }
-  }
-
-  async function promote(jobId: string) {
-    setBusy(true);
-    try {
-      await backupApi.promoteJob(jobId);
-      toast.show('Verified candidate promoted.');
-      await load();
-    } catch (cause) {
-      toast.show(cause instanceof Error ? cause.message : 'Promotion failed.', 'critical');
-    } finally {
       setBusy(false);
     }
   }
@@ -241,7 +228,7 @@ export default function SettingsDatabase() {
                     <td>{job.kind}</td>
                     <td><span className="status-pill">{job.status.replaceAll('_', ' ')}</span></td>
                     <td className="mono">{job.archiveId ?? '—'}</td>
-                    <td>{job.kind === 'import' && job.status === 'verified' ? <Button tone="primary" onClick={() => void promote(job.id)} disabled={busy}>Promote</Button> : null}</td>
+                    <td>{job.kind === 'import' && job.status === 'verified' ? <span className="status-pill">cutover pending</span> : null}</td>
                   </tr>
                 ))}
               </tbody>

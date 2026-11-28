@@ -2,12 +2,14 @@ import { Hono } from 'hono';
 import { Readable } from 'node:stream';
 import { pathParam } from '../middleware/errors';
 import type { ArtifactRepository } from '../backup/artifacts';
+import type { BackupAuditSink } from '../backup/audit';
 import { hashDownloadToken, verifyDownloadToken } from '../backup/tokens';
 import type { BackupR2Store } from '../storage/backup-r2';
 
 export interface BackupDownloadDeps {
   artifactRepository: ArtifactRepository;
   artifacts: BackupR2Store;
+  audit: BackupAuditSink;
   clock?: () => number;
 }
 
@@ -30,6 +32,7 @@ export function createBackupDownloadRoutes(deps: BackupDownloadDeps): Hono {
       now: (deps.clock ?? Date.now)(),
     });
     if (!consumed) return c.json({ error: 'gone' }, 404);
+    await deps.audit.record({ action: 'backup.download.redeemed', jobId, artifactId });
     const stream = await deps.artifacts.getObjectStream(artifact.objectKey);
     return new Response(Readable.toWeb(stream) as ReadableStream, {
       status: 200,

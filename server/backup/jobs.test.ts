@@ -55,8 +55,18 @@ describe('backup job state machine', () => {
 
     await expect(store.checkpoint(job.id, 'worker-1', claimed!.fencingToken!, {}, 1_011)).rejects.toBeInstanceOf(JobConflictError);
     const reclaimed = await store.claim(job.id, 'worker-2', 1_020, 100);
+    expect(reclaimed).not.toBeNull();
     expect(reclaimed?.fencingToken).not.toBe(claimed?.fencingToken);
     await expect(store.checkpoint(job.id, 'worker-1', claimed!.fencingToken!, {}, 1_021)).rejects.toBeInstanceOf(JobConflictError);
+  });
+
+  it('extends a live lease with a heartbeat', async () => {
+    const store = createInMemoryJobStore();
+    const job = await store.create({ kind: 'export', requestedBy: owner, idempotencyKey: 'e6', includeSecrets: false });
+    await store.transition(job.id, job.version, { status: 'queued' });
+    const claimed = await store.claim(job.id, 'worker-1', 1_000, 10);
+    const heartbeated = await store.heartbeat(job.id, 'worker-1', claimed!.fencingToken!, 1_005, 20);
+    expect(heartbeated.leaseExpiresAt).toBe(1_025);
   });
 
   it('pauses interrupted cryptographic work for passphrase resupply', async () => {

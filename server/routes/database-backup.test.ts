@@ -33,6 +33,7 @@ function setup(actor: AuthUser | null = owner) {
     async listParts() { return [{ partNumber: 1, etag: 'etag-1', sizeBytes: 5 * 1024 * 1024 }, { partNumber: 2, etag: 'etag-2', sizeBytes: 1024 * 1024 }]; },
     async uploadPart() { return { etag: 'etag-1' }; },
     async abortUpload() {},
+    async headObject() { return { sizeBytes: 6 * 1024 * 1024 }; },
     async getObjectStream() { throw new Error('not used'); },
     async completeUpload() {},
   };

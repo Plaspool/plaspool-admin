@@ -41,6 +41,7 @@ import * as schema from '../server/db/schema';
 import type { Db } from '../server/db/client';
 import { saveProduct } from '../server/shop/catalog/products';
 import type { AuthUser, DocNode } from '../shared/types';
+import { assertPostgresOperation } from '../server/db/direct';
 
 const CHECK = process.argv.includes('--check');
 
@@ -89,6 +90,7 @@ function shape(doc: DocNode): string {
 }
 
 async function main(): Promise<void> {
+  assertPostgresOperation();
   const targets = parseTargets(process.argv.slice(2));
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL is not set');

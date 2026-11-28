@@ -212,8 +212,8 @@ The owner-only ``/settings/database`` screen performs the full backup workflow:
 4. Keep the passphrase private; it is not stored or emailed.
 5. To restore, upload the archive in parts and enter its passphrase.
 6. The API restores into a unique staging schema, verifies counts and
-   invariants, clones an immutable candidate, and requires a separate owner
-   promotion before it becomes authoritative.
+   invariants, and clones an immutable candidate. Promotion remains disabled
+   until a generation-checked cutover protocol is enabled.
 
 Backup workers require ``DATABASE_URL_DIRECT`` and the isolated
 ``R2_BACKUP_*`` credentials. The archive contains its wrapped key envelope, so
@@ -224,6 +224,16 @@ them, and they remain inside the encrypted archive.
 Run ``npm run test:workers`` for the workerd archive/Mongo lifecycle checks.
 The Mongo replica-set integration suite uses the locally installed MongoDB
 binary and never touches the existing standalone MongoDB service.
+
+Vercel requests only create and queue backup jobs. Run the durable worker from
+a trusted long-lived environment with ``DATABASE_URL_DIRECT`` configured:
+
+.. code-block:: bash
+
+   BACKUP_PASSPHRASE='…' npm run backup:worker -- --job <job-id>
+
+The worker heartbeats its lease and can reclaim expired jobs. Promotion is
+intentionally disabled until the full cutover/barrier protocol is implemented.
 
 
 Development
@@ -238,6 +248,7 @@ Command                      Effect
 ``npm run build``            Type-check, then build client and server bundles
 ``npm test``                 Run the Vitest suite
 ``npm run test:workers``     Run archive/Mongo checks inside workerd
+``npm run backup:worker``    Run one durable backup/import job
 ``npm run lint``             Run oxlint
 ``npm run db:generate``      Generate a Drizzle migration from schema changes
 ``npm run db:migrate``       Apply pending migrations

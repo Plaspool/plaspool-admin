@@ -118,6 +118,10 @@ describe('Mongo client lifecycle manager', () => {
       connectTimeoutMS: 8_000,
       socketTimeoutMS: 20_000,
       timeoutMS: 30_000,
+      w: 'majority',
+      journal: true,
+      wtimeoutMS: 5_000,
+      readConcern: { level: 'majority' },
       retryWrites: true,
       retryReads: true,
     });

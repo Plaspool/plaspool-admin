@@ -116,6 +116,12 @@ CREATE TRIGGER audit_append_only
   BEFORE UPDATE OR DELETE ON plaspool_control.audit
   FOR EACH ROW EXECUTE FUNCTION plaspool_control.prevent_audit_mutation();--> statement-breakpoint
 
+DROP TRIGGER IF EXISTS audit_no_truncate ON plaspool_control.audit;--> statement-breakpoint
+
+CREATE TRIGGER audit_no_truncate
+  BEFORE TRUNCATE ON plaspool_control.audit
+  FOR EACH STATEMENT EXECUTE FUNCTION plaspool_control.prevent_audit_mutation();--> statement-breakpoint
+
 CREATE TABLE IF NOT EXISTS plaspool_control.reauth_challenges (
   id uuid PRIMARY KEY,
   user_id uuid NOT NULL,
@@ -172,6 +178,11 @@ CREATE TABLE IF NOT EXISTS plaspool_control.schema_migrations (
   hash text NOT NULL,
   applied_at bigint NOT NULL,
   PRIMARY KEY (schema_name, tag)
+);--> statement-breakpoint
+
+CREATE TABLE IF NOT EXISTS plaspool_control.resend_webhook_events (
+  id text PRIMARY KEY,
+  received_at bigint NOT NULL
 );--> statement-breakpoint
 
 CREATE TABLE IF NOT EXISTS plaspool_control.external_operations (

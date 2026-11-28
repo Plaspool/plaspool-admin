@@ -36,6 +36,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { hashPassword } from '../server/repo/password';
+import { assertPostgresOperation } from '../server/db/direct';
 
 interface Args {
   email: string;
@@ -123,6 +124,7 @@ function buildSql(a: Args, passwordHash: string, now: number): string {
 }
 
 async function apply(sqlText: string): Promise<void> {
+  assertPostgresOperation();
   const url = process.env.DATABASE_URL;
   if (!url) fail('--apply needs DATABASE_URL in the environment');
 

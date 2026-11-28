@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { getDb } from './db/client';
+import { getEnv } from './env';
 import type { Db } from './db/client';
 import { toResponse } from './middleware/errors';
 import { NotFoundError } from './repo/errors';
@@ -209,8 +211,14 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
     typeof db === 'function' ? (db as () => Db) : db ? () => db : getDb;
 
   const app = new Hono<AppEnv>();
-  const backupDeps = deps.backup ?? createDefaultBackupDeps(deps.mailer ?? resendMailer());
-  const resendWebhook = deps.resendWebhook ?? { deliveryStore: backupDeps.deliveries, audit: backupDeps.audit };
+  const backupDeps = deps.backup ?? (
+    process.env.DATABASE_URL_DIRECT && process.env.R2_BACKUP_BUCKET
+      ? createDefaultBackupDeps(deps.mailer ?? resendMailer())
+      : null
+  );
+  const resendWebhook = deps.resendWebhook ?? (
+    backupDeps ? { deliveryStore: backupDeps.deliveries, audit: backupDeps.audit } : null
+  );
 
   /*
    * ORDER EMAIL, WIRED TO A REAL TRANSPORT — the single line HANDOFF §1.11 calls
@@ -436,6 +444,18 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
    */
   app.get(`${API_PREFIX}/health`, (c) => c.json({ ok: true }));
 
+  app.get(`${API_PREFIX}/health/database`, async (c) => {
+    if (getEnv().DB_BACKEND !== 'postgres') {
+      return c.json({ ok: false, backend: 'mongo', reason: 'mongo_runtime_not_configured' }, 503);
+    }
+    try {
+      await resolveDb().execute(sql`SELECT 1`);
+      return c.json({ ok: true, backend: 'postgres' });
+    } catch {
+      return c.json({ ok: false, backend: 'postgres', reason: 'database_unavailable' }, 503);
+    }
+  });
+
   /*
    * LAZY, AND MEMOISED PER REQUEST. `resolveDb` is not called here; the closure
    * is published and `currentDb(c)` calls it on first use. A request that never
@@ -561,14 +581,19 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
    */
   app.route(API_PREFIX, createLogisticsWebhookRoutes());
 
-  app.route(
-    `${API_PREFIX}/admin/backup/download`,
-    createBackupDownloadRoutes({
-      artifactRepository: backupDeps.artifactRepository,
-      artifacts: backupDeps.artifacts,
-    }),
-  );
-  app.route(`${API_PREFIX}/webhooks/resend`, createResendWebhookRoutes(resendWebhook));
+  if (backupDeps) {
+    app.route(
+      `${API_PREFIX}/admin/backup/download`,
+      createBackupDownloadRoutes({
+        artifactRepository: backupDeps.artifactRepository,
+        artifacts: backupDeps.artifacts,
+        audit: backupDeps.audit,
+      }),
+    );
+  }
+  if (resendWebhook) {
+    app.route(`${API_PREFIX}/webhooks/resend`, createResendWebhookRoutes(resendWebhook));
+  }
 
   /*
    * UNSUBSCRIBE, AND IT IS ABOVE `originGuard` FOR THE SAME REASON THE WEBHOOK IS.
@@ -702,7 +727,9 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
    */
   app.use(`${API_PREFIX}/*`, rolePermissions());
 
-  app.route(`${API_PREFIX}/admin/backup`, createDatabaseBackupRoutes(backupDeps));
+  if (backupDeps) {
+    app.route(`${API_PREFIX}/admin/backup`, createDatabaseBackupRoutes(backupDeps));
+  }
 
   app.route(API_PREFIX, createAuthRoutes({ mailer: deps.mailer }));
   /*

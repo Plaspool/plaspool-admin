@@ -18,6 +18,8 @@ export interface PromoteCandidateOptions {
   archiveHash: string;
   importId: string;
   now: number;
+  disasterMode: true;
+  acknowledgeDataLoss: true;
 }
 
 function rows<T>(value: unknown): T[] {
@@ -66,7 +68,9 @@ export async function cloneStageToCandidate(
 
   const candidate = quote(options.candidateSchema);
   const staging = quote(options.stagingSchema);
-  const tableList = inventory.tables.map((table) => `${candidate}.${quote(table.name)}`).join(', ');
+  await options.client.query('BEGIN');
+  try {
+    const tableList = inventory.tables.map((table) => `${candidate}.${quote(table.name)}`).join(', ');
   await options.client.query(`TRUNCATE ${tableList} CASCADE`);
   for (const table of inventory.tables) {
     await options.client.query(`ALTER TABLE ${candidate}.${quote(table.name)} DISABLE TRIGGER USER`);
@@ -112,7 +116,16 @@ export async function cloneStageToCandidate(
     );
   }
 
+  await options.client.query('COMMIT');
   return { candidateSchema: options.candidateSchema, tables: inventory.tables.length };
+  } catch (error) {
+    try {
+      await options.client.query('ROLLBACK');
+    } catch {
+      // Preserve the clone failure.
+    }
+    throw error;
+  }
 }
 
 export async function promoteCandidate(options: PromoteCandidateOptions): Promise<{
@@ -121,6 +134,9 @@ export async function promoteCandidate(options: PromoteCandidateOptions): Promis
   authorityVersion: number;
 }> {
   assertSchema(options.candidateSchema, 'pl_can_');
+  if (options.disasterMode !== true || options.acknowledgeDataLoss !== true) {
+    throw new Error('Candidate promotion requires explicit disaster-mode data-loss acknowledgement');
+  }
   if (!/^[a-z0-9_-]+$/.test(options.newGeneration)) throw new Error('New generation is invalid');
   const retiredSchema = `pl_ret_${options.newGeneration}`;
   assertSchema(retiredSchema, 'pl_ret_');

@@ -25,6 +25,7 @@ function lazyArtifacts(): BackupR2Store {
     completeUpload: (input) => defaultBackupR2Store().completeUpload(input),
     abortUpload: (input) => defaultBackupR2Store().abortUpload(input),
     listParts: (input) => defaultBackupR2Store().listParts(input),
+    headObject: (key) => defaultBackupR2Store().headObject(key),
     getObjectStream: (key) => defaultBackupR2Store().getObjectStream(key),
   };
 }

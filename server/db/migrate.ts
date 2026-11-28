@@ -29,10 +29,12 @@ import * as schema from './schema';
 import type { Db } from './client';
 import { migrateWithReplayCheck } from './replay';
 import { getEnv } from '../env';
+import { assertPostgresOperation } from './direct';
 
 /** The one folder. `server/test/harness.ts` migrates PGlite from the same path. */
 export const MIGRATIONS_FOLDER = 'server/db/migrations';
 
+assertPostgresOperation();
 const db = drizzle(neon(getEnv().DATABASE_URL), { schema });
 
 /*

@@ -38,6 +38,7 @@ import * as schema from '../server/db/schema';
 import type { Db } from '../server/db/client';
 import { createTemplate, EmailPreconditionFailedError } from '../server/email/repo';
 import { shell, h1, p, button } from '../server/mail/brand';
+import { assertPostgresOperation } from '../server/db/direct';
 
 const CHECK = process.argv.includes('--check');
 
@@ -80,6 +81,7 @@ async function findOwnerId(db: Db): Promise<string> {
 }
 
 async function main(): Promise<void> {
+  assertPostgresOperation();
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL is not set');
   const db = drizzle(neon(url), { schema }) as unknown as Db;

@@ -45,16 +45,17 @@ export async function createFileMultipartSink(options: {
       if (closed) throw new Error('Backup sink is closed');
       closed = true;
       await handle.close();
-      const info = await stat(path);
-      const upload = await options.store.createUpload({
-        key: options.key,
-        contentType: options.contentType,
-        totalBytes: info.size,
-      });
-      uploadId = upload.uploadId;
-      const readHandle = await open(path, 'r');
-      const parts: Array<{ partNumber: number; etag: string }> = [];
+      let readHandle: Awaited<ReturnType<typeof open>> | null = null;
       try {
+        const info = await stat(path);
+        const upload = await options.store.createUpload({
+          key: options.key,
+          contentType: options.contentType,
+          totalBytes: info.size,
+        });
+        uploadId = upload.uploadId;
+        readHandle = await open(path, 'r');
+        const parts: Array<{ partNumber: number; etag: string }> = [];
         let partNumber = 1;
         while (true) {
           const buffer = new Uint8Array(upload.partSize);
@@ -70,19 +71,19 @@ export async function createFileMultipartSink(options: {
           partNumber += 1;
         }
         await options.store.completeUpload({ key: options.key, uploadId: upload.uploadId, parts });
+        completed = {
+          sizeBytes: info.size,
+          checksum: Array.from(hash.digest(), (byte) => byte.toString(16).padStart(2, '0')).join(''),
+          uploadId: upload.uploadId,
+        };
+        return completed;
       } catch (error) {
-        await options.store.abortUpload({ key: options.key, uploadId: upload.uploadId }).catch(() => undefined);
+        if (uploadId) await options.store.abortUpload({ key: options.key, uploadId }).catch(() => undefined);
         throw error;
       } finally {
-        await readHandle.close().catch(() => undefined);
+        await readHandle?.close().catch(() => undefined);
         await cleanup();
       }
-      completed = {
-        sizeBytes: info.size,
-        checksum: Array.from(hash.digest(), (byte) => byte.toString(16).padStart(2, '0')).join(''),
-        uploadId: upload.uploadId,
-      };
-      return completed;
     },
 
     result() {

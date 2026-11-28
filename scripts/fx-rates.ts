@@ -23,6 +23,7 @@ import { isKnownCurrency } from '../shared/commerce/currencies';
 import { formatMultiplier } from '../shared/commerce/fx';
 import { feedValueToE12, fetchFeed, refreshFeedRates } from '../server/shop/currency/feed';
 import { readFxState } from '../server/shop/currency/state';
+import { assertPostgresOperation } from '../server/db/direct';
 
 const CHECK = process.argv.includes('--check');
 const arg = (name: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
@@ -30,6 +31,7 @@ const ENABLE = (arg('enable') ?? '').split(',').map((c) => c.trim().toUpperCase(
 const MARGIN = arg('margin-bps');
 
 async function main() {
+  assertPostgresOperation();
   for (const c of ENABLE) if (!isKnownCurrency(c)) throw new Error(`unknown currency: ${c}`);
   const margin = MARGIN === undefined ? null : Number(MARGIN);
   if (margin !== null && (!Number.isInteger(margin) || margin < 0 || margin > 5000)) {

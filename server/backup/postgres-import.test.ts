@@ -50,4 +50,10 @@ describe('Postgres archive import parsing', () => {
     ];
     expect(() => groupTableFrames(duplicate, manifest())).toThrow(/duplicate/i);
   });
+
+  it('accepts an explicitly empty table with zero chunks', () => {
+    const emptyManifest = { ...manifest(), tables: [{ ...manifest().tables[0]!, rowCount: 0, chunks: 0 }] };
+    const grouped = groupTableFrames([], emptyManifest);
+    expect(grouped.get('users')?.byteLength).toBe(0);
+  });
 });

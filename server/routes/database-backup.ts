@@ -26,8 +26,23 @@ const UploadPartBody = z.object({
 }).strict();
 
 function publicJob(job: BackupJob) {
-  const { checkpoint: _checkpoint, ...safe } = job;
-  return safe;
+  return {
+    id: job.id,
+    kind: job.kind,
+    status: job.status,
+    requestedBy: { ...job.requestedBy },
+    requestedEmail: job.requestedEmail,
+    includeSecrets: job.includeSecrets,
+    version: job.version,
+    attempts: job.attempts,
+    archiveId: job.archiveId,
+    artifactId: job.artifactId,
+    stagingSchema: job.stagingSchema,
+    candidateSchema: job.candidateSchema,
+    errorCode: job.errorCode,
+    createdAt: job.createdAt,
+    updatedAt: job.updatedAt,
+  };
 }
 
 function conflict(c: Context<AppEnv>, error: unknown): Response | null {
@@ -51,6 +66,9 @@ export function createDatabaseBackupRoutes(deps: BackupDeps): Hono<AppEnv> {
   routes.post('/reauth', requireOwner(), async (c) => {
     const user = currentUser(c);
     await readJson(c, ReauthBody);
+    if (await deps.reauth.countRecentChallenges(user.id, clock(), 60_000) >= 5) {
+      return c.json({ error: 'rate_limited', retryAfter: 60 }, 429);
+    }
     const challenge = await deps.reauth.createChallenge(user.id, clock(), 10 * 60 * 1000);
     await deps.mailer.send({
       to: user.email,
@@ -169,7 +187,7 @@ export function createDatabaseBackupRoutes(deps: BackupDeps): Hono<AppEnv> {
       return c.json({ error: 'precondition_failed', operation: 'invalid_part' }, 409);
     }
     await deps.multipart.addPart({
-      uploadId: upload.uploadId,
+      multipartId: upload.id,
       partNumber: number,
       etag: body.etag,
       checksum: body.checksum ?? null,
@@ -182,25 +200,47 @@ export function createDatabaseBackupRoutes(deps: BackupDeps): Hono<AppEnv> {
   routes.post('/imports/:id/complete', requireOwner(), requireRecent, async (c) => {
     const id = pathParam(c, 'id');
     const upload = await deps.multipart.getForJob(id);
-    if (!upload || upload.status !== 'open') return c.json({ error: 'precondition_failed', operation: 'upload_not_open' }, 409);
+    if (!upload) return c.json({ error: 'precondition_failed', operation: 'upload_not_open' }, 409);
+    if (upload.status === 'completed') {
+      const completedJob = await deps.jobs.get(id);
+      return completedJob ? c.json({ job: publicJob(completedJob) }) : c.json({ error: 'gone' }, 404);
+    }
+    if (upload.status !== 'open') return c.json({ error: 'precondition_failed', operation: 'upload_not_open' }, 409);
     const artifact = await deps.artifactRepository.get(upload.artifactId);
     if (!artifact) return c.json({ error: 'gone' }, 404);
-    const local = await deps.multipart.listParts(upload.uploadId);
-    const remote = await deps.artifacts.listParts({ key: artifact.objectKey, uploadId: upload.uploadId });
+    const local = await deps.multipart.listParts(upload.id);
+    let remote;
+    try {
+      remote = await deps.artifacts.listParts({ key: artifact.objectKey, uploadId: upload.uploadId });
+    } catch (error) {
+      if (error instanceof Error && /lost/i.test(error.message)) {
+        await deps.multipart.markStatus({ multipartId: upload.id, status: 'lost', now: clock() });
+        return c.json({ error: 'precondition_failed', operation: 'upload_lost' }, 409);
+      }
+      throw error;
+    }
     if (local.length !== upload.totalParts || remote.length !== upload.totalParts) {
       return c.json({ error: 'precondition_failed', operation: 'parts_missing' }, 409);
     }
     for (let index = 0; index < upload.totalParts; index += 1) {
-      if (local[index]?.partNumber !== index + 1 || remote[index]?.partNumber !== index + 1 || local[index]?.etag !== remote[index]?.etag) {
+      const localPart = local[index];
+      const remotePart = remote[index];
+      if (localPart?.partNumber !== index + 1 || remotePart?.partNumber !== index + 1 || localPart?.etag !== remotePart?.etag) {
         return c.json({ error: 'precondition_failed', operation: 'parts_mismatch' }, 409);
       }
+      if (index < upload.totalParts - 1 && localPart.sizeBytes < upload.partSize) {
+        return c.json({ error: 'precondition_failed', operation: 'part_too_small' }, 409);
+      }
+    }
+    if (local.reduce((total, part) => total + part.sizeBytes, 0) !== artifact.sizeBytes) {
+      return c.json({ error: 'precondition_failed', operation: 'size_mismatch' }, 409);
     }
     await deps.artifacts.completeUpload({
       key: artifact.objectKey,
       uploadId: upload.uploadId,
       parts: local.map((part) => ({ partNumber: part.partNumber, etag: part.etag })),
     });
-    await deps.multipart.markStatus({ uploadId: upload.uploadId, status: 'completed', now: clock() });
+    await deps.multipart.markStatus({ multipartId: upload.id, status: 'completed', now: clock() });
     const job = await deps.jobs.get(id);
     if (!job) return c.json({ error: 'gone' }, 404);
     const updated = await deps.jobs.transition(id, job.version, { status: 'awaiting_passphrase', artifactId: artifact.id });
@@ -223,6 +263,9 @@ export function createDatabaseBackupRoutes(deps: BackupDeps): Hono<AppEnv> {
     const user = currentUser(c);
     const id = pathParam(c, 'id');
     const { passphrase } = await readJson(c, RunBody);
+    if (process.env.VERCEL && process.env.BACKUP_ALLOW_INLINE_WORKER !== '1') {
+      return c.json({ error: 'not_implemented', feature: 'external-backup-worker' }, 501);
+    }
     const job = await deps.jobs.get(id);
     if (!job) return c.json({ error: 'gone' }, 404);
     if (job.status === 'awaiting_passphrase') {
@@ -260,15 +303,28 @@ export function createDatabaseBackupRoutes(deps: BackupDeps): Hono<AppEnv> {
     }
   });
 
+  routes.post('/jobs/:id/retry', requireOwner(), requireRecent, async (c) => {
+    const id = pathParam(c, 'id');
+    const job = await deps.jobs.get(id);
+    if (!job) return c.json({ error: 'gone' }, 404);
+    if (job.status === 'failed') {
+      const retried = await deps.jobs.retry(id, clock());
+      return c.json({ job: publicJob(retried) });
+    }
+    if (job.status === 'dead_letter') {
+      const retried = await deps.jobs.transition(id, job.version, { status: 'queued', errorCode: null });
+      return c.json({ job: publicJob(retried) });
+    }
+    return c.json({ error: 'precondition_failed', operation: 'job_not_retryable' }, 409);
+  });
+
   routes.post('/jobs/:id/promote', requireOwner(), requireRecent, async (c) => {
     const id = pathParam(c, 'id');
     const job = await deps.jobs.get(id);
     if (!job) return c.json({ error: 'gone' }, 404);
     if (job.status !== 'verified') return c.json({ error: 'precondition_failed', operation: 'job_not_verified' }, 409);
-    const result = await deps.runner.promote({ job });
-    const completed = await deps.jobs.transition(id, job.version, { status: 'completed', candidateSchema: job.candidateSchema });
-    await deps.audit.record({ action: 'backup.import.promoted', actorUserId: currentUser(c).id, jobId: id, metadata: result });
-    return c.json({ job: publicJob(completed), promotion: result });
+    await deps.audit.record({ action: 'backup.import.promotion_blocked', actorUserId: currentUser(c).id, jobId: id });
+    return c.json({ error: 'not_implemented', feature: 'database-cutover' }, 501);
   });
 
   routes.onError((error, c) => conflict(c, error) ?? toResponse(error, String(c.get('requestId') ?? 'unknown')));

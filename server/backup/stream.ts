@@ -24,6 +24,7 @@ export interface ArchiveFrame extends ArchiveInputFrame {
 }
 
 export interface StreamingArchiveSummary {
+  archiveId: string;
   frameCount: number;
   payloadBytes: number;
   plaintextBytes: number;
@@ -182,6 +183,9 @@ function parseSummary(bytes: Uint8Array): StreamingArchiveSummary {
   }
   const summary = value as Partial<StreamingArchiveSummary>;
   if (
+    typeof summary.archiveId !== 'string' ||
+    summary.archiveId.length === 0 ||
+    summary.archiveId.length > 128 ||
     typeof summary.frameCount !== 'number' ||
     !Number.isSafeInteger(summary.frameCount) ||
     summary.frameCount < 0 ||
@@ -234,9 +238,9 @@ export async function createArchiveWriter(
   let plaintextBytes = 0;
   let closed = false;
 
-  async function writeFrame(type: string, data: Uint8Array): Promise<void> {
+  async function writeFrame(type: string, data: Uint8Array, allowReserved = false): Promise<void> {
     if (closed) throw new Error('Streaming archive writer is closed');
-    if (type.length === 0 || type === SEAL_TYPE) throw new Error('Streaming archive frame type is invalid');
+    if (type.length === 0 || (!allowReserved && (type === END_TYPE || type === SEAL_TYPE))) throw new Error('Streaming archive frame type is invalid');
     if (frameCount >= maxFrames) throw new Error('Streaming archive frame count exceeds limit');
     if (data.byteLength > maxFrameBytes) throw new Error('Streaming archive frame exceeds plaintext limit');
     const typeBytes = new TextEncoder().encode(type);
@@ -278,8 +282,9 @@ export async function createArchiveWriter(
 
   async function close(): Promise<StreamingArchiveSummary> {
     if (closed) throw new Error('Streaming archive writer is closed');
-    await writeFrame(END_TYPE, new Uint8Array());
+    await writeFrame(END_TYPE, new Uint8Array(), true);
     const summary: StreamingArchiveSummary = {
+      archiveId: options.archiveId,
       frameCount,
       payloadBytes,
       plaintextBytes,
@@ -331,10 +336,10 @@ async function readExact(source: ArchiveSource, length: number): Promise<Uint8Ar
   return output;
 }
 
-export async function readArchive(
+export async function* iterateArchive(
   source: ArchiveSource,
   keyOrOptions: Uint8Array | ReadArchiveOptions,
-): Promise<DecodedStreamingArchive> {
+): AsyncGenerator<ArchiveFrame, StreamingArchiveSummary> {
   const options: ReadArchiveOptions = keyOrOptions instanceof Uint8Array ? { key: keyOrOptions } : keyOrOptions;
   assertKey(options.key);
   const maxFrameBytes = options.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES;
@@ -362,10 +367,11 @@ export async function readArchive(
     if (headerLength === 0 || headerLength > maxHeaderBytes) throw new Error('Streaming archive header length is invalid');
     const headerBytes = await readExact(source, headerLength);
     const header = parseHeader(headerBytes);
+    let physicalBytes = MAGIC.byteLength + 4 + headerBytes.byteLength;
+    if (physicalBytes > maxArchiveBytes) throw new Error('Streaming archive exceeds size limit');
 
     const hash = sha256.create();
     const nonces = new Set<string>();
-    const frames: ArchiveFrame[] = [];
     let frameCount = 0;
     let payloadBytes = 0;
     let plaintextBytes = 0;
@@ -382,7 +388,9 @@ export async function readArchive(
       if (typeLength === 0) throw new Error('Streaming archive frame type is empty');
       if (index !== frameCount) throw new Error('Streaming archive frame order is invalid');
       if (plaintextLength > maxFrameBytes) throw new Error('Streaming archive frame exceeds plaintext limit');
-      if (ciphertextLength < TAG_BYTES) throw new Error('Streaming archive ciphertext is truncated');
+      if (ciphertextLength !== plaintextLength + TAG_BYTES) throw new Error('Streaming archive ciphertext length is invalid');
+      const frameBytesLength = 14 + typeLength + NONCE_BYTES + ciphertextLength;
+      if (physicalBytes + frameBytesLength > maxArchiveBytes) throw new Error('Streaming archive exceeds size limit');
       const typeBytes = await readExact(source, typeLength);
       const nonce = await readExact(source, NONCE_BYTES);
       const ciphertext = await readExact(source, ciphertextLength);
@@ -404,6 +412,7 @@ export async function readArchive(
       );
       if (plaintext.byteLength !== plaintextLength) throw new Error('Streaming archive frame length is invalid');
       const frameBytes = concat([frameHeader, typeBytes, nonce, ciphertext]);
+      physicalBytes += frameBytes.byteLength;
       hash.update(frameBytes);
       payloadBytes += frameBytes.byteLength;
       plaintextBytes += plaintextLength;
@@ -413,13 +422,16 @@ export async function readArchive(
         if (plaintextLength !== 0) throw new Error('Streaming archive end frame must be empty');
         sawEnd = true;
       } else {
-        frames.push({ type, index, data: plaintext });
+        yield { type, index, data: plaintext };
       }
     }
 
     const sealLength = new DataView((await readExact(source, 4)).buffer).getUint32(0, true);
     if (sealLength === 0 || sealLength > maxHeaderBytes) throw new Error('Streaming archive end seal length is invalid');
+    if (physicalBytes + 4 + NONCE_BYTES + sealLength + TAG_BYTES > maxArchiveBytes) throw new Error('Streaming archive exceeds size limit');
     const sealNonce = await readExact(source, NONCE_BYTES);
+    const sealNonceId = hex(sealNonce);
+    if (nonces.has(sealNonceId)) throw new Error('Streaming archive nonce reuse is forbidden');
     const sealCiphertext = await readExact(source, sealLength + TAG_BYTES);
     const summaryBytes = new Uint8Array(
       await crypto.subtle.decrypt(
@@ -436,6 +448,7 @@ export async function readArchive(
     const summary = parseSummary(summaryBytes);
     const actualHash = hex(hash.digest());
     if (
+      summary.archiveId !== header.archiveId ||
       summary.frameCount !== frameCount ||
       summary.payloadBytes !== payloadBytes ||
       summary.plaintextBytes !== plaintextBytes ||
@@ -445,8 +458,21 @@ export async function readArchive(
     }
     const trailing = await source.read(1);
     if (trailing && trailing.byteLength > 0) throw new Error('Streaming archive contains trailing bytes');
-    return { archiveId: header.archiveId, frames, summary };
+    return summary;
   } finally {
     await source.close?.();
+  }
+}
+
+export async function readArchive(
+  source: ArchiveSource,
+  keyOrOptions: Uint8Array | ReadArchiveOptions,
+): Promise<DecodedStreamingArchive> {
+  const frames: ArchiveFrame[] = [];
+  const iterator = iterateArchive(source, keyOrOptions);
+  while (true) {
+    const next = await iterator.next();
+    if (next.done) return { archiveId: next.value.archiveId, frames, summary: next.value };
+    frames.push(next.value);
   }
 }

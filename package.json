@@ -17,6 +17,7 @@
     "lint": "oxlint",
     "test": "vitest run",
     "test:workers": "vitest run --config vitest.workers.config.ts",
+    "backup:worker": "tsx scripts/db-backup-worker.ts",
     "preview": "vite preview",
     "probe:fez": "tsx --env-file-if-exists=.fez.env scripts/probe-fez.ts",
     "deploy:prod": "tsx scripts/deploy.ts --prod",

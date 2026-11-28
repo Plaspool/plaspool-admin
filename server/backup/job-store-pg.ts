@@ -148,10 +148,10 @@ export function createPgJobStore(
       `UPDATE plaspool_control.backup_jobs
           SET status = 'running', attempts = attempts + 1, lease_owner = $2,
               lease_expires_at = $3, fencing_token = $4, version = version + 1,
-              updated_at = $3
-        WHERE id = $1 AND status = 'queued'
+              updated_at = $5
+        WHERE id = $1 AND (status = 'queued' OR (status = 'running' AND lease_expires_at <= $5))
         RETURNING *`,
-      [id, owner, now + leaseMs, fencingToken],
+      [id, owner, now + leaseMs, fencingToken, now],
     );
     return result.rows[0] ? rowToJob(result.rows[0]) : null;
   }
@@ -175,6 +175,29 @@ export function createPgJobStore(
           AND fencing_token = $3 AND lease_expires_at > $5
         RETURNING *`,
       [id, owner, fencingToken, JSON.stringify(nextCheckpoint), now],
+    );
+    if (result.rows[0]) return rowToJob(result.rows[0]);
+    const current = await get(id);
+    if (!current) throw new JobConflictError('invalid_state');
+    if (current.status !== 'running') throw new JobConflictError('invalid_state');
+    if (current.leaseOwner !== owner || current.fencingToken !== fencingToken) throw new JobConflictError('stale_worker');
+    throw new JobConflictError('lease_expired');
+  }
+
+  async function heartbeat(
+    id: string,
+    owner: string,
+    fencingToken: string,
+    now: number,
+    leaseMs: number,
+  ): Promise<BackupJob> {
+    const result = await query<Record<string, unknown>>(
+      `UPDATE plaspool_control.backup_jobs
+          SET lease_expires_at = $5, updated_at = $4
+        WHERE id = $1 AND status = 'running' AND lease_owner = $2
+          AND fencing_token = $3 AND lease_expires_at > $4
+        RETURNING *`,
+      [id, owner, fencingToken, now, now + leaseMs],
     );
     if (result.rows[0]) return rowToJob(result.rows[0]);
     const current = await get(id);
@@ -253,5 +276,5 @@ export function createPgJobStore(
     return rowToJob(result.rows[0]);
   }
 
-  return { create, get, list, claim, checkpoint, transition, retry, deadLetter };
+  return { create, get, list, claim, checkpoint, heartbeat, transition, retry, deadLetter };
 }

@@ -24,6 +24,7 @@ export interface ReauthStore {
   verifyChallenge(userId: string, codeHash: string, now: number): Promise<{ id: string; userId: string }>;
   createGrant(challengeId: string, userId: string, expiresAt: number, now: number): Promise<ReauthGrant>;
   hasRecentGrant(userId: string, now: number): Promise<boolean>;
+  countRecentChallenges(userId: string, now: number, windowMs: number): Promise<number>;
 }
 
 function constantTimeEqual(a: string, b: string): boolean {
@@ -106,6 +107,10 @@ export function createInMemoryReauthStore(): ReauthStore & { snapshot(): ReauthC
       return Array.from(grants.values()).some((grant) => grant.userId === userId && grant.expiresAt > now);
     },
 
+    async countRecentChallenges(userId, now, windowMs) {
+      return Array.from(challenges.values()).filter((challenge) => challenge.userId === userId && challenge.createdAt > now - windowMs).length;
+    },
+
     snapshot() {
       return Array.from(challenges.values()).sort((a, b) => b.createdAt - a.createdAt)[0] ?? null;
     },
@@ -143,21 +148,21 @@ export function createPgReauthStore(db: Pool | PoolClient | Queryable): ReauthSt
     },
 
     async verifyChallenge(userId, codeHash, now) {
-      const updated = await query<{ id: string; code_hash: string }>(
+      const updated = await query<{ id: string; code_hash: string; consumed_at: number | null }>(
         `UPDATE plaspool_control.reauth_challenges
-            SET attempts = attempts + 1
+            SET attempts = attempts + 1,
+                consumed_at = CASE WHEN code_hash = $3 THEN $2::bigint ELSE NULL END
           WHERE id = (
             SELECT id FROM plaspool_control.reauth_challenges
              WHERE user_id=$1 AND consumed_at IS NULL AND expires_at>$2 AND attempts<5
              ORDER BY created_at DESC LIMIT 1
           )
-          RETURNING id, code_hash`,
-        [userId, now],
+          RETURNING id, code_hash, consumed_at`,
+        [userId, now, codeHash],
       );
       const row = updated.rows[0];
       if (!row) throw new Error('Reauthentication challenge expired, consumed, or attempt limit reached');
-      if (!constantTimeEqual(row.code_hash, codeHash)) throw new Error('Reauthentication code is invalid');
-      await query('UPDATE plaspool_control.reauth_challenges SET consumed_at=$2 WHERE id=$1', [row.id, now]);
+      if (row.consumed_at === null || !constantTimeEqual(row.code_hash, codeHash)) throw new Error('Reauthentication code is invalid');
       return { id: row.id, userId };
     },
 
@@ -177,6 +182,15 @@ export function createPgReauthStore(db: Pool | PoolClient | Queryable): ReauthSt
         [userId, now],
       );
       return result.rowCount === 1;
+    },
+
+    async countRecentChallenges(userId, now, windowMs) {
+      const result = await query<{ count: number }>(
+        `SELECT count(*)::int AS count FROM plaspool_control.reauth_challenges
+          WHERE user_id=$1 AND created_at>$2`,
+        [userId, now - windowMs],
+      );
+      return Number(result.rows[0]?.count ?? 0);
     },
   };
 }

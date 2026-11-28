@@ -13,7 +13,7 @@ export interface MultipartUploadRecord {
 }
 
 export interface MultipartPartRecord {
-  uploadId: string;
+  multipartId: string;
   partNumber: number;
   etag: string;
   checksum: string | null;
@@ -25,8 +25,8 @@ export interface MultipartRepository {
   create(input: Omit<MultipartUploadRecord, 'status' | 'createdAt' | 'updatedAt'> & { now: number }): Promise<MultipartUploadRecord>;
   getForJob(jobId: string): Promise<MultipartUploadRecord | null>;
   addPart(input: MultipartPartRecord): Promise<MultipartPartRecord>;
-  listParts(uploadId: string): Promise<MultipartPartRecord[]>;
-  markStatus(input: { uploadId: string; status: MultipartUploadRecord['status']; now: number }): Promise<void>;
+  listParts(multipartId: string): Promise<MultipartPartRecord[]>;
+  markStatus(input: { multipartId: string; status: MultipartUploadRecord['status']; now: number }): Promise<void>;
 }
 
 export function createInMemoryMultipartRepository(): MultipartRepository {
@@ -43,16 +43,16 @@ export function createInMemoryMultipartRepository(): MultipartRepository {
       return record ? { ...record } : null;
     },
     async addPart(input) {
-      const key = `${input.uploadId}:${input.partNumber}`;
+      const key = `${input.multipartId}:${input.partNumber}`;
       const record = { ...input };
       parts.set(key, record);
       return { ...record };
     },
-    async listParts(uploadId) {
-      return Array.from(parts.values()).filter((part) => part.uploadId === uploadId).sort((a, b) => a.partNumber - b.partNumber).map((part) => ({ ...part }));
+    async listParts(multipartId) {
+      return Array.from(parts.values()).filter((part) => part.multipartId === multipartId).sort((a, b) => a.partNumber - b.partNumber).map((part) => ({ ...part }));
     },
-    async markStatus({ uploadId, status, now }) {
-      const record = Array.from(uploads.values()).find((entry) => entry.uploadId === uploadId);
+    async markStatus({ multipartId, status, now }) {
+      const record = Array.from(uploads.values()).find((entry) => entry.id === multipartId);
       if (!record) throw new Error('Multipart upload not found');
       record.status = status;
       record.updatedAt = now;
@@ -74,7 +74,7 @@ function rowToUpload(row: Record<string, unknown>): MultipartUploadRecord {
 
 function rowToPart(row: Record<string, unknown>): MultipartPartRecord {
   return {
-    uploadId: String(row.upload_id), partNumber: Number(row.part_number), etag: String(row.etag),
+    multipartId: String(row.upload_id), partNumber: Number(row.part_number), etag: String(row.etag),
     checksum: typeof row.checksum === 'string' ? row.checksum : null, sizeBytes: Number(row.size_bytes), uploadedAt: Number(row.uploaded_at),
   };
 }
@@ -107,16 +107,16 @@ export function createPgMultipartRepository(db: Pool | PoolClient | Queryable): 
         `INSERT INTO plaspool_control.multipart_parts (upload_id,part_number,etag,checksum,size_bytes,uploaded_at)
          VALUES ($1,$2,$3,$4,$5,$6)
          ON CONFLICT (upload_id,part_number) DO UPDATE SET etag=EXCLUDED.etag, checksum=EXCLUDED.checksum, size_bytes=EXCLUDED.size_bytes, uploaded_at=EXCLUDED.uploaded_at`,
-        [input.uploadId, input.partNumber, input.etag, input.checksum, input.sizeBytes, input.uploadedAt],
+        [input.multipartId, input.partNumber, input.etag, input.checksum, input.sizeBytes, input.uploadedAt],
       );
       return input;
     },
-    async listParts(uploadId) {
-      const result = await query<Record<string, unknown>>('SELECT * FROM plaspool_control.multipart_parts WHERE upload_id=$1 ORDER BY part_number', [uploadId]);
+    async listParts(multipartId) {
+      const result = await query<Record<string, unknown>>('SELECT * FROM plaspool_control.multipart_parts WHERE upload_id=$1 ORDER BY part_number', [multipartId]);
       return result.rows.map(rowToPart);
     },
-    async markStatus({ uploadId, status, now }) {
-      await query('UPDATE plaspool_control.multipart_uploads SET status=$2, updated_at=$3 WHERE upload_id=$1', [uploadId, status, now]);
+    async markStatus({ multipartId, status, now }) {
+      await query('UPDATE plaspool_control.multipart_uploads SET status=$2, updated_at=$3 WHERE id=$1', [multipartId, status, now]);
     },
   };
 }

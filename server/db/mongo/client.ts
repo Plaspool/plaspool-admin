@@ -71,6 +71,10 @@ export function createMongoClientManager(
     connectTimeoutMS: config.connectTimeoutMS ?? 8_000,
     socketTimeoutMS: config.socketTimeoutMS ?? 20_000,
     timeoutMS: config.timeoutMS ?? 30_000,
+    w: 'majority',
+    journal: true,
+    wtimeoutMS: 5_000,
+    readConcern: { level: 'majority' },
     retryWrites: true,
     retryReads: true,
   };

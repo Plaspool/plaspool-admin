@@ -12,6 +12,7 @@ const Schema = z
     DB_BACKEND: z.enum(['postgres', 'mongo']).default('postgres'),
     DATABASE_URL: z.string().trim().default(''),
     DATABASE_URL_DIRECT: z.string().trim().default(''),
+  BACKUP_QUERY_TIMEOUT_MS: z.string().default('300000'),
     MONGODB_URI: z.string().trim().default(''),
     MONGODB_DB: z.string().trim().default(''),
     SESSION_SECRET: z.string().min(32),
@@ -66,6 +67,13 @@ const Schema = z
   VAPID_SUBJECT: z.string().default(''),
   NODE_ENV: z.string().default('development'),
 }).superRefine((env, ctx) => {
+  if (env.DB_BACKEND === 'mongo' && env.NODE_ENV === 'production') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['DB_BACKEND'],
+      message: 'DB_BACKEND=mongo is not available in production until Mongo repositories are complete',
+    });
+  }
   if (env.DB_BACKEND === 'postgres' && env.DATABASE_URL.length === 0) {
     ctx.addIssue({
       code: 'custom',

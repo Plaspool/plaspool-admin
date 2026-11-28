@@ -22,10 +22,12 @@ export interface DeliveryStore {
   mark(input: { id: string; status: DeliveryStatus; providerMessageId?: string | null; lastError?: string | null; now: number }): Promise<DeliveryRecord>;
   get(idempotencyKey: string): Promise<DeliveryRecord | null>;
   markByProviderMessageId(input: { providerMessageId: string; status: DeliveryStatus; now: number }): Promise<DeliveryRecord | null>;
+  recordWebhookEvent(eventId: string, now: number): Promise<boolean>;
 }
 
 export function createInMemoryDeliveryStore(): DeliveryStore {
   const records = new Map<string, DeliveryRecord>();
+  const webhookEvents = new Set<string>();
   return {
     async createOrGet(input) {
       const existing = records.get(input.idempotencyKey);
@@ -62,10 +64,15 @@ export function createInMemoryDeliveryStore(): DeliveryStore {
     },
     async markByProviderMessageId(input) {
       const record = Array.from(records.values()).find((entry) => entry.providerMessageId === input.providerMessageId);
-      if (!record) return null;
+      if (!record || !['pending', 'accepted'].includes(record.status)) return null;
       record.status = input.status;
       record.updatedAt = input.now;
       return { ...record };
+    },
+    async recordWebhookEvent(eventId) {
+      if (webhookEvents.has(eventId)) return false;
+      webhookEvents.add(eventId);
+      return true;
     },
   };
 }
@@ -173,10 +180,18 @@ export function createPgDeliveryStore(db: Pool | PoolClient | Queryable): Delive
       const result = await query<Record<string, unknown>>(
         `UPDATE plaspool_control.deliveries
             SET status=$2, updated_at=$3
-          WHERE provider_message_id=$1 RETURNING *`,
+          WHERE provider_message_id=$1 AND status IN ('pending','accepted') RETURNING *`,
         [input.providerMessageId, input.status, input.now],
       );
       return result.rows[0] ? rowToDelivery(result.rows[0]) : null;
+    },
+    async recordWebhookEvent(eventId, now) {
+      const result = await query(
+        `INSERT INTO plaspool_control.resend_webhook_events (id,received_at) VALUES ($1,$2)
+         ON CONFLICT (id) DO NOTHING RETURNING id`,
+        [eventId, now],
+      );
+      return result.rowCount === 1;
     },
   };
 }

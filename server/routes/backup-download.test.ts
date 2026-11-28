@@ -17,7 +17,7 @@ function setup() {
     async getObjectStream() { return Readable.from([Buffer.from('archive')]); },
   } as unknown as BackupR2Store;
   const app = new Hono();
-  app.route('/api/admin/backup/download', createBackupDownloadRoutes({ artifactRepository: repository, artifacts: storage, clock: () => 10 }));
+  app.route('/api/admin/backup/download', createBackupDownloadRoutes({ artifactRepository: repository, artifacts: storage, audit: { async record() {} }, clock: () => 10 }));
   return { app, token: minted.token };
 }
 

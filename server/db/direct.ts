@@ -9,8 +9,7 @@ export interface DirectPgConfig {
 }
 
 export function assertPostgresOperation(): void {
-  const env = getEnv();
-  if (env.DB_BACKEND !== 'postgres') {
+  if ((process.env.DB_BACKEND ?? 'postgres') !== 'postgres') {
     throw new Error('Invalid database operation: DB_BACKEND=mongo cannot run Postgres operational tools');
   }
 }
@@ -21,11 +20,15 @@ export function directPgConfigFromEnv(): DirectPgConfig {
   if (connectionString.length === 0) {
     throw new Error('Invalid direct Postgres configuration: DATABASE_URL_DIRECT is required');
   }
+  const queryTimeoutMs = Number(getEnv().BACKUP_QUERY_TIMEOUT_MS);
+  if (!Number.isSafeInteger(queryTimeoutMs) || queryTimeoutMs <= 0) {
+    throw new Error('Invalid direct Postgres configuration: BACKUP_QUERY_TIMEOUT_MS must be a positive integer');
+  }
   return {
     connectionString,
     applicationName: 'plaspool-backup-worker',
     connectTimeoutMs: 10_000,
-    queryTimeoutMs: 30_000,
+    queryTimeoutMs,
   };
 }
 

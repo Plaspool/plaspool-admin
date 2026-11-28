@@ -37,7 +37,7 @@ describe('direct Postgres operation configuration', () => {
       connectionString: 'postgres://direct/plaspool',
       applicationName: 'plaspool-backup-worker',
       connectTimeoutMs: 10_000,
-      queryTimeoutMs: 30_000,
+      queryTimeoutMs: 300_000,
     });
   });
 

@@ -75,6 +75,13 @@ export interface BackupJobStore {
     checkpoint: BackupJobCheckpoint,
     now: number,
   ): Promise<BackupJob>;
+  heartbeat(
+    id: string,
+    owner: string,
+    fencingToken: string,
+    now: number,
+    leaseMs: number,
+  ): Promise<BackupJob>;
   transition(
     id: string,
     expectedVersion: number,
@@ -178,7 +185,7 @@ export function createInMemoryJobStore(options: { maxAttempts?: number } = {}): 
 
   async function claim(id: string, owner: string, now: number, leaseMs: number): Promise<BackupJob | null> {
     const job = jobs.get(id);
-    if (!job || job.status !== 'queued') return null;
+    if (!job || (job.status !== 'queued' && !(job.status === 'running' && job.leaseExpiresAt !== null && job.leaseExpiresAt <= now))) return null;
     job.status = 'running';
     job.attempts += 1;
     job.leaseOwner = owner;
@@ -205,6 +212,21 @@ export function createInMemoryJobStore(options: { maxAttempts?: number } = {}): 
     if (nextCheckpoint.stagingSchema !== undefined) job.stagingSchema = nextCheckpoint.stagingSchema;
     if (nextCheckpoint.candidateSchema !== undefined) job.candidateSchema = nextCheckpoint.candidateSchema;
     job.version += 1;
+    job.updatedAt = now;
+    return clone(job);
+  }
+
+  async function heartbeat(
+    id: string,
+    owner: string,
+    fencingToken: string,
+    now: number,
+    leaseMs: number,
+  ): Promise<BackupJob> {
+    const job = jobs.get(id);
+    if (!job) throw new JobConflictError('invalid_state');
+    assertLease(job, owner, fencingToken, now);
+    job.leaseExpiresAt = now + leaseMs;
     job.updatedAt = now;
     return clone(job);
   }
@@ -263,5 +285,5 @@ export function createInMemoryJobStore(options: { maxAttempts?: number } = {}): 
     return clone(job);
   }
 
-  return { create, get, list, claim, checkpoint, transition, retry, deadLetter };
+  return { create, get, list, claim, checkpoint, heartbeat, transition, retry, deadLetter };
 }

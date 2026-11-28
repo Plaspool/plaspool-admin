@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
+import { randomUUID, createHash } from 'node:crypto';
+import { createReadStream, createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
-import { mkdtemp, open, rm } from 'node:fs/promises';
+import { appendFile, mkdtemp, open, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Client } from 'pg';
@@ -24,11 +24,11 @@ import {
 import { deliverBackupEmail, type DeliveryStore } from './delivery';
 import type { BackupDeps, BackupRunner } from './deps';
 import { createFileMultipartSink } from './multipart-sink';
-import { cloneStageToCandidate, promoteCandidate } from './candidate';
+import { cloneStageToCandidate } from './candidate';
 import { createPgSnapshotSource, exportPostgresSnapshot, type PostgresSnapshotSource } from './postgres-export';
-import { createPgTableLoader, restorePostgresArchive } from './postgres-import';
+import { createPgTableLoader, parsePostgresManifest, restorePostgresArchiveFiles } from './postgres-import';
 import { mintDownloadToken } from './tokens';
-import { createArchiveWriter, readArchive, type ArchiveSource } from './stream';
+import { createArchiveWriter, iterateArchive, type ArchiveSource } from './stream';
 import { encodeEnvelopeFilePrefix, readEnvelopeFilePrefix } from './envelope-file';
 
 export interface PostgresBackupRunnerDeps {
@@ -42,6 +42,8 @@ export interface PostgresBackupRunnerDeps {
   expectedTableCount?: number;
   clock?: () => number;
 }
+
+const MAX_IMPORT_ARCHIVE_BYTES = 1024 * 1024 * 1024;
 
 const SECRET_EXPORT_KEYS = [
   'SESSION_SECRET',
@@ -63,6 +65,7 @@ async function downloadToFile(stream: NodeJS.ReadableStream): Promise<{ path: st
 
 async function fileSource(path: string): Promise<ArchiveSource & { close(): Promise<void> }> {
   const handle = await open(path, 'r');
+  let closed = false;
   return {
     async read(length) {
       const buffer = new Uint8Array(length);
@@ -70,9 +73,55 @@ async function fileSource(path: string): Promise<ArchiveSource & { close(): Prom
       return bytesRead === 0 ? null : buffer.subarray(0, bytesRead);
     },
     async close() {
+      if (closed) return;
+      closed = true;
       await handle.close();
     },
   };
+}
+
+async function spoolArchive(
+  source: ArchiveSource,
+  key: Uint8Array,
+  archiveId: string,
+  directory: string,
+): Promise<{ manifest: ReturnType<typeof parsePostgresManifest>; tableFiles: Map<string, { path: string; sizeBytes: number }> }> {
+  const tableFiles = new Map<string, { path: string; sizeBytes: number }>();
+  const sizes = new Map<string, number>();
+  let manifestData: Uint8Array | null = null;
+  for await (const frame of iterateArchive(source, key)) {
+    if (frame.type === 'manifest') {
+      manifestData = frame.data;
+      continue;
+    }
+    const match = /^table:(.+):(\d+)$/.exec(frame.type);
+    if (!match) continue;
+    const tableName = match[1];
+    const safeName = tableName.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const path = join(directory, `table-${safeName}.copy`);
+    await appendFile(path, frame.data);
+    sizes.set(tableName, (sizes.get(tableName) ?? 0) + frame.data.byteLength);
+  }
+  if (!manifestData) throw new Error('Postgres archive manifest frame is missing');
+  const manifest = parsePostgresManifest(manifestData, archiveId);
+  for (const table of manifest.tables) {
+    if (table.chunks === 0) {
+      const path = join(directory, `table-${table.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.copy`);
+      await appendFile(path, new Uint8Array());
+      tableFiles.set(table.name, { path, sizeBytes: 0 });
+    } else {
+      const path = join(directory, `table-${table.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.copy`);
+      tableFiles.set(table.name, { path, sizeBytes: sizes.get(table.name) ?? 0 });
+    }
+  }
+  for (const table of manifest.tables) {
+    const file = tableFiles.get(table.name);
+    if (!file) throw new Error(`Postgres archive data is missing for ${table.name}`);
+    const hash = createHash('sha256');
+    for await (const chunk of createReadStream(file.path)) hash.update(chunk);
+    if (hash.digest('hex') !== table.checksum) throw new Error(`Archive checksum mismatch for ${table.name}`);
+  }
+  return { manifest, tableFiles };
 }
 
 export function createPostgresBackupRunner(deps: PostgresBackupRunnerDeps): BackupRunner {
@@ -82,13 +131,14 @@ export function createPostgresBackupRunner(deps: PostgresBackupRunnerDeps): Back
     async export({ job, passphrase }) {
       const artifactId = randomUUID();
       const objectKey = `db-exports/v1/${artifactId}`;
-      const envelope = await createPassphraseEnvelope(passphrase);
+      const envelope = await createPassphraseEnvelope(passphrase, { archiveId: job.id });
       const payloadKey = await deriveArchiveKey(envelope.masterKey, job.id);
       const sink = await createFileMultipartSink({ store: deps.artifacts, key: objectKey, contentType: 'application/octet-stream' });
       await sink.write(encodeEnvelopeFilePrefix(encodePassphraseEnvelope(envelope.envelope)));
       const writer = await createArchiveWriter({ archiveId: job.id, key: payloadKey, sink });
-      const client = await openClient();
+      let client: Client | null = null;
       try {
+        client = await openClient();
         const source = deps.snapshotSource?.(client) ?? createPgSnapshotSource(client, 'public');
         await exportPostgresSnapshot({
           source,
@@ -143,26 +193,29 @@ export function createPostgresBackupRunner(deps: PostgresBackupRunnerDeps): Back
         await writer.abort().catch(() => undefined);
         throw error;
       } finally {
-        await client.end();
+        await client?.end();
       }
     },
 
     async import({ job, passphrase }) {
-      const artifacts = await deps.artifactRepository.listForJob(job.id);
-      const artifact = artifacts[0];
+      const artifact = job.artifactId ? await deps.artifactRepository.get(job.artifactId) : null;
       if (!artifact) throw new Error('Import artifact is missing');
+      const head = await deps.artifacts.headObject(artifact.objectKey);
+      if (!head || head.sizeBytes <= 0 || head.sizeBytes > MAX_IMPORT_ARCHIVE_BYTES) throw new Error('Import artifact size is invalid');
       const downloaded = await downloadToFile(await deps.artifacts.getObjectStream(artifact.objectKey));
-      const client = await openClient();
+      let client: Client | null = null;
       try {
+        client = await openClient();
         const source = await fileSource(downloaded.path);
         const prefixed = await readEnvelopeFilePrefix(source);
         const envelope = decodePassphraseEnvelope(prefixed.envelope);
         const unwrapped = await unwrapPassphraseEnvelope(passphrase, envelope);
-        const payloadKey = await deriveArchiveKey(unwrapped.masterKey, job.id);
-        const archive = await readArchive(source, payloadKey);
-        const stage = await restorePostgresArchive({
+        const payloadKey = await deriveArchiveKey(unwrapped.masterKey, envelope.archiveId);
+        const spooled = await spoolArchive(source, payloadKey, envelope.archiveId, downloaded.directory);
+        const stage = await restorePostgresArchiveFiles({
           client,
-          archive,
+          manifest: spooled.manifest,
+          tableFiles: spooled.tableFiles,
           importId: job.id,
           migrationsFolder: 'server/db/migrations',
           loader: createPgTableLoader(client),
@@ -178,36 +231,13 @@ export function createPostgresBackupRunner(deps: PostgresBackupRunnerDeps): Back
         await deps.audit.record({ action: 'backup.import.verified', actorUserId: job.requestedBy.id, jobId: job.id, metadata: { stagingSchema: stage.schemaName, candidateSchema: candidate.candidateSchema } });
         return { stage, candidateSchema: candidate.candidateSchema };
       } finally {
-        await client.end();
+        await client?.end();
         await rm(downloaded.directory, { recursive: true, force: true });
       }
     },
 
-    async promote({ job }) {
-      if (!job.candidateSchema) throw new Error('Import candidate schema is missing');
-      const client = await openClient();
-      try {
-        const authority = await client.query<{ generation: string; version: number | string }>(
-          'SELECT generation, version FROM plaspool_control.authority WHERE id=1',
-        );
-        const current = authority.rows[0];
-        if (!current) throw new Error('Authority record is missing');
-        const newGeneration = `gen_${clock()}`;
-        const result = await promoteCandidate({
-          client,
-          candidateSchema: job.candidateSchema,
-          expectedGeneration: current.generation,
-          expectedAuthorityVersion: Number(current.version),
-          newGeneration,
-          archiveHash: job.archiveId ?? job.id,
-          importId: job.id,
-          now: clock(),
-        });
-        await deps.audit.record({ action: 'backup.import.promoted', actorUserId: job.requestedBy.id, jobId: job.id, metadata: result });
-        return { generation: result.generation, authorityVersion: result.authorityVersion };
-      } finally {
-        await client.end();
-      }
+    async promote() {
+      throw new Error('Database promotion is disabled until a durable cutover protocol is implemented');
     },
   };
 }
