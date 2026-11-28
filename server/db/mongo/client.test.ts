@@ -117,6 +117,7 @@ describe('Mongo client lifecycle manager', () => {
       serverSelectionTimeoutMS: 8_000,
       connectTimeoutMS: 8_000,
       socketTimeoutMS: 20_000,
+      timeoutMS: 30_000,
       retryWrites: true,
       retryReads: true,
     });
@@ -133,5 +134,80 @@ describe('Mongo client lifecycle manager', () => {
     await expect(manager.getClient()).rejects.toThrow(/MONGODB_URI/);
     await expect(manager.getDb()).rejects.toThrow(/MONGODB_URI/);
     expect(factory).not.toHaveBeenCalled();
+  });
+
+  it('does not expose pooled access in request-scoped mode', async () => {
+    const factory = vi.fn(() => fakeClient());
+    const manager = createMongoClientManager({
+      uri: 'mongodb://localhost:27017',
+      databaseName: 'plaspool',
+      requestScoped: true,
+      clientFactory: factory,
+    });
+
+    await expect(manager.getClient()).rejects.toThrow(/request-scoped/i);
+    await expect(manager.getDb()).rejects.toThrow(/request-scoped/i);
+    expect(factory).not.toHaveBeenCalled();
+  });
+
+  it('preserves the callback error when request-scoped cleanup also fails', async () => {
+    const client = fakeClient();
+    client.close.mockRejectedValueOnce(new Error('close failed'));
+    const manager = createMongoClientManager({
+      uri: 'mongodb://localhost:27017',
+      databaseName: 'plaspool',
+      requestScoped: true,
+      clientFactory: () => client,
+    });
+
+    await expect(
+      manager.withRequestScope(async () => {
+        throw new Error('route failed');
+      }),
+    ).rejects.toThrow('route failed');
+  });
+
+  it('surfaces cleanup failure when the request otherwise succeeded', async () => {
+    const client = fakeClient();
+    client.close.mockRejectedValueOnce(new Error('close failed'));
+    const manager = createMongoClientManager({
+      uri: 'mongodb://localhost:27017',
+      databaseName: 'plaspool',
+      requestScoped: true,
+      clientFactory: () => client,
+    });
+
+    await expect(manager.withRequestScope(async () => 'ok')).rejects.toThrow('close failed');
+  });
+
+  it('rejects invalid pool and timeout overrides', async () => {
+    const factory = vi.fn(() => fakeClient());
+    const manager = createMongoClientManager({
+      uri: 'mongodb://localhost:27017',
+      databaseName: 'plaspool',
+      maxPoolSize: 0,
+      timeoutMS: Number.NaN,
+      clientFactory: factory,
+    });
+
+    await expect(manager.getClient()).rejects.toThrow(/maxPoolSize/);
+    expect(factory).not.toHaveBeenCalled();
+  });
+
+  it('snapshots URI and database name at construction', async () => {
+    const client = fakeClient();
+    const config = {
+      uri: 'mongodb://one:27017',
+      databaseName: 'one',
+      clientFactory: vi.fn(() => client),
+    };
+    const manager = createMongoClientManager(config);
+    config.uri = 'mongodb://two:27017';
+    config.databaseName = 'two';
+
+    const db = await manager.getDb();
+
+    expect(config.clientFactory).toHaveBeenCalledWith('mongodb://one:27017', expect.any(Object));
+    expect(db.databaseName).toBe('one');
   });
 });

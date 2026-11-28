@@ -10,9 +10,9 @@ import { z } from 'zod';
 const Schema = z
   .object({
     DB_BACKEND: z.enum(['postgres', 'mongo']).default('postgres'),
-    DATABASE_URL: z.string().default(''),
-    MONGODB_URI: z.string().default(''),
-    MONGODB_DB: z.string().default(''),
+    DATABASE_URL: z.string().trim().default(''),
+    MONGODB_URI: z.string().trim().default(''),
+    MONGODB_DB: z.string().trim().default(''),
     SESSION_SECRET: z.string().min(32),
   APP_ORIGINS: z.string().min(1), // comma-separated EXACT origins
   R2_ACCOUNT_ID: z.string().default(''),

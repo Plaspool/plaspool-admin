@@ -23,6 +23,7 @@ export interface MongoClientManagerConfig {
   serverSelectionTimeoutMS?: number;
   connectTimeoutMS?: number;
   socketTimeoutMS?: number;
+  timeoutMS?: number;
   clientFactory?: MongoClientFactory;
 }
 
@@ -47,12 +48,9 @@ export const defaultMongoClientFactory: MongoClientFactory = async (uri, options
   return new MongoClient(uri, options) as unknown as MongoConnection;
 };
 
-function validateConfig(config: MongoClientManagerConfig): void {
-  if (config.uri.length === 0) {
-    throw new Error('Invalid Mongo configuration: MONGODB_URI is required');
-  }
-  if (config.databaseName.length === 0) {
-    throw new Error('Invalid Mongo configuration: MONGODB_DB is required');
+function requirePositiveInteger(name: string, value: number): void {
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new Error(`Invalid Mongo configuration: ${name} must be a positive safe integer`);
   }
 }
 
@@ -63,20 +61,38 @@ function validateConfig(config: MongoClientManagerConfig): void {
 export function createMongoClientManager(
   config: MongoClientManagerConfig,
 ): MongoClientManager {
+  const uri = config.uri;
+  const databaseName = config.databaseName;
+  const requestScoped = config.requestScoped === true;
   const factory = config.clientFactory ?? defaultMongoClientFactory;
   const options: MongoClientOptions = {
-    maxPoolSize: config.requestScoped ? 1 : (config.maxPoolSize ?? 10),
+    maxPoolSize: requestScoped ? 1 : (config.maxPoolSize ?? 10),
     serverSelectionTimeoutMS: config.serverSelectionTimeoutMS ?? 8_000,
     connectTimeoutMS: config.connectTimeoutMS ?? 8_000,
     socketTimeoutMS: config.socketTimeoutMS ?? 20_000,
+    timeoutMS: config.timeoutMS ?? 30_000,
     retryWrites: true,
     retryReads: true,
   };
 
+  function validateManager(): void {
+    if (uri.trim().length === 0) {
+      throw new Error('Invalid Mongo configuration: MONGODB_URI is required');
+    }
+    if (databaseName.trim().length === 0) {
+      throw new Error('Invalid Mongo configuration: MONGODB_DB is required');
+    }
+    requirePositiveInteger('maxPoolSize', Number(options.maxPoolSize));
+    requirePositiveInteger('serverSelectionTimeoutMS', Number(options.serverSelectionTimeoutMS));
+    requirePositiveInteger('connectTimeoutMS', Number(options.connectTimeoutMS));
+    requirePositiveInteger('socketTimeoutMS', Number(options.socketTimeoutMS));
+    requirePositiveInteger('timeoutMS', Number(options.timeoutMS));
+  }
+
   let cached: Promise<MongoConnection> | null = null;
 
   async function connectNewClient(): Promise<MongoConnection> {
-    const client = await factory(config.uri, options);
+    const client = await factory(uri, options);
     try {
       await client.connect();
       return client;
@@ -91,7 +107,10 @@ export function createMongoClientManager(
   }
 
   async function getClient(): Promise<MongoConnection> {
-    validateConfig(config);
+    if (requestScoped) {
+      throw new Error('Mongo request-scoped mode requires withRequestScope(); pooled access is disabled');
+    }
+    validateManager();
     if (cached) return cached;
 
     const pending = connectNewClient();
@@ -104,20 +123,36 @@ export function createMongoClientManager(
 
   async function getDb(): Promise<MongoDatabaseLike> {
     const client = await getClient();
-    return client.db(config.databaseName);
+    return client.db(databaseName);
   }
 
   async function withRequestScope<T>(
     fn: (scope: MongoRequestScope) => Promise<T>,
   ): Promise<T> {
-    validateConfig(config);
-    const client = await factory(config.uri, { ...options, maxPoolSize: 1 });
+    validateManager();
+    const client = await factory(uri, { ...options, maxPoolSize: 1 });
+    let result!: T;
+    let failed = false;
+    let primaryError: unknown;
+    let cleanupFailed = false;
+    let cleanupError: unknown;
     try {
       await client.connect();
-      return await fn({ client, db: client.db(config.databaseName) });
+      result = await fn({ client, db: client.db(databaseName) });
+    } catch (error) {
+      failed = true;
+      primaryError = error;
     } finally {
-      await client.close();
+      try {
+        await client.close();
+      } catch (error) {
+        cleanupFailed = true;
+        cleanupError = error;
+      }
     }
+    if (failed) throw primaryError;
+    if (cleanupFailed) throw cleanupError;
+    return result;
   }
 
   async function close(): Promise<void> {

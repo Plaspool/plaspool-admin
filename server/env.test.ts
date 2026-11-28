@@ -88,4 +88,15 @@ describe('provider-conditional database environment', () => {
 
     expect(() => getEnv()).toThrow(/DB_BACKEND/);
   });
+
+  it('rejects whitespace-only database configuration', () => {
+    process.env.DATABASE_URL = '   ';
+    expect(() => getEnv()).toThrow(/DATABASE_URL/);
+
+    resetEnvCacheForTests();
+    process.env.DB_BACKEND = 'mongo';
+    process.env.MONGODB_URI = '   ';
+    process.env.MONGODB_DB = 'plaspool';
+    expect(() => getEnv()).toThrow(/MONGODB_URI/);
+  });
 });

@@ -428,8 +428,12 @@ export function guardDb(db: Db): Db {
 let cached: Db | null = null;
 
 export function getDb(): Db {
+  const env = getEnv();
+  if (env.DB_BACKEND !== 'postgres') {
+    throw new Error('Invalid database configuration: DB_BACKEND=mongo cannot use the Postgres getDb() boundary');
+  }
   if (cached) return cached;
-  cached = guardDb(drizzleNeon(neon(getEnv().DATABASE_URL), { schema }) as unknown as Db);
+  cached = guardDb(drizzleNeon(neon(env.DATABASE_URL), { schema }) as unknown as Db);
   return cached;
 }
 
