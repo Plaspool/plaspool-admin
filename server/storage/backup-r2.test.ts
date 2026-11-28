@@ -63,6 +63,38 @@ describe('isolated backup R2 store', () => {
     await expect(store.listParts({ key: 'db-exports/v1/artifact-1', uploadId: 'missing' })).rejects.toThrow(/lost/i);
   });
 
+  it('paginates multipart parts and returns them in part-number order', async () => {
+    const { send, store } = setup();
+    send
+      .mockResolvedValueOnce({
+        Parts: [{ PartNumber: 2, ETag: 'etag-2', Size: 1024 }],
+        IsTruncated: true,
+        NextPartNumberMarker: '2',
+      })
+      .mockResolvedValueOnce({
+        Parts: [{ PartNumber: 1, ETag: 'etag-1', Size: 5 * 1024 * 1024 }],
+        IsTruncated: false,
+      });
+
+    await expect(store.listParts({ key: 'db-exports/v1/artifact-1', uploadId: 'upload-1' })).resolves.toEqual([
+      { partNumber: 1, etag: 'etag-1', sizeBytes: 5 * 1024 * 1024 },
+      { partNumber: 2, etag: 'etag-2', sizeBytes: 1024 },
+    ]);
+    expect(send.mock.calls[1]?.[0].input).toMatchObject({ PartNumberMarker: '2' });
+  });
+
+  it('reads the assembled object size and treats only missing objects as absent', async () => {
+    const { send, store } = setup();
+    send
+      .mockResolvedValueOnce({ ContentLength: 6 * 1024 * 1024 })
+      .mockRejectedValueOnce(Object.assign(new Error('missing'), { name: 'NotFound' }))
+      .mockRejectedValueOnce(new Error('provider unavailable'));
+
+    await expect(store.headObject('db-exports/v1/artifact-1')).resolves.toEqual({ sizeBytes: 6 * 1024 * 1024 });
+    await expect(store.headObject('db-exports/v1/missing')).resolves.toBeNull();
+    await expect(store.headObject('db-exports/v1/unavailable')).rejects.toThrow('provider unavailable');
+  });
+
   it('returns a streaming body for downloads', async () => {
     const { send, store } = setup();
     send.mockResolvedValueOnce({ Body: Readable.from([Buffer.from('archive')]) });

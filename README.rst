@@ -222,8 +222,9 @@ Configured secret values are excluded unless the owner explicitly includes
 them, and they remain inside the encrypted archive.
 
 Run ``npm run test:workers`` for the workerd archive/Mongo lifecycle checks.
-The Mongo replica-set integration suite uses the locally installed MongoDB
-binary and never touches the existing standalone MongoDB service.
+Run ``npm run test:workers:dry-run`` to compile the workerd entrypoint without
+deploying it. The Mongo replica-set integration suite uses the locally installed
+MongoDB binary and never touches the existing standalone MongoDB service.
 
 Vercel requests only create and queue backup jobs. Run the durable worker from
 a trusted long-lived environment with ``DATABASE_URL_DIRECT`` configured:

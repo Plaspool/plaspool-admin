@@ -6,6 +6,7 @@ import {
   AbortMultipartUploadCommand,
   ListPartsCommand,
   GetObjectCommand,
+  HeadObjectCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import type { Readable } from 'node:stream';
@@ -28,6 +29,7 @@ export interface BackupR2Store {
   completeUpload(input: { key: string; uploadId: string; parts: Array<{ partNumber: number; etag: string }> }): Promise<void>;
   abortUpload(input: { key: string; uploadId: string }): Promise<void>;
   listParts(input: { key: string; uploadId: string }): Promise<Array<{ partNumber: number; etag: string; sizeBytes: number }>>;
+  headObject(key: string): Promise<{ sizeBytes: number } | null>;
   getObjectStream(key: string): Promise<Readable>;
 }
 
@@ -131,15 +133,36 @@ export function createBackupR2Store(config: BackupR2Config): BackupR2Store {
 
     async listParts({ key, uploadId }) {
       assertKey(key);
+      const parts: Array<{ partNumber: number; etag: string; sizeBytes: number }> = [];
+      let marker: string | undefined;
       try {
-        const result = await config.client.send(new ListPartsCommand({ Bucket: config.bucket, Key: key, UploadId: uploadId }));
-        return (result.Parts ?? []).map((part) => ({
-          partNumber: Number(part.PartNumber),
-          etag: String(part.ETag),
-          sizeBytes: Number(part.Size),
-        }));
+        while (true) {
+          const result = await config.client.send(new ListPartsCommand({
+            Bucket: config.bucket,
+            Key: key,
+            UploadId: uploadId,
+            ...(marker ? { PartNumberMarker: marker } : {}),
+          }));
+          for (const part of result.Parts ?? []) {
+            parts.push({ partNumber: Number(part.PartNumber), etag: String(part.ETag), sizeBytes: Number(part.Size) });
+          }
+          if (!result.IsTruncated || !result.NextPartNumberMarker) break;
+          marker = String(result.NextPartNumberMarker);
+        }
+        return parts.sort((a, b) => a.partNumber - b.partNumber);
       } catch (error) {
         if (isLostUpload(error)) throw new Error('Backup multipart upload is lost');
+        throw error;
+      }
+    },
+
+    async headObject(key) {
+      assertKey(key);
+      try {
+        const result = await config.client.send(new HeadObjectCommand({ Bucket: config.bucket, Key: key }));
+        return { sizeBytes: Number(result.ContentLength ?? 0) };
+      } catch (error) {
+        if (isLostUpload(error) || (error as { name?: string })?.name === 'NotFound') return null;
         throw error;
       }
     },

@@ -17,6 +17,7 @@
     "lint": "oxlint",
     "test": "vitest run",
     "test:workers": "vitest run --config vitest.workers.config.ts",
+    "test:workers:dry-run": "wrangler deploy test/workers/entry.ts --dry-run --no-autoconfig --compatibility-date 2026-11-27 --compatibility-flags nodejs_compat --outdir dist/wrangler-dry-run",
     "backup:worker": "tsx scripts/db-backup-worker.ts",
     "preview": "vite preview",
     "probe:fez": "tsx --env-file-if-exists=.fez.env scripts/probe-fez.ts",
