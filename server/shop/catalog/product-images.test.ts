@@ -421,21 +421,22 @@ describe('toStorefrontVariant', () => {
     expect(toStorefrontVariant({ ...variant, imageId: '' }).imageUrl).toBeNull();
   });
 
-  it('adds imageUrl, REMOVES costMinor, and changes nothing else', () => {
+  it('adds imageUrl, REMOVES costMinor and shippingWeightGrams, and changes nothing else', () => {
     /*
      * This test used to say "adds exactly one field" — migration 0420 amends
      * the contract on purpose. What the shop pays per unit is admin-only, and
-     * this projection is the one place it leaves the wire; `compareAtMinor`
-     * stays, because the sale strikethrough is the reason it exists.
+     * migration 1180 adds the second strip: shipping weight is an internal
+     * packing figure, while displayed weight stays on the wire.
      */
     const input = { ...variant, imageId: 'img_black', compareAtMinor: 2500, costMinor: 1200 };
     const out = toStorefrontVariant(input);
-    const { costMinor: _hidden, ...visible } = input;
+    const { costMinor: _cost, shippingWeightGrams: _shipping, ...visible } = input;
     expect(out).toMatchObject(visible);
     expect(out.compareAtMinor).toBe(2500);
     expect('costMinor' in out).toBe(false);
+    expect('shippingWeightGrams' in out).toBe(false);
     expect(Object.keys(out).sort()).toEqual(
-      [...Object.keys(variant).filter((k) => k !== 'costMinor'), 'imageUrl'].sort(),
+      [...Object.keys(variant).filter((k) => k !== 'costMinor' && k !== 'shippingWeightGrams'), 'imageUrl'].sort(),
     );
   });
 });

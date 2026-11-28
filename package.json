@@ -16,6 +16,7 @@
     "build": "tsc -b && vite build && vite build --config vite.server.config.ts",
     "lint": "oxlint",
     "test": "vitest run",
+    "test:workers": "vitest run --config vitest.workers.config.ts",
     "preview": "vite preview",
     "probe:fez": "tsx --env-file-if-exists=.fez.env scripts/probe-fez.ts",
     "deploy:prod": "tsx scripts/deploy.ts --prod",
@@ -71,6 +72,7 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.10.0",
     "@electric-sql/pglite": "^0.5.4",
     "@hono/node-server": "^2.1.0",
     "@testing-library/react": "^16.3.2",
@@ -86,10 +88,12 @@
     "drizzle-kit": "^0.31.10",
     "fake-indexeddb": "^6.2.5",
     "jsdom": "^27.4.0",
+    "mongodb-memory-server-core": "^11.4.0",
     "oxlint": "^1.75.0",
     "tsx": "^4.23.12",
     "typescript": "~6.0.2",
     "vite": "^8.2.0",
-    "vitest": "^4.1.10"
+    "vitest": "^4.1.10",
+    "wrangler": "^4.169.0"
   }
 }
