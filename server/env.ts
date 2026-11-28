@@ -7,9 +7,13 @@ import { z } from 'zod';
  * import time, which breaks any test that sets process.env in a setup file
  * and turns a missing variable into a confusing import-time crash.
  */
-const Schema = z.object({
-  DATABASE_URL: z.string().min(1),
-  SESSION_SECRET: z.string().min(32),
+const Schema = z
+  .object({
+    DB_BACKEND: z.enum(['postgres', 'mongo']).default('postgres'),
+    DATABASE_URL: z.string().default(''),
+    MONGODB_URI: z.string().default(''),
+    MONGODB_DB: z.string().default(''),
+    SESSION_SECRET: z.string().min(32),
   APP_ORIGINS: z.string().min(1), // comma-separated EXACT origins
   R2_ACCOUNT_ID: z.string().default(''),
   R2_BUCKET: z.string().default(''),
@@ -56,6 +60,31 @@ const Schema = z.object({
   VAPID_PRIVATE_KEY: z.string().default(''),
   VAPID_SUBJECT: z.string().default(''),
   NODE_ENV: z.string().default('development'),
+}).superRefine((env, ctx) => {
+  if (env.DB_BACKEND === 'postgres' && env.DATABASE_URL.length === 0) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['DATABASE_URL'],
+      message: 'DATABASE_URL is required when DB_BACKEND=postgres',
+    });
+  }
+
+  if (env.DB_BACKEND === 'mongo') {
+    if (env.MONGODB_URI.length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['MONGODB_URI'],
+        message: 'MONGODB_URI is required when DB_BACKEND=mongo',
+      });
+    }
+    if (env.MONGODB_DB.length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['MONGODB_DB'],
+        message: 'MONGODB_DB is required when DB_BACKEND=mongo',
+      });
+    }
+  }
 });
 
 export type Env = z.infer<typeof Schema>;
