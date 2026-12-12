@@ -7,10 +7,11 @@
  *
  * Two deliberate choices:
  *
- * - **`drizzle-orm/postgres-js/migrator`, not `drizzle-kit migrate`.** The
- *   migrator applies the checked-in SQL through the same driver production
- *   runs, so a migration can never pass against a different wire path than the
- *   one serving requests. `drizzle-kit migrate` would diff against
+ * - **`drizzle-orm/node-postgres/migrator`, not `drizzle-kit migrate`.** The
+ *   migrator applies the checked-in SQL through the same driver `client.ts`
+ *   builds its handle with, so a migration can never pass against a different
+ *   wire path than the one serving requests — and `readLedger`'s `result.rows`
+ *   only exists on that driver's shape. `drizzle-kit migrate` would diff against
  *   `meta/0000_snapshot.json` (see `drizzle.config.ts`).
  * - **`generate` then `migrate`, never `push`.** See the warning in
  *   `drizzle.config.ts`: `push` diffs against `meta/0000_snapshot.json`, which
@@ -21,9 +22,9 @@
  * migration cannot be run against a deployment whose configuration would fail
  * to boot.
  */
-import postgres from 'postgres';
-import { drizzle } from 'drizzle-orm/postgres-js';
-import { migrate } from 'drizzle-orm/postgres-js/migrator';
+import pg from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import * as schema from './schema';
 import type { Db } from './client';
 import { migrateWithReplayCheck } from './replay';
@@ -32,7 +33,8 @@ import { getEnv } from '../env';
 /** The one folder. `server/test/harness.ts` migrates PGlite from the same path. */
 export const MIGRATIONS_FOLDER = 'server/db/migrations';
 
-const db = drizzle(postgres(getEnv().DATABASE_URL, { prepare: false }), { schema });
+const pool = new pg.Pool({ connectionString: getEnv().DATABASE_URL, application_name: 'plaspool-admin-migrate' });
+const db = drizzle(pool, { schema });
 
 /*
  * NOT a bare `migrate()`. The migrator applies a migration only when the highest
@@ -47,5 +49,6 @@ for (const { tag, from, to } of healed) {
   // eslint-disable-next-line no-console -- this is a CLI entrypoint
   console.log(`re-dated ${tag} in drizzle.__drizzle_migrations: ${from} -> ${to}`);
 }
+await pool.end();
 // eslint-disable-next-line no-console -- this is a CLI entrypoint
 console.log(`applied migrations from ${MIGRATIONS_FOLDER}`);

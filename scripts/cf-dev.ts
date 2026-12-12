@@ -19,6 +19,11 @@ const WRANGLER = path.join(ROOT, 'node_modules', 'wrangler', 'bin', 'wrangler.js
 const BINDING = 'HYPERDRIVE';
 const VAR = `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_${BINDING}`;
 
+// Supabase's pooler is signed by a private root, so the local connection needs
+// the checked-in anchor in the trust store. `sslmode=require` verifies.
+const CA = path.join(ROOT, 'server', 'db', 'supabase-root-ca.pem');
+if (!process.env.NODE_EXTRA_CA_CERTS && existsSync(CA)) process.env.NODE_EXTRA_CA_CERTS = CA;
+
 if (!process.env[VAR]) {
   const file = ['.dev.vars', '.env.admin-dev', '.env.admin-prod']
     .map((name) => path.join(ROOT, name))
