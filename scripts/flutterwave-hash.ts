@@ -29,7 +29,7 @@
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 
-const SCOPE = 'nattys-projects-05ebc986';
+const SCOPE = 'terer-fcddd284';
 const NAME = 'FLUTTERWAVE_WEBHOOK_HASH';
 
 /**

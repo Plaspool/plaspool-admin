@@ -325,7 +325,7 @@ async function main(): Promise<void> {
  *  `.vercel/project.json`'s orgId to this slug on its own, and WRITES fail
  *  without it while READS succeed — so the `Not authorized` you get looks like
  *  a broken session and is not. */
-const SCOPE = 'nattys-projects-05ebc986';
+const SCOPE = 'terer-fcddd284';
 
 /**
  * WHICH VERCEL ENVIRONMENTS EACH FEZ HOST GOES TO.

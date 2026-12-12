@@ -36,7 +36,7 @@ concurrency:
   cancel-in-progress: false # never interrupt a production deploy mid-flight
 
 env:
-  VERCEL_ORG_ID: team_B4wbpcZQWPJ2KxdhcKOaRMSi
+  VERCEL_ORG_ID: team_O2f6zlguYXWTJgdICsiRFd0e
   VERCEL_PROJECT_ID: prj_PcphVWAqTVHb1XbjWfulMbRaCqTH
 
 jobs:

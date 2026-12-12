@@ -35,7 +35,7 @@
 import { spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
-const SCOPE = 'nattys-projects-05ebc986';
+const SCOPE = 'terer-fcddd284';
 const NAME = 'FLUTTERWAVE_SECRET_KEY';
 const VERIFY_URL = 'https://api.flutterwave.com/v3/banks/NG';
 const ENVIRONMENTS = ['development', 'preview', 'production'] as const;
