@@ -5,7 +5,7 @@ import { renderMarketingError } from './wire';
 import { routes as areaRoutes } from './areas/routes';
 import { routes as bannerRoutes } from './banners/routes';
 import { routes as discountRoutes } from './discounts/routes';
-import { routes as ledgerRoutes } from './ledger/routes';
+import { createLedgerRoutes } from './ledger/routes';
 import { createCustomerPointsRoutes } from './ledger/customer';
 import type { PointsCustomerResolver } from './ledger/customer';
 import { createNotifyRoutes } from './notify/routes';
@@ -212,7 +212,7 @@ export function marketingApp(deps: MarketingAppDeps = {}): Hono<AppEnv> {
    * above `/customers/:email` inside it, so a fixed segment can never be
    * swallowed by a parameterised one.
    */
-  marketing.route('/', ledgerRoutes);
+  marketing.route('/', createLedgerRoutes({ mailer: deps.mailer }));
 
   /*
    * A CUSTOMER READING THEIR OWN POINTS — `/me/points` and `/me/points/ledger`

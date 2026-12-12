@@ -81,6 +81,7 @@ export const SYSTEM_TEMPLATE_STAGES: Record<string, string> = {
   'return.rejected': 'Return inspected — nothing accepted',
   'review.invite': 'Review — invited after delivery',
   'review.approved': 'Review — published',
+  'rewards.credit': 'Rewards — balance credited by hand',
   /* Staff-facing, unlike everything above it, and the label says so because the
      list gives the operator no other way to tell: a template that emails US
      reads exactly like one that emails a customer. */

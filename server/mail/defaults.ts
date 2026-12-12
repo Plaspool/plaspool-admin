@@ -99,6 +99,7 @@ export const SYSTEM_KEYS = [
      templates below for why that is the right table and not a shortcut. */
   'review.invite',
   'review.approved',
+  'rewards.credit',
   /* The catalog namespace: staff-facing, not customer-facing — see the
      template for why it still lives beside the rest. */
   'catalog.export',
@@ -932,6 +933,53 @@ Changed your mind about what you wrote? Reply to this message and we will
     orderFooterText(),
 };
 
+/* ------------------------------------------------------------------ rewards */
+
+function rewardsFooter(): string {
+  return (
+    `You are receiving this because your PlaSpool balance was credited. ` +
+    `Questions? Reply to this message or write to ${SUPPORT}.`
+  );
+}
+
+function rewardsFooterText(): string {
+  return (
+    `\n\nYou are receiving this because your PlaSpool balance was credited.\n` +
+    `Questions? Reply to this message or write to ${SUPPORT}.\n`
+  );
+}
+
+const REWARDS_CREDIT: SystemTemplate = {
+  key: 'rewards.credit',
+  name: 'Credit received',
+  description: 'Sent when an admin adds to a customer balance by hand.',
+  variables: ['{{points_credited}}', '{{balance}}', '{{support_email}}'],
+  subject: 'You have received {{points_credited}}',
+  html: shell({
+    title: 'You have received {{points_credited}}',
+    preheader: '{{points_credited}} has been added to your balance.',
+    body:
+      badge('Credit received') +
+      h1('{{points_credited}} added to your balance') +
+      p('We have added <strong>{{points_credited}}</strong> to your account.') +
+      facts(
+        [
+          { label: 'Added', value: '{{points_credited}}', mono: true },
+          { label: 'Your balance', value: '{{balance}}', mono: true },
+        ],
+        'accent',
+      ) +
+      small('Not expecting this? Reply to this message and we will look into it.'),
+    footer: rewardsFooter(),
+  }),
+  text:
+    `{{points_credited}} has been added to your balance.\n\n` +
+    `  Added:        {{points_credited}}\n` +
+    `  Your balance: {{balance}}\n\n` +
+    `Not expecting this? Reply to this message and we will look into it.` +
+    rewardsFooterText(),
+};
+
 /* ------------------------------------------------------------------ catalog */
 
 /**
@@ -1002,6 +1050,7 @@ export const DEFAULT_TEMPLATES: Record<SystemKey, SystemTemplate> = {
   'return.rejected': RETURN_REJECTED,
   'review.invite': REVIEW_INVITE,
   'review.approved': REVIEW_APPROVED,
+  'rewards.credit': REWARDS_CREDIT,
   'catalog.export': CATALOG_EXPORT,
 };
 
