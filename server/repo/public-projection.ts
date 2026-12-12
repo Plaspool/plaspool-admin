@@ -94,7 +94,7 @@ export function normalizeBlobId(blobId: string): string {
 /**
  * jsonb arrives parsed from both drivers today; the string form is handled for
  * the same reason `mapping.ts` handles it — a divergence between PGlite and
- * `@neondatabase/serverless` is invisible until it is a production 500.
+ * `postgres-js` is invisible until it is a production 500.
  */
 function json<T>(value: unknown): T | null {
   if (value == null) return null;

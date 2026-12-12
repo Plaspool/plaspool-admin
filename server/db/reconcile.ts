@@ -87,8 +87,8 @@
  * silently — if it still throws.
  */
 import { pathToFileURL } from 'node:url';
-import { neon } from '@neondatabase/serverless';
-import { drizzle } from 'drizzle-orm/neon-http';
+import postgres from 'postgres';
+import { drizzle } from 'drizzle-orm/postgres-js';
 import { sql } from 'drizzle-orm';
 import * as schema from './schema';
 import type { Db } from './client';
@@ -382,7 +382,7 @@ export function formatPlan(plan: ReconcilePlan, folder: string): string {
 async function main(): Promise<void> {
   const write = process.argv.includes('--write');
 
-  const db = drizzle(neon(getEnv().DATABASE_URL), { schema }) as unknown as Db;
+  const db = drizzle(postgres(getEnv().DATABASE_URL, { prepare: false }), { schema }) as unknown as Db;
 
   const plan = await planReconciliation(db, MIGRATIONS_FOLDER);
   process.stdout.write(`${formatPlan(plan, MIGRATIONS_FOLDER)}\n`);

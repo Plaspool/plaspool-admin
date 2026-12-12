@@ -43,7 +43,7 @@ export interface RawCtx {
 /**
  * Make the test driver behave like the production one.
  *
- * PGlite parses int8 into a JS number; `@neondatabase/serverless` returns it as
+ * PGlite parses int8 into a JS number; `postgres-js` returns it as
  * a string. Left alone, every bigint read is correct in the suite and wrong in
  * production — `row.expires_at <= now` becomes a string comparison, and
  * `row.created_at + TTL` becomes concatenation. Overriding the int8 parser to

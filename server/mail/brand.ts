@@ -117,7 +117,7 @@ export const BRAND = {
  */
 export function assetOrigin(): string {
   const configured = process.env.BRAND_ASSET_ORIGIN?.trim();
-  return (configured || 'https://blog-admin-app-gold.vercel.app').replace(/\/+$/, '');
+  return (configured || 'https://admin.plaspool.com').replace(/\/+$/, '');
 }
 
 /**

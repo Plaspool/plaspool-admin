@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { getDb } from './db/client';
 import { assertCronRequest } from './shop/cart/cron-auth';
 import type { Db } from './db/client';
@@ -89,6 +90,12 @@ export interface AppDeps {
    * `dbFactory` in `server/app-env.ts` for what that was measured to fix.
    */
   db?: Db | (() => Db);
+  /**
+   * A factory that sees the request context, preferred over `db` when given.
+   * The Cloudflare Worker reaches its Hyperdrive binding through here, so the
+   * binding stays in the entrypoint and out of every route.
+   */
+  dbFor?: (c: Context<AppEnv>) => Db;
   /** Exact-match allow-list. Defaults to `APP_ORIGINS` (spec §6). */
   origins?: readonly string[];
 
@@ -195,7 +202,7 @@ function resolveAppFactories(deps: AppDeps): ProviderFactories {
 }
 
 export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
-  const { db } = deps;
+  const { db, dbFor } = deps;
   const resolveDb: () => Db =
     typeof db === 'function' ? (db as () => Db) : db ? () => db : getDb;
 
@@ -459,7 +466,7 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
    */
   app.use(`${API_PREFIX}/*`, async (c, next) => {
     let handle: Db | null = null;
-    c.set('dbFactory', () => (handle ??= resolveDb()));
+    c.set('dbFactory', () => (handle ??= dbFor ? dbFor(c) : resolveDb()));
     await next();
   });
 
@@ -967,7 +974,21 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
   return app;
 }
 
-/** The real app, for `api/[[...route]].ts` and `server/dev.ts`. */
-export const app = createApp();
+/** The real app, for `api/index.ts` and `server/dev.ts` — built on first use, never
+ *  at module load, because `worker/index.ts` imports this file and a Worker's global
+ *  scope has no `process.env` yet. */
+let built: Hono<AppEnv> | null = null;
+
+export const app = new Proxy({} as Hono<AppEnv>, {
+  get: (_target, property) => {
+    built ??= createApp();
+    const value = built[property as keyof Hono<AppEnv>];
+    return typeof value === 'function' ? (value as () => unknown).bind(built) : value;
+  },
+  has: (_target, property) => {
+    built ??= createApp();
+    return property in built;
+  },
+}) as Hono<AppEnv>;
 
 export default app;

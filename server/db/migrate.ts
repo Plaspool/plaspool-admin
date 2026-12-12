@@ -7,12 +7,11 @@
  *
  * Two deliberate choices:
  *
- * - **`drizzle-orm/neon-http/migrator`, not `drizzle-kit migrate`.** The
- *   neon-http migrator applies each statement on its own, because the HTTP
- *   driver throws unconditionally on `transaction()`. The generic pg-core
- *   migrator wraps the run in `session.transaction(...)`, which is exactly the
- *   PGlite-passes / production-500 divergence spec §9 exists to stop. Running
- *   the same driver production runs is the point.
+ * - **`drizzle-orm/postgres-js/migrator`, not `drizzle-kit migrate`.** The
+ *   migrator applies the checked-in SQL through the same driver production
+ *   runs, so a migration can never pass against a different wire path than the
+ *   one serving requests. `drizzle-kit migrate` would diff against
+ *   `meta/0000_snapshot.json` (see `drizzle.config.ts`).
  * - **`generate` then `migrate`, never `push`.** See the warning in
  *   `drizzle.config.ts`: `push` diffs against `meta/0000_snapshot.json`, which
  *   does not know about the hand-appended search DDL, and would drop it.
@@ -22,9 +21,9 @@
  * migration cannot be run against a deployment whose configuration would fail
  * to boot.
  */
-import { neon } from '@neondatabase/serverless';
-import { drizzle } from 'drizzle-orm/neon-http';
-import { migrate } from 'drizzle-orm/neon-http/migrator';
+import postgres from 'postgres';
+import { drizzle } from 'drizzle-orm/postgres-js';
+import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import * as schema from './schema';
 import type { Db } from './client';
 import { migrateWithReplayCheck } from './replay';
@@ -33,7 +32,7 @@ import { getEnv } from '../env';
 /** The one folder. `server/test/harness.ts` migrates PGlite from the same path. */
 export const MIGRATIONS_FOLDER = 'server/db/migrations';
 
-const db = drizzle(neon(getEnv().DATABASE_URL), { schema });
+const db = drizzle(postgres(getEnv().DATABASE_URL, { prepare: false }), { schema });
 
 /*
  * NOT a bare `migrate()`. The migrator applies a migration only when the highest

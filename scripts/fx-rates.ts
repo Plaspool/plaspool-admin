@@ -15,8 +15,8 @@
  * A hand-set ('manual') multiplier is never overwritten.
  */
 import { sql } from 'drizzle-orm';
-import { neon } from '@neondatabase/serverless';
-import { drizzle } from 'drizzle-orm/neon-http';
+import postgres from 'postgres';
+import { drizzle } from 'drizzle-orm/postgres-js';
 import * as schema from '../server/db/schema';
 import type { Db } from '../server/db/client';
 import { isKnownCurrency } from '../shared/commerce/currencies';
@@ -38,7 +38,7 @@ async function main() {
 
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL is not set');
-  const db = drizzle(neon(url), { schema }) as unknown as Db;
+  const db = drizzle(postgres(url), { schema }) as unknown as Db;
   const now = Date.now();
 
   if (CHECK) {

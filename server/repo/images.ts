@@ -155,7 +155,7 @@ const IMAGE_COLUMNS = sql.raw(
 /**
  * Every bigint goes through `toEpochMs`, and every integer through `Number`.
  *
- * PGlite parses int8 into a JS number while `@neondatabase/serverless` returns
+ * PGlite parses int8 into a JS number while `postgres-js` returns
  * it as a string, and the test harness configures PGlite to behave like Neon
  * (spec §9) — so a raw `row.created_at` is arithmetic in one driver and string
  * concatenation in the other.

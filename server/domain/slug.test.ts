@@ -231,7 +231,7 @@ describe('rowToPost', () => {
   });
 
   it('reads bigint columns through the coercion helpers, not raw', async () => {
-    // The test driver returns int8 as a STRING, matching @neondatabase/serverless.
+    // The test driver returns int8 as a STRING, matching postgres-js.
     // A mapper that trusted `typeof` would put "1786440456271" on `createdAt`
     // and every date arithmetic downstream would concatenate.
     await seedPost({ id: 'p_bigint' });

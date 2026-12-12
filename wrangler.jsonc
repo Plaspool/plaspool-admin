@@ -1,0 +1,74 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "plaspool-admin",
+	"main": "worker/index.ts",
+	"compatibility_date": "2026-12-08",
+	"compatibility_flags": [
+		"nodejs_compat",
+		"nodejs_compat_populate_process_env"
+	],
+	"upload_source_maps": true,
+	"workers_dev": false,
+	"alias": {
+		"@aws-sdk/xml-builder": "@aws-sdk/xml-builder/dist-cjs/index.js"
+	},
+	"assets": {
+		"directory": "dist",
+		"binding": "ASSETS",
+		"not_found_handling": "single-page-application",
+		"run_worker_first": [
+			"/api/*"
+		]
+	},
+	"observability": {
+		"enabled": true,
+		"head_sampling_rate": 1
+	},
+	"env": {
+		"dev": {
+			"name": "plaspool-admin-dev",
+			"workers_dev": true,
+			"routes": [
+				{
+					"pattern": "admin.dev.plaspool.com",
+					"custom_domain": true
+				}
+			],
+			"hyperdrive": [
+				{
+					"binding": "HYPERDRIVE",
+					"id": "d136bed3902d468ca9003735ec5973ef"
+				}
+			],
+			"vars": {
+				"APP_ORIGINS": "https://admin.dev.plaspool.com",
+				"NODE_ENV": "production"
+			}
+		},
+		"prod": {
+			"name": "plaspool-admin-prod",
+			"routes": [
+				{
+					"pattern": "admin.plaspool.com",
+					"custom_domain": true
+				}
+			],
+			"hyperdrive": [
+				{
+					"binding": "HYPERDRIVE",
+					"id": "REPLACE_WITH_HYPERDRIVE_CONFIG_ID"
+				}
+			],
+			"vars": {
+				"APP_ORIGINS": "https://admin.plaspool.com",
+				"NODE_ENV": "production"
+			},
+			"triggers": {
+				"crons": [
+					"17 4 * * *",
+					"41 5 * * *"
+				]
+			}
+		}
+	}
+}

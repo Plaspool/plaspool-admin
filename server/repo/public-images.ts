@@ -345,7 +345,7 @@ const PUBLIC_IMAGE_COLUMNS = sql.raw(
 
 /**
  * Every bigint goes through `toEpochMs` for the reason `images.ts#toImage`
- * documents: PGlite parses int8 into a number and `@neondatabase/serverless`
+ * documents: PGlite parses int8 into a number and `postgres-js`
  * returns a string, and the harness makes PGlite behave like Neon.
  */
 function toImage(row: Record<string, unknown>): ImageRow {

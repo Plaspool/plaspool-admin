@@ -371,7 +371,7 @@ function imageUrlFor(imageId: string | null | undefined): string | null {
  */
 function storefrontAssetOrigin(): string {
   const configured = process.env.BRAND_ASSET_ORIGIN?.trim();
-  return (configured || 'https://blog-admin-app-gold.vercel.app').replace(/\/+$/, '');
+  return (configured || 'https://admin.plaspool.com').replace(/\/+$/, '');
 }
 
 function greeting(email: string): string {

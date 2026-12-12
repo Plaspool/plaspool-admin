@@ -49,13 +49,13 @@ describe('the migrations are applicable', () => {
     expect(pkg.scripts['db:migrate']).toBe('tsx server/db/migrate.ts');
   });
 
-  it('the migrate entrypoint uses the neon-http migrator on the checked-in folder', () => {
+  it('the migrate entrypoint uses the postgres-js migrator on the checked-in folder', () => {
     const src = read('server/db/migrate.ts');
-    // The generic pg-core migrator wraps its run in `session.transaction(...)`,
-    // which the Neon HTTP driver rejects unconditionally. The neon-http
-    // migrator issues each statement separately, which is why it is named
-    // explicitly instead of taken from whichever import happened to be handy.
-    expect(src).toContain("from 'drizzle-orm/neon-http/migrator'");
+    // The migrator must be the postgres-js one, so it applies the checked-in
+    // SQL through the same driver production serves requests with — not a
+    // parallel implementation. It is named explicitly instead of taken from
+    // whichever import happened to be handy.
+    expect(src).toContain("from 'drizzle-orm/postgres-js/migrator'");
     expect(src).not.toContain("from 'drizzle-orm/pglite/migrator'");
     expect(src).toContain('server/db/migrations');
     // Same folder the test harness migrates PGlite from — one schema, two drivers.

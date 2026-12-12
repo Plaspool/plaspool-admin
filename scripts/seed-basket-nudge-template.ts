@@ -32,8 +32,8 @@
  * Drop `--check` to write. Always prove it against `.dev.env` first.
  */
 import { sql } from 'drizzle-orm';
-import { neon } from '@neondatabase/serverless';
-import { drizzle } from 'drizzle-orm/neon-http';
+import postgres from 'postgres';
+import { drizzle } from 'drizzle-orm/postgres-js';
 import * as schema from '../server/db/schema';
 import type { Db } from '../server/db/client';
 import { createTemplate, EmailPreconditionFailedError } from '../server/email/repo';
@@ -82,7 +82,7 @@ async function findOwnerId(db: Db): Promise<string> {
 async function main(): Promise<void> {
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL is not set');
-  const db = drizzle(neon(url), { schema }) as unknown as Db;
+  const db = drizzle(postgres(url), { schema }) as unknown as Db;
 
   console.log(`${CHECK ? 'WOULD CREATE' : 'CREATING'} template ${JSON.stringify(TEMPLATE_NAME)}`);
   console.log(`  subject: ${JSON.stringify(SUBJECT)}`);
