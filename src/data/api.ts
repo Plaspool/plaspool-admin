@@ -38,7 +38,12 @@ import type {
  * whole of what this file decides is: which request, and which error class.
  */
 
-const API_BASE = '/api';
+/**
+ * Exported for the one caller that cannot go through `apiFetch`: a printable
+ * document gets a URL handed to an `<a>` rather than a parsed body — see
+ * `api-shop.ts#parcelPdfUrl`. Every other path stays inside this file's `url()`.
+ */
+export const API_BASE = '/api';
 
 // ------------------------------------------------------------ session expiry
 

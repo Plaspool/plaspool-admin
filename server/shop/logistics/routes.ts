@@ -14,6 +14,7 @@ import { FEZ_LIVE_URL, TERMINAL_LIVE_URL, environmentOf, logisticsEnv } from './
 import { resolveLogisticsDeps } from './deps';
 import { DiagnosticsBody, acceptedNames, runDiagnostic } from './diagnostics';
 import { refreshExports } from './exports';
+import { packingSlip, parcelLabel } from './label';
 import { PLACES_DEFAULT_COUNTRY, refreshPlaces } from './places';
 import { LogisticsError, PROVIDER_LABEL } from './port';
 import type { ProviderId } from './port';
@@ -680,3 +681,68 @@ logisticsRoutes.post('/admin/fulfillments/:id/courier/cancel', auth, async (c) =
     return providerFailure(c, err);
   }
 });
+
+/**
+ * The masthead mark, read out of the Worker's own asset bundle.
+ *
+ * FETCHED RATHER THAN IMPORTED, because the bytes are already served as a static
+ * asset. An `import` of the PNG would bolt ~25 KB of encoded image into every
+ * Worker bundle to draw a document a shop prints a handful of times a day.
+ *
+ * `null` IS AN ANSWER AND NOT A FAILURE: the legacy Vercel function has no
+ * binding, and a missing or unreadable asset is no reason to refuse to print a
+ * label. `label.ts#embedLogo` then draws the wordmark on its own.
+ *
+ * THE DARK VARIANT, deliberately — the light-ink mark whose square ground is
+ * already `BRAND.accent`. pdf-lib writes no soft mask, so a transparent PNG
+ * arrives on the page as an opaque rectangle.
+ */
+async function brandLogo(c: Context<AppEnv>): Promise<Uint8Array | null> {
+  const assets = c.env?.ASSETS;
+  if (!assets) return null;
+  try {
+    /* Only the path matters to an Assets binding; the host is a formality. */
+    const res = await assets.fetch(new Request('https://assets.internal/brand/logomark-dark.png'));
+    if (!res.ok) return null;
+    return new Uint8Array(await res.arrayBuffer());
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * THE SHOP'S OWN PAPERWORK: `label.pdf` goes on the box, `slip.pdf` goes inside it.
+ *
+ * A GET THAT RETURNS THE FILE, not a POST that returns base64 in a JSON envelope.
+ * These are documents somebody holds a parcel in one hand and a printer in the
+ * other for, so the browser's PDF viewer is the renderer and the URL is a link an
+ * operator can keep. Fetching it through `apiFetch` instead would mean opening the
+ * result with `window.open` after an `await` — the call a popup blocker eats.
+ *
+ * `no-store`, because a label is a customer's name, phone number and street, and a
+ * shared printer's cache is no place for either. The courier's own waybill stays
+ * where it is: `labelUrl`, unchanged, one link further along the same row.
+ */
+async function parcelDocument(c: Context<AppEnv>, kind: 'label' | 'slip'): Promise<Response> {
+  const id = pathParam(c, 'id');
+  const deps = resolveLogisticsDeps();
+  const draw = kind === 'label' ? parcelLabel : packingSlip;
+  try {
+    const out = await draw(currentDb(c), deps, id, await brandLogo(c));
+    if (out === null) throw new NotFoundError(id);
+    return new Response(out.pdf, {
+      headers: {
+        'content-type': 'application/pdf',
+        'content-disposition': `inline; filename="${out.filename}"`,
+        'cache-control': 'no-store',
+      },
+    });
+  } catch (err) {
+    /* The same table the courier calls use: an unbookable address is a 422 that
+       names the missing fields, not a 500 with a stack. */
+    return providerFailure(c, err);
+  }
+}
+
+logisticsRoutes.get('/admin/fulfillments/:id/label.pdf', auth, (c) => parcelDocument(c, 'label'));
+logisticsRoutes.get('/admin/fulfillments/:id/slip.pdf', auth, (c) => parcelDocument(c, 'slip'));

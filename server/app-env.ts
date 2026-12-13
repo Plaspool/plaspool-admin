@@ -13,6 +13,25 @@ import { UnauthenticatedError } from './middleware/errors';
  * values that cannot be.
  */
 export type AppEnv = {
+  /**
+   * What the runtime hands a request, as far as the server is concerned.
+   *
+   * DECLARED HERE RATHER THAN IMPORTED FROM `worker/index.ts`, because the
+   * dependency runs the other way — the Worker builds this app — and a `server/`
+   * module that names the entry point it is mounted into is a cycle in the module
+   * graph even when the import is type-only. Structural typing is what joins the
+   * two: `WorkerEnv` satisfies this by having more.
+   *
+   * EVERY MEMBER OPTIONAL, AND THE KEY ITSELF TOO. The legacy Vercel function has
+   * no asset binding and `app.fetch(request)` with no env at all is a legal call,
+   * so anything read from here has to answer for its absence rather than assume
+   * the Worker. A required key would also break every `ShopEnv & AppEnv` in the
+   * cart routes, which intersect two environments rather than extend this one.
+   */
+  Bindings?: {
+    /** The Worker's own static bundle — see `logistics/routes.ts#brandLogo`. */
+    ASSETS?: { fetch: (request: Request) => Promise<Response> };
+  };
   Variables: {
     /** Null until `sessionMiddleware` runs, and null for an anonymous caller. */
     user: AuthUser | null;

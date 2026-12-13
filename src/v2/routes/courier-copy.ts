@@ -170,6 +170,12 @@ export const COURIER_COPY = {
     bookAgain: 'Book again',
     shipByHand: 'Ship by hand',
     waybill: 'Waybill',
+    /* The two documents the shop prints for itself (`logistics/label.ts`). Named
+       for what they are rather than "Download", because the courier's waybill sits
+       one link away and an operator deciding which one goes on the box needs the
+       difference spelled out. */
+    labelPdf: 'Label',
+    slipPdf: 'Packing slip',
     refresh: 'Refresh status',
     cancelCourier: 'Cancel courier',
     /* The two toasts the parcel row raises, in the same shape as its existing

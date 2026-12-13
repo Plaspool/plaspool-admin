@@ -1452,6 +1452,19 @@ function FulfilmentRow({
               </a>
             </>
           ) : null}
+          {/* THE SHOP'S OWN PAPERWORK, at every status and whether or not a courier
+              ever touched this parcel. Re-printing is the point: a label is drawn
+              from what the parcel weighs and where it is going TODAY, so a box that
+              grew, a slip lost in transit and a parcel booked by hand all come off
+              the same two links. */}
+          {' · '}
+          <a href={shopApi.parcelPdfUrl(fulfillment.id, 'label')} target="_blank" rel="noreferrer">
+            {P.labelPdf}
+          </a>
+          {' · '}
+          <a href={shopApi.parcelPdfUrl(fulfillment.id, 'slip')} target="_blank" rel="noreferrer">
+            {P.slipPdf}
+          </a>
           {' · created '}
           {dateTime(fulfillment.createdAt)}
           {fulfillment.shippedAt ? ` · shipped ${dateTime(fulfillment.shippedAt)}` : ''}

@@ -17,7 +17,7 @@
  * is a plain fetch into component state.
  */
 import type { BoxPage } from '../../shared/commerce/mystery-box';
-import { apiFetch, type RequestOptions } from './api';
+import { apiFetch, API_BASE, type RequestOptions } from './api';
 import type { AnalyticsMoney } from './api-shop-analytics';
 import { UNRENDERABLE } from './when';
 import type { AddOnBasis, AddOnRule, AddOnStatus } from '../../shared/commerce/add-ons';
@@ -2947,6 +2947,24 @@ export const shopApi = {
       { method: 'POST', body: reason ? { reason } : {}, id: fulfillmentId, subject: 'Parcel' },
     );
     return res.fulfillment;
+  },
+
+  /**
+   * A URL, not a request — the only thing in this file that is.
+   *
+   * `label.pdf` is the shipping label for the box and `slip.pdf` the packing slip
+   * that rides inside it (`server/shop/logistics/label.ts`). Both are handed to an
+   * `<a target="_blank">` so the browser's own PDF viewer opens them on the
+   * session cookie, which is also what makes them re-printable from a bookmark or a
+   * colleague's message.
+   *
+   * NOT `shopFetch`, deliberately: reading a binary body through it would mean
+   * `URL.createObjectURL` and then `window.open` from an async continuation, which
+   * is the call a popup blocker swallows the first time the operator's browser
+   * decides the click has gone stale.
+   */
+  parcelPdfUrl(fulfillmentId: string, kind: 'label' | 'slip'): string {
+    return `${API_BASE}${BASE}/fulfillments/${seg(fulfillmentId)}/${kind}.pdf`;
   },
 
   /**
