@@ -36,6 +36,12 @@
 			],
 			"hyperdrive": [
 				{
+					// Created outside this file, so the flags that are not part of a binding
+					// live only here. `--caching-disabled` is load-bearing: Hyperdrive caches
+					// read queries for 60s by default and never invalidates on a write, so a
+					// cart line, a checkout freeze or a single-use assertion read back stale
+					// and the UI shows the write as silently lost. A new config must be built
+					// with `--caching-disabled --sslmode verify-full --origin-connection-limit 20`.
 					"binding": "HYPERDRIVE",
 					"id": "d1cb129db967450fb6185f159a581afd"
 				}
