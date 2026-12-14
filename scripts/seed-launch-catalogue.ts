@@ -51,14 +51,25 @@
  * rather than assumes, because the alternative is a wall of 23505s that read like a
  * bug in this file.
  *
- *   APP_ORIGINS="https://migration.invalid" \
- *     npx tsx --env-file=.env.admin-dev scripts/seed-launch-catalogue.ts --check
+ * THE DRIVER IS `pg`, NOT `postgres`. Every read here goes through `res.rows`,
+ * which is what the `Db` contract in `server/db/client.ts` and therefore
+ * `drizzle-orm/node-postgres` hand back; the other driver resolves a raw execute to
+ * the bare row ARRAY, so the same code crashes on a real database while every case
+ * in `seed-launch-catalogue.test.ts` stays green against PGlite.
+ * `server/db/migrate.ts` is the precedent.
+ *
+ *   npx tsx --env-file=.env.admin-dev scripts/seed-launch-catalogue.ts --check
+ *
+ * With `NODE_EXTRA_CA_CERTS=server/db/supabase-root-ca.pem` in the environment: the
+ * pooler is signed by a root no OS trust store carries, and without it the connect
+ * dies on `SELF_SIGNED_CERT_IN_CHAIN` rather than on anything about this script.
+ * `scripts/cf-dev.ts` puts the same file in the same variable for the same reason.
  *
  * `--check` reports and writes nothing. Without it, it writes.
  */
+import pg from 'pg';
 import { sql } from 'drizzle-orm';
-import postgres from 'postgres';
-import { drizzle } from 'drizzle-orm/postgres-js';
+import { drizzle } from 'drizzle-orm/node-postgres';
 import * as schema from '../server/db/schema';
 import type { Db } from '../server/db/client';
 import { newCatalogId } from '../server/shop/catalog/mapping';
@@ -256,7 +267,8 @@ export async function seedLaunchCatalogue(
 async function main(): Promise<void> {
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL is not set');
-  const db = drizzle(postgres(url, { prepare: false }), { schema }) as unknown as Db;
+  const pool = new pg.Pool({ connectionString: url, application_name: 'plaspool-seed-launch' });
+  const db = drizzle(pool, { schema }) as unknown as Db;
 
   await assertSlugNamespace(db);
   const { cloned, skipped } = await seedLaunchCatalogue(db, { check: CHECK });
@@ -280,6 +292,7 @@ async function main(): Promise<void> {
         'the storefront is switched over, or the shop opens with nothing to buy.',
     );
   }
+  await pool.end();
 }
 
 if (process.argv[1]?.endsWith('seed-launch-catalogue.ts')) {

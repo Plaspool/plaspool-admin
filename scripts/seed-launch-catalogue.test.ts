@@ -22,6 +22,7 @@
  * era would fail in the database rather than in an opinion here.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { sql } from 'drizzle-orm';
 import { freshDb, type TestCtx } from '../server/test/harness';
 import { atClock } from '../server/test/era';
@@ -241,5 +242,33 @@ describe('assertSlugNamespace', () => {
         ` WHERE created_at >= ${LAUNCH_AT}`,
     ));
     await expect(assertSlugNamespace(ctx.db)).resolves.toBeUndefined();
+  });
+});
+
+describe('the handle the script opens', () => {
+  it('comes from server/db/client rather than a private postgres-js drizzle', () => {
+    /*
+     * Measured, not theorised. The first run of this script against the staging
+     * database stopped in `assertSlugNamespace` with
+     * `TypeError: Cannot read properties of undefined (reading 'length')` — because
+     * on the postgres-js driver `db.execute(sql`…`)` resolves to the result ARRAY,
+     * while the `Db` contract in `server/db/client.ts` promises an object with
+     * `rows`. PGlite hands back `rows` as well, which is why every case above is
+     * green while the script cannot survive contact with a real shop: the suite
+     * tests the functions, and only `main()` chooses the driver.
+     *
+     * So the guard has to read the source. `server/db/migrate.ts` is the closest
+     * precedent — pg plus `drizzle-orm/node-postgres`, the same driver the Worker
+     * runs on and the shape `client.test.ts` pins — and a pool that is never closed
+     * leaves the command printing its report and then hanging on an open socket.
+     */
+    const source = readFileSync(
+      new URL('./seed-launch-catalogue.ts', import.meta.url),
+      'utf8',
+    );
+    expect(source).toMatch(/drizzle-orm\/node-postgres/);
+    expect(source).toMatch(/pool\.end\(\)/);
+    expect(source).not.toMatch(/postgres-js/);
+    expect(source).not.toMatch(/from 'postgres'/);
   });
 });
