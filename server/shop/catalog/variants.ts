@@ -272,6 +272,41 @@ export async function listVariantsWithPrices(
   return res.rows.map(rowToVariantWithPrice);
 }
 
+export interface SellabilityFacts {
+  variants: number;
+  priced: number;
+  sellable: number;
+}
+
+/**
+ * How much of a product could actually be bought, in one statement.
+ *
+ * `sellable` is the same predicate `catalog.quote()` uses to decide whether a
+ * variant is on sale — an active variant with a current price and either stock
+ * or the backorder flag — so a product this counts as unsellable is one the
+ * storefront would already refuse at checkout.
+ */
+export async function sellabilityFacts(db: Db, productId: string): Promise<SellabilityFacts> {
+  const res = await db.execute(sql`
+    SELECT count(*)::int AS variants,
+           count(*) FILTER (WHERE pr.variant_id IS NOT NULL)::int AS priced,
+           count(*) FILTER (
+             WHERE v.status = 'active'
+               AND pr.variant_id IS NOT NULL
+               AND (i.backorderable OR i.on_hand - i.reserved > 0)
+           )::int AS sellable
+      FROM shop_variants v
+      LEFT JOIN shop_prices pr ON pr.variant_id = v.id AND pr.effective_to IS NULL
+      LEFT JOIN shop_inventory i ON i.variant_id = v.id
+     WHERE v.product_id = ${productId}`);
+  const row = res.rows[0] as { variants: number; priced: number; sellable: number };
+  return {
+    variants: Number(row.variants),
+    priced: Number(row.priced),
+    sellable: Number(row.sellable),
+  };
+}
+
 /**
  * The same join, for MANY products at once, grouped by product id.
  *

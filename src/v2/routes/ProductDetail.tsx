@@ -1222,9 +1222,23 @@ export default function ProductDetail({ create = false }: { create?: boolean }) 
   );
 }
 
+/**
+ * The two refusals `POST /admin/products/:id/{publish,restore}` give with a
+ * `reason`, worded as what to go and do — which box, not which error code.
+ */
+const REFUSAL: Record<string, string> = {
+  no_stock:
+    'Nothing to sell: no variant has stock. Restock one, or mark it backorderable, before going active.',
+  no_price: 'Nothing to sell: no variant has a price. Set a price before going active.',
+};
+
 function messageFor(cause: unknown): string {
   if (cause instanceof ApiError && cause.status === 422) {
     return 'That description was rejected as unsafe.';
+  }
+  if (cause instanceof ApiError && cause.status === 409) {
+    const reason = (cause.body as { reason?: unknown } | undefined)?.reason;
+    if (typeof reason === 'string' && REFUSAL[reason]) return REFUSAL[reason];
   }
   return cause instanceof Error && cause.message ? cause.message : 'Something went wrong.';
 }
