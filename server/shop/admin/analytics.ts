@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import type { Db } from '../../db/client';
+import { eraBounds, type Era } from '../era';
 
 /**
  * SERVER-SIDE ANALYTICS (owner's 2026-08-31 batch) — the aggregates the v2
@@ -221,9 +222,27 @@ export function readMoney(row: Record<string, unknown>, suffix = ''): AnalyticsM
 
 export async function shopAnalytics(
   db: Db,
-  a: { now: number; days: number },
+  a: { now: number; days: number; era: Era },
 ): Promise<ShopAnalytics> {
-  const since = a.now - a.days * DAY_MS;
+  const bounds = eraBounds(a.era, a.now);
+  /*
+   * The requested window CLAMPED to the era, in both directions.
+   *
+   * `since` is raised to the era's start so a "last 30 days" chart opened in the
+   * launch era does not spend three weeks of pre-launch sales the shop never
+   * made as an open store. `until` is the era's end, which for launch is a bound
+   * no row can reach and for pre-launch is the instant the store opened —
+   * without it, today's orders would appear in the archive the switcher exists
+   * to keep separate.
+   *
+   * Both bounds ride on the timestamp each query already filters on (`paid_at`
+   * for money, `placed_at` for the status strip), so an era is a narrower window
+   * rather than a second axis: the day series, the money split and the top
+   * products all agree about what is in scope because they read one pair of
+   * numbers.
+   */
+  const since = Math.max(a.now - a.days * DAY_MS, bounds.from);
+  const until = bounds.to;
 
   const [byDay, byStatus, totals, products, bySource, byChannel, byMethod, profit] = await Promise.all([
     db.execute(sql`
@@ -235,7 +254,7 @@ export async function shopAnalytics(
              COALESCE(sum(o.grand_total) FILTER (WHERE o.source = 'manual'), 0)::bigint AS manual_charged,
              count(*) FILTER (WHERE o.source = 'manual')::int AS manual_orders
         FROM shop_orders o
-       WHERE o.paid_at IS NOT NULL AND o.paid_at >= ${since}
+       WHERE o.paid_at IS NOT NULL AND o.paid_at >= ${since} AND o.paid_at < ${until}
        GROUP BY 1 ORDER BY 1 ASC`),
     /* EVERY order placed in the window, not only the paid — the status strip
      * answers "what is the pipeline doing", and a pipeline of cancellations
@@ -243,16 +262,16 @@ export async function shopAnalytics(
     db.execute(sql`
       SELECT o.status, count(*)::int AS count
         FROM shop_orders o
-       WHERE o.placed_at >= ${since}
+       WHERE o.placed_at >= ${since} AND o.placed_at < ${until}
        GROUP BY o.status ORDER BY o.status ASC`),
     db.execute(sql`
       SELECT ${MONEY_COLUMNS},
              count(*)::int AS orders,
              COALESCE((SELECT sum(l.qty)::int FROM shop_order_lines l
                         JOIN shop_orders po ON po.id = l.order_id
-                       WHERE po.paid_at IS NOT NULL AND po.paid_at >= ${since}), 0) AS items
+                       WHERE po.paid_at IS NOT NULL AND po.paid_at >= ${since} AND po.paid_at < ${until}), 0) AS items
         FROM shop_orders o
-       WHERE o.paid_at IS NOT NULL AND o.paid_at >= ${since}`),
+       WHERE o.paid_at IS NOT NULL AND o.paid_at >= ${since} AND o.paid_at < ${until}`),
     db.execute(sql`
       SELECT l.variant_id, l.sku,
              max(l.title) AS title,
@@ -262,7 +281,7 @@ export async function shopAnalytics(
         FROM shop_order_lines l
         JOIN shop_orders o ON o.id = l.order_id
         LEFT JOIN shop_variants v ON v.id = l.variant_id
-       WHERE o.paid_at IS NOT NULL AND o.paid_at >= ${since}
+       WHERE o.paid_at IS NOT NULL AND o.paid_at >= ${since} AND o.paid_at < ${until}
        GROUP BY l.variant_id, l.sku
        ORDER BY gross DESC, units DESC, l.sku ASC
        LIMIT ${TOP_PRODUCTS_CAP}`),
@@ -276,21 +295,21 @@ export async function shopAnalytics(
                          FROM shop_order_lines l
                          JOIN shop_orders p ON p.id = l.order_id
                         WHERE p.source = o.source
-                          AND p.paid_at IS NOT NULL AND p.paid_at >= ${since}), 0) AS items
+                          AND p.paid_at IS NOT NULL AND p.paid_at >= ${since} AND p.paid_at < ${until}), 0) AS items
         FROM shop_orders o
-       WHERE o.paid_at IS NOT NULL AND o.paid_at >= ${since}
+       WHERE o.paid_at IS NOT NULL AND o.paid_at >= ${since} AND o.paid_at < ${until}
        GROUP BY o.source ORDER BY o.source ASC`),
     db.execute(sql`
       SELECT o.sales_channel AS key, count(*)::int AS orders,
              COALESCE(sum(o.grand_total), 0)::bigint AS charged
         FROM shop_orders o
-       WHERE o.source = 'manual' AND o.paid_at IS NOT NULL AND o.paid_at >= ${since}
+       WHERE o.source = 'manual' AND o.paid_at IS NOT NULL AND o.paid_at >= ${since} AND o.paid_at < ${until}
        GROUP BY 1 ORDER BY charged DESC, 1 ASC`),
     db.execute(sql`
       SELECT o.payment_method AS key, count(*)::int AS orders,
              COALESCE(sum(o.grand_total), 0)::bigint AS charged
         FROM shop_orders o
-       WHERE o.source = 'manual' AND o.paid_at IS NOT NULL AND o.paid_at >= ${since}
+       WHERE o.source = 'manual' AND o.paid_at IS NOT NULL AND o.paid_at >= ${since} AND o.paid_at < ${until}
        GROUP BY 1 ORDER BY charged DESC, 1 ASC`),
     /* The whole window, uncapped — the product table stops at 200 rows and a
      * total summed off it would quietly miss the rest. */
@@ -301,7 +320,7 @@ export async function shopAnalytics(
         FROM shop_order_lines l
         JOIN shop_orders o ON o.id = l.order_id
         LEFT JOIN shop_variants v ON v.id = l.variant_id
-       WHERE o.paid_at IS NOT NULL AND o.paid_at >= ${since}`),
+       WHERE o.paid_at IS NOT NULL AND o.paid_at >= ${since} AND o.paid_at < ${until}`),
   ]);
 
   const totalRow = totals.rows[0] ?? {};

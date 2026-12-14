@@ -17,6 +17,7 @@ import type {
   PaymentCharge,
 } from '../../../../shared/commerce/events';
 import type { AddOnBasis } from '../../../../shared/commerce/add-ons';
+import { eraScope, type Era } from '../../era';
 import type { Post } from '../../../../shared/types';
 import { mintGuestToken } from '../tokens';
 import type { AccessLink } from '../mailer';
@@ -686,9 +687,21 @@ export async function listCustomerShippingAddresses(
   }));
 }
 
-/** Admin: every order. Behind `requireAuth()` at the route. */
-export function listAllOrders(db: Db, q: ListQuery): Promise<OrderPage> {
-  return listOrders(db, sql`true`, q);
+/**
+ * Admin: every order in ONE era. Behind `requireAuth()` at the route.
+ *
+ * `era` is REQUIRED rather than defaulted. This is the function an operator's
+ * order list calls, and the difference between the two eras here is the
+ * difference between "the shop has sold 400 units" and "the shop has sold 3" —
+ * a caller that silently inherits a default would report the archive as if it
+ * were the live store, which is the one thing this split exists to prevent.
+ *
+ * Scoped on `placed_at`, not `paid_at`: the era is when the order happened, and
+ * an unpaid order placed before launch belongs to the pre-launch book even if it
+ * is settled afterwards.
+ */
+export function listAllOrders(db: Db, q: ListQuery, era: Era): Promise<OrderPage> {
+  return listOrders(db, eraScope('o.placed_at', era), q);
 }
 
 // -------------------------------------------------------------------- create

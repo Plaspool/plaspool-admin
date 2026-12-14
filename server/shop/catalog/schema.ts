@@ -17,6 +17,7 @@ import {
   PRODUCT_STATUSES,
   VARIANT_STATUSES,
 } from '../../../shared/commerce/ports';
+import { LAUNCH_AT } from '../../../shared/commerce/era';
 import type { HoldState, ProductStatus, VariantStatus } from '../../../shared/commerce/ports';
 import type { DocNode } from '../../../shared/types';
 import type { AddOnRule, AddOnStatus } from '../../../shared/commerce/add-ons';
@@ -93,11 +94,17 @@ export const shopProducts = pgTable(
     /** `prd_…` (contract §10). Never a sequential integer on the wire. */
     id: text('id').primaryKey(),
     /**
-     * Nullable, and UNIQUE — exactly as `posts.slug` is, and for the identical
-     * reason: a UNIQUE column cannot hold twenty empty strings but Postgres
-     * permits many NULLs, so drafts hold NULL until titled or published.
+     * Nullable, and unique PER LAUNCH ERA rather than across the table —
+     * exactly as `posts.slug` is nullable, and for the identical reason: a
+     * UNIQUE column cannot hold twenty empty strings but Postgres permits many
+     * NULLs, so drafts hold NULL until titled or published.
+     *
+     * The two partial indexes below are the whole story, and migration 1340
+     * gives the long version. Short form: the launch catalogue is a copy of the
+     * pre-launch one, and a copy that could not take its original's handle would
+     * open the shop on suffixed URLs.
      */
-    slug: text('slug').unique(),
+    slug: text('slug'),
     title: text('title').notNull(),
     /** A `DocNode`, reusing `shared/doc.ts` and validated by `shared/validate.ts`. */
     description: jsonb('description').$type<DocNode>().notNull(),
@@ -208,6 +215,23 @@ export const shopProducts = pgTable(
      *  `lower(category)` now, which the 0100 index above cannot serve. */
     index('shop_products_category_fold_idx').on(sql`lower(${t.category})`),
     index('shop_products_author_idx').on(t.authorId),
+    /** The reads that do not confine themselves to one era (`csv.ts`), which no
+     *  partial index below can serve. Migration 1340. */
+    index('shop_products_slug_idx').on(t.slug),
+    /**
+     * ONE HANDLE PER ERA, not one handle per table. Each half is the exact
+     * complement of the other, and the boundary is the literal `LAUNCH_AT` from
+     * `shared/commerce/era.ts` — `era.test.ts` refuses the two to drift.
+     *
+     * Declared here so `schema-parity.test.ts` checks both halves exist; the
+     * migration is what enforces them.
+     */
+    uniqueIndex('shop_products_prelaunch_slug_uq')
+      .on(t.slug)
+      .where(sql`${t.createdAt} < ${LAUNCH_AT}`),
+    uniqueIndex('shop_products_launch_slug_uq')
+      .on(t.slug)
+      .where(sql`${t.createdAt} >= ${LAUNCH_AT}`),
   ],
 );
 

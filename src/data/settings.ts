@@ -21,6 +21,7 @@ import { useEffect, useState } from 'react';
  */
 export type { ReadingTemplate } from '../../shared/types';
 import type { ReadingTemplate } from '../../shared/types';
+import { asEra, type Era } from '../../shared/commerce/era';
 
 export type ThemeSetting = 'system' | 'light' | 'dark';
 
@@ -43,6 +44,22 @@ export interface Settings {
    * underneath gets, so a value read one frame late is a visible jump.
    */
   sidebarPinned: boolean;
+  /**
+   * Which half of the shop's history the screen is showing: the archive built
+   * before the doors opened, or the live store after.
+   *
+   * A PER-DEVICE preference rather than per-user state, and it lives in this
+   * document rather than its own key for the reason `sidebarPinned` gives: this
+   * object is already read synchronously before the first paint, and the era has
+   * to be known by then — `src/data/api.ts` puts it on every request it makes,
+   * so a value that arrived one frame late would fetch the whole screen from the
+   * wrong era and paint it without saying so.
+   *
+   * Survives signing out and signing back in on this device, which is the point:
+   * an operator who is reading the launch numbers all week should not have to
+   * re-pick the switcher after every login.
+   */
+  era: Era;
   updatedAt: number;
 }
 
@@ -85,14 +102,19 @@ export const DEFAULT_SETTINGS: Settings = {
    * writer who wants the rail open says so once and it stays said.
    */
   sidebarPinned: false,
+  /* Pre-launch until told otherwise, which is also what the server defaults to
+     when no header arrives at all. See `PUBLIC_ERA` for the separate decision
+     about what SHOPPERS are served. */
+  era: 'prelaunch',
   updatedAt: 0,
 };
 
-const KEY = 'blog-admin:settings';
+/** Exported so a test can write the document rather than guess its key. */
+export const SETTINGS_KEY = 'blog-admin:settings';
 
 export function readSettings(): Settings {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<Settings>;
     // Merge over defaults so a settings file written by an older build — or a
@@ -103,6 +125,9 @@ export function readSettings(): Settings {
       template: TEMPLATES.some((t) => t.id === parsed.template)
         ? (parsed.template as ReadingTemplate)
         : DEFAULT_SETTINGS.template,
+      /* Folded rather than trusted: this document is editable in devtools, and an
+         unknown spelling has one safe answer — the era every caller defaults to. */
+      era: asEra(parsed.era),
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -111,7 +136,7 @@ export function readSettings(): Settings {
 
 export function writeSettings(next: Settings) {
   try {
-    localStorage.setItem(KEY, JSON.stringify({ ...next, updatedAt: Date.now() }));
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...next, updatedAt: Date.now() }));
   } catch {
     // A full or disabled localStorage must not break the app; the user just
     // loses preference persistence for this session.

@@ -24,6 +24,8 @@ import {
   unpublishProduct,
 } from './products';
 import { listProducts } from './query';
+import { PUBLIC_ERA } from '../../../shared/commerce/era';
+import { requestEra } from '../era';
 import { listTiers, replaceTiers, resolveTiers, resolveTiersFor } from './bulk-tiers';
 import { toStorefrontProduct, toStorefrontVariant } from './mapping';
 import {
@@ -386,7 +388,7 @@ routes.get('/products', async (c) => {
   const db = currentDb(c);
   // `currency` is read and dropped: prices are always naira (see the schema).
   const { currency: _ignored, ...q } = readQuery(c, ListQueryParams);
-  const page = await listProducts(db, q);
+  const page = await listProducts(db, { ...q, era: PUBLIC_ERA });
   const ids = page.items.map((p) => p.id);
   /* Both fan-outs in ONE statement each, not one per card: a fifty-product
      catalogue on Cloudflare Workers has a 50-subrequest ceiling, which is the
@@ -427,7 +429,7 @@ routes.get('/products', async (c) => {
 routes.get('/products/:slug', async (c) => {
   const db = currentDb(c);
   const slug = pathParam(c, 'slug');
-  const product = await getActiveProductBySlug(db, slug);
+  const product = await getActiveProductBySlug(db, slug, PUBLIC_ERA);
   if (!product) throw new NotFoundError(slug);
   const [variants, bulkTiers] = await Promise.all([
     listVariantsWithPrices(db, product.id),
@@ -662,6 +664,7 @@ routes.get('/admin/products', auth, async (c) => {
   return c.json(
     await listProducts(currentDb(c), {
       ...q,
+      era: requestEra(c),
       includeUnpublished: true,
       withTotal: withTotal === '1' || withTotal === 'true',
       /* Migration 1240: the mystery box is edited in Settings → Mystery box. */

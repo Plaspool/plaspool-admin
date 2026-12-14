@@ -8,9 +8,10 @@ import { ProductPreconditionFailedError, StaleProductWriteError } from './errors
 import { docToText, slugify, summarise } from '../../../shared/doc';
 import { checkPostMeta, validateDoc } from '../../../shared/validate';
 import type { AuthUser, DocNode } from '../../../shared/types';
-import { SLUG_ATTEMPTS, uniqueProductSlug } from './slug';
+import { SLUG_ATTEMPTS, isProductSlugCollision, uniqueProductSlug } from './slug';
 import { canonicalCategory, canonicalTags } from './fold';
 import { emitEvent, jsonbObject } from './events';
+import { eraScope, type Era } from '../era';
 import {
   PRODUCT_COLUMNS,
   newCatalogId,
@@ -56,10 +57,15 @@ export async function getProduct(db: Db, id: string): Promise<Product | null> {
  * places that decide "is this on sale" is two places to disagree — which on a
  * shop means a product page that renders for something the cart then refuses.
  */
-export async function getActiveProductBySlug(db: Db, slug: string): Promise<Product | null> {
+export async function getActiveProductBySlug(
+  db: Db,
+  slug: string,
+  era: Era = 'prelaunch',
+): Promise<Product | null> {
   const res = await db.execute(sql`
     SELECT ${sql.raw(productColumns('p'))} FROM shop_products p
-     WHERE p.slug = ${slug} AND p.deleted_at IS NULL AND p.status = 'active'`);
+     WHERE p.slug = ${slug} AND p.deleted_at IS NULL AND p.status = 'active'
+       AND ${eraScope('p.created_at', era)}`);
   const row = res.rows[0];
   return row ? rowToProduct(row) : null;
 }
@@ -740,10 +746,6 @@ async function checkImageRefs(db: Db, patch: ProductPatch): Promise<void> {
   if (gallery.some(unknown)) throw new BadRequestError('imageIds');
 }
 
-function isSlugCollision(err: unknown): boolean {
-  return uniqueViolation(err) === 'shop_products_slug_unique';
-}
-
 function isRevisionCollision(err: unknown): boolean {
   return uniqueViolation(err) === 'shop_product_revisions_uq';
 }
@@ -771,7 +773,7 @@ async function withSlugRetry<T>(
     try {
       return await attempt(i);
     } catch (err) {
-      if (!isSlugCollision(err)) throw err;
+      if (!isProductSlugCollision(err)) throw err;
       last = err;
     }
   }

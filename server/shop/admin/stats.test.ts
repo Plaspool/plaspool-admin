@@ -45,7 +45,11 @@ const NOW = S0;
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 
-const stats = (threshold?: number) => shopStats(ctx.db, { now: NOW, threshold });
+/** The pre-launch era, which is where every order in this suite lives: `S0` is
+ *  2026-05-28, months before `LAUNCH_AT`. Passing the era rather than defaulting
+ *  it is the point of the parameter — see `StatsQuery`. */
+const stats = (threshold?: number) =>
+  shopStats(ctx.db, { now: NOW, threshold, era: 'prelaunch' });
 
 beforeAll(async () => {
   ctx = await freshDb();
