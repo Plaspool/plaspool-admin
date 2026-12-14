@@ -57,12 +57,16 @@ const putTiers = async (path: string, tiers: BulkTier[]) =>
 // ------------------------------------------------------------------ defaults
 
 describe('the seeded store-wide ladder', () => {
-  it('is 5% at three, 10% at five, 15% at ten, straight out of migration 0600', async () => {
+  it('is 5% at three, 8% at five, 10% at ten, capped by migration 1360', async () => {
     await login();
+    /* 0600 seeded 15% at ten and its bytes are in the ledger, so the cap is a later
+       data-only migration rather than an edit — the same shape as 0540 fixing
+       0520. Asserting the resolved ladder is the point: this is the ceiling the
+       storefront advertises as "Save up to 10%", and the till charges it. */
     expect((await getTiers('/api/shop/admin/bulk-tiers')).tiers).toEqual([
       { minQty: 3, percentBps: 500 },
-      { minQty: 5, percentBps: 1000 },
-      { minQty: 10, percentBps: 1500 },
+      { minQty: 5, percentBps: 800 },
+      { minQty: 10, percentBps: 1000 },
     ]);
   });
 
@@ -177,8 +181,8 @@ describe('editing the store-wide ladder', () => {
     // Put it back, so ordering between tests cannot leak.
     await putTiers('/api/shop/admin/bulk-tiers', [
       { minQty: 3, percentBps: 500 },
-      { minQty: 5, percentBps: 1000 },
-      { minQty: 10, percentBps: 1500 },
+      { minQty: 5, percentBps: 800 },
+      { minQty: 10, percentBps: 1000 },
     ]);
   });
 
@@ -194,8 +198,8 @@ describe('editing the store-wide ladder', () => {
 
     await putTiers('/api/shop/admin/bulk-tiers', [
       { minQty: 3, percentBps: 500 },
-      { minQty: 5, percentBps: 1000 },
-      { minQty: 10, percentBps: 1500 },
+      { minQty: 5, percentBps: 800 },
+      { minQty: 10, percentBps: 1000 },
     ]);
   });
 });

@@ -21,15 +21,15 @@ export { pickTier } from '../../../shared/commerce/ports';
 export const BPS = 10_000;
 
 /**
- * The default ladder as 0600 seeds it. Duplicated here ONLY as the seed for a
- * store that has somehow lost every global row — `resolveTiers` reads the
- * database, never this constant, so the two cannot silently disagree about
- * live pricing.
+ * The default ladder as 0600 seeds it and 1360 caps it. Duplicated here ONLY as
+ * the seed for a store that has somehow lost every global row — `resolveTiers`
+ * reads the database, never this constant, so the two cannot silently disagree
+ * about live pricing.
  */
 export const DEFAULT_LADDER: readonly BulkTier[] = [
   { minQty: 3, percentBps: 500 },
-  { minQty: 5, percentBps: 1000 },
-  { minQty: 10, percentBps: 1500 },
+  { minQty: 5, percentBps: 800 },
+  { minQty: 10, percentBps: 1000 },
 ];
 
 function rowToTier(row: Record<string, unknown>): BulkTier {

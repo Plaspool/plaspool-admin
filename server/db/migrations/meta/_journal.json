@@ -568,6 +568,13 @@
                         "when":  1786600005900,
                         "tag":  "1340_era_product_slugs",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  81,
+                        "version":  "7",
+                        "when":  1786600005910,
+                        "tag":  "1360_bulk_tier_cap",
+                        "breakpoints":  true
                     }
                 ]
 }
