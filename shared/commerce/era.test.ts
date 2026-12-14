@@ -63,11 +63,12 @@ describe('asEra', () => {
 });
 
 describe('the go-live switches', () => {
-  it('serves the trading catalogue publicly until somebody flips the constant', () => {
-    // Not merely "the value today is prelaunch" — an operator flipping this to
-    // `launch` before the seeded drafts are priced would empty the live
-    // storefront, so the default is asserted rather than assumed.
-    expect(PUBLIC_ERA).toBe('prelaunch');
+  it('serves the launch catalogue publicly, because the constant has been flipped', () => {
+    // Asserted rather than assumed, because this value is the go-live switch: the
+    // launch half has to hold priced, active products before it is deployed, or
+    // the storefront serves an empty shop. The archive stays admin-only either
+    // way — `asEra` and `requestEra` still fall back to `prelaunch`.
+    expect(PUBLIC_ERA).toBe('launch');
   });
 
   it('puts the boundary on a local midnight, not on an arbitrary millisecond', () => {

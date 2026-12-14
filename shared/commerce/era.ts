@@ -49,17 +49,20 @@ export const LAUNCH_AT = Date.UTC(2026, 11, 14) - 3 * 60 * 60 * 1000;
  *
  * SEPARATE FROM THE ADMIN'S VIEW CHOICE ON PURPOSE. The admin toggles freely —
  * that is a person reading history. A shopper has no toggle and must never be
- * shown a mixture: while `prelaunch` is live the storefront sells the catalogue
- * that exists today, and flipping this one constant to `launch` is the go-live
- * switch. At that instant the pre-launch products stop being browsable, quotable
- * and buyable, because Catalog refuses them rather than because a banner says not
- * to buy them.
+ * shown a mixture: the pre-launch catalogue is an archive, visible to the owner
+ * and to nobody else, and this constant is what a shopper is served.
+ *
+ * SET TO `launch`: the store reads the launch-era catalogue, and every
+ * pre-launch product is refused by Catalog rather than merely hidden — it stops
+ * being browsable, quotable and buyable. The cost of the flip is that the launch
+ * half must be populated BEFORE this is deployed anywhere shoppers can reach,
+ * because a launch era with no active products is an empty shop with live URLs.
  *
  * It is a constant and not a setting because a store going live is a deploy: the
  * flip has to be reviewable, and a form that can silently switch every shopper
  * onto an unpriced catalogue is one misclick from an empty shop.
  */
-export const PUBLIC_ERA: Era = 'prelaunch';
+export const PUBLIC_ERA: Era = 'launch';
 
 /** Inclusive lower bound, exclusive upper bound: `[from, to)`. */
 export interface EraBounds {
