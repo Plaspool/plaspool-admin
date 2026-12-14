@@ -12,6 +12,7 @@ import { listInventory } from './inventory';
 import { basketFor, listProspects, sendsFor, type ProspectTab } from './prospects';
 import { shopStats } from './stats';
 import { ANALYTICS_RANGES, shopAnalytics } from './analytics';
+import { requestEra } from '../era';
 
 /**
  * The shop dashboard's read surface (HANDOFF §2 A4).
@@ -130,7 +131,11 @@ const AnalyticsQueryParams = z
 shopAdminRoutes.get('/admin/analytics', auth, async (c) => {
   const q = readQuery(c, AnalyticsQueryParams);
   return c.json(
-    await shopAnalytics(currentDb(c), { now: Date.now(), days: Number(q.days ?? '30') }),
+    await shopAnalytics(currentDb(c), {
+      now: Date.now(),
+      days: Number(q.days ?? '30'),
+      era: requestEra(c),
+    }),
   );
 });
 
@@ -143,7 +148,13 @@ shopAdminRoutes.get('/admin/stats', auth, async (c) => {
    * and `generatedAt` in the response is that same number, so a reader can
    * reconstruct every boundary from the body alone.
    */
-  return c.json(await shopStats(currentDb(c), { now: Date.now(), threshold: q.threshold }));
+  return c.json(
+    await shopStats(currentDb(c), {
+      now: Date.now(),
+      threshold: q.threshold,
+      era: requestEra(c),
+    }),
+  );
 });
 
 shopAdminRoutes.get('/admin/customers', auth, async (c) => {

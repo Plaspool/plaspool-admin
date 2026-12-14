@@ -24,6 +24,7 @@ import { mintGuestToken, verifyGuestToken } from './tokens';
 import { resolveDeps, type OrdersDeps, type ResolvedDeps } from './ports';
 import type { AccessLink } from './mailer';
 import { storefrontOrigin } from '../storefront-url';
+import { requestEra } from '../era';
 import {
   PAYMENT_METHODS,
   SALES_CHANNELS,
@@ -530,8 +531,9 @@ function registerAdminRoutes(
     const q = readQuery(c, AdminPageQuery);
     const db = currentDb(c);
     const search = q.search?.trim();
-    if (search === undefined || search === '') return c.json(await listAllOrders(db, q));
-    return c.json(await searchOrders(db, { ...q, search }));
+    const era = requestEra(c);
+    if (search === undefined || search === '') return c.json(await listAllOrders(db, q, era));
+    return c.json(await searchOrders(db, { ...q, search, era }));
   });
 
   routes.get('/admin/orders/:id', auth, async (c) => {

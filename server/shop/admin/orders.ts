@@ -4,6 +4,7 @@ import { encodeCursor, pageLimit, rejectNul, requireCursor } from '../../repo/cu
 import { BadRequestError } from '../../repo/errors';
 import { parseOrderNumber } from '../orders/order-number';
 import { readOrder } from '../orders/repo/orders';
+import { eraScope, type Era } from '../era';
 import type { OrderPage, OrderRead, OrderStatus } from '../orders/repo/orders';
 
 /**
@@ -75,6 +76,13 @@ export interface OrderSearchQuery {
   source?: 'online' | 'manual';
   cursor?: string;
   limit?: number;
+  /**
+   * Which era is being searched. The list and the search are the SAME list with
+   * one more predicate — that is what lets a cursor cross between them, per the
+   * note on `SORT_KEY` — so they must be confined to the same era or paging out
+   * of a search would land the operator in the other book of record.
+   */
+  era: Era;
 }
 
 /**
@@ -117,7 +125,7 @@ export async function searchOrders(db: Db, q: OrderSearchQuery): Promise<OrderPa
   const term = rejectNul(q.search, 'search');
   if (term.length > MAX_SEARCH_LENGTH) throw new BadRequestError('search');
 
-  const where: SQL[] = [searchScope(term)];
+  const where: SQL[] = [searchScope(term), eraScope('o.placed_at', q.era)];
   if (q.status !== undefined) where.push(sql`o.status = ${q.status}`);
   if (q.source !== undefined) where.push(sql`o.source = ${q.source}`);
 

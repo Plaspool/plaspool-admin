@@ -10,6 +10,7 @@ import {
 } from '../../repo/cursor';
 import { BadRequestError } from '../../repo/errors';
 import { LIST_PRODUCT_COLUMNS, productColumns, rowToProduct } from './mapping';
+import { eraScope, type Era } from '../era';
 import type { Product } from './types';
 
 /**
@@ -51,6 +52,17 @@ export interface ProductListQuery {
   withTotal?: boolean;
   /** Migration 1240. Leave out the mystery box, which is edited in Settings, not Products. */
   excludeBoxes?: boolean;
+  /**
+   * Which launch era this list reads. OPTIONAL, and it defaults to pre-launch
+   * rather than to "no bound", because that is the era every row in the database
+   * belongs to today: a caller that does not think about the boundary still gets
+   * the shop it has always got.
+   *
+   * Both HTTP entry points DO pass it — the admin list forwards the operator's
+   * switcher, the storefront list forwards `PUBLIC_ERA` — so the default only ever
+   * speaks for a script, a cron or a test.
+   */
+  era?: Era;
 }
 
 interface SortPart {
@@ -241,6 +253,17 @@ function filters(q: ProductListQuery): SQL[] {
     where.push(sql`lower(p.category) = lower(${rejectNul(q.category, 'category')})`);
   }
   if (q.excludeBoxes) where.push(sql`p.box_mode IS NULL`);
+
+  /*
+   * The era bound, on `created_at` — the one column that records which shop a
+   * product was made for, and the reason this feature needed no migration.
+   *
+   * It sits in `filters` and NOT in the caller so that the opt-in `total` COUNT
+   * below, which is built from the same array, cannot report a different number of
+   * products than the page renders. A count of the whole catalogue beside a
+   * launch-era list would be the one place this screen could lie quietly.
+   */
+  where.push(eraScope('p.created_at', q.era ?? 'prelaunch'));
 
   return where;
 }

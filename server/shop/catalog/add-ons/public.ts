@@ -6,6 +6,7 @@ import type { AppEnv } from '../../../app-env';
 import { NotFoundError } from '../../../repo/errors';
 import { SHOP_CURRENCY } from '../../currency';
 import { getActiveProductBySlug } from '../products';
+import { PUBLIC_ERA } from '../../../../shared/commerce/era';
 import { listVariantsWithPrices } from '../variants';
 import { addOnPort } from './port';
 import type { AddOnCartInput } from '../../../../shared/commerce/add-ons';
@@ -49,7 +50,7 @@ addOnPublicRoutes.get('/add-ons/for-product/:slug', async (c) => {
   const slug = pathParam(c, 'slug');
   const qty = readQuery(c, Query).qty ?? 1;
 
-  const product = await getActiveProductBySlug(db, slug);
+  const product = await getActiveProductBySlug(db, slug, PUBLIC_ERA);
   if (!product) throw new NotFoundError(slug);
 
   /*

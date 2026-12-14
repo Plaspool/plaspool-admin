@@ -21,6 +21,7 @@ import { docToHtml, htmlToDoc } from '../../../shared/doc-html';
 import { adminOrigin } from '../../admin-url';
 import type { AuthUser, DocNode } from '../../../shared/types';
 import { SHOP_CURRENCY } from '../currency';
+import { writeEraBounds } from '../era';
 import { listProducts } from './query';
 import {
   DuplicateOptionsError,
@@ -820,8 +821,12 @@ function groupRows(rows: ImportRow[], invalid: CsvProblem[]): ImportGroup[] {
  * SKU. The result was a nameless duplicate that could never hold a variant,
  * and the only hint was one line in `invalid`.
  *
- * `shop_products_slug_unique` is across the WHOLE table, trash included, so a
- * handle names at most one product and this answer is never ambiguous.
+ * `shop_products.slug` is unique PER LAUNCH ERA (migration 1340) and the trash
+ * sits inside an era, so within the era an import writes to, a handle names at
+ * most one product and this answer is never ambiguous. The era is the one the
+ * clock is in — the same answer `uniqueProductSlug` gives — because an import
+ * cannot update a row whose handle it would be refused for creating, so reporting
+ * the other era's match here would promise a write that the ladder then denies.
  * ═══════════════════════════════════════════════════════════════════════════
  */
 type SlugState = 'live' | 'trashed';
@@ -829,9 +834,11 @@ type SlugState = 'live' | 'trashed';
 async function slugStates(db: Db, slugs: string[]): Promise<Map<string, SlugState>> {
   const states = new Map<string, SlugState>();
   if (slugs.length === 0) return states;
+  const era = writeEraBounds();
   const res = await db.execute(sql`
     SELECT slug, deleted_at FROM shop_products
-     WHERE slug = ANY(${sql.param(slugs)}::text[])`);
+     WHERE slug = ANY(${sql.param(slugs)}::text[])
+       AND created_at >= ${era.from} AND created_at < ${era.to}`);
   for (const row of res.rows) {
     if (row.slug == null) continue;
     states.set(String(row.slug), row.deleted_at == null ? 'live' : 'trashed');
@@ -843,8 +850,11 @@ async function productBySlug(
   db: Db,
   slug: string,
 ): Promise<{ id: string; status: string; trashed: boolean } | null> {
+  const era = writeEraBounds();
   const res = await db.execute(sql`
-    SELECT id, status, deleted_at FROM shop_products WHERE slug = ${slug}`);
+    SELECT id, status, deleted_at FROM shop_products
+     WHERE slug = ${slug}
+       AND created_at >= ${era.from} AND created_at < ${era.to}`);
   const row = res.rows[0];
   if (!row) return null;
   return {
