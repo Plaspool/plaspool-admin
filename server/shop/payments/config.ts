@@ -29,12 +29,16 @@ import type { PaymentProvider } from './provider/types';
  * `safeParse`, further down this file — see that schema's comment for why a
  * single shared schema was the wrong shape once a second gateway existed.
  *
- * `PAYSTACK_SECRET_KEY` IS BOTH THE API CREDENTIAL AND THE WEBHOOK SIGNING KEY.
- * Paystack has no separate signing secret: `x-paystack-signature` is an
- * HMAC-SHA512 under this same value. Two consequences worth knowing before
- * rotating it: a new key takes effect for signature verification the instant it
- * is deployed, and any redelivery still in Paystack's 72-hour retry window that
- * was signed under the old key will fail to verify and be refused.
+ * `PAYSTACK_SECRET_KEY` IS THE API CREDENTIAL AND WAS HISTORICALLY ALSO THE
+ * WEBHOOK SIGNING KEY. Paystack has since issued a dedicated signing secret
+ * (`PAYSTACK_WEBHOOK_SECRET`, `whsec_…`); `x-paystack-signature` is still an
+ * HMAC-SHA512 over the raw body, computed under whichever of the two the
+ * integration signs with. Both are therefore accepted when one is configured, so
+ * enabling or rotating the dedicated secret cannot silently refuse live traffic.
+ * Two consequences worth knowing before rotating either: a new key takes effect
+ * for signature verification the instant it is deployed, and any redelivery still
+ * in Paystack's 72-hour retry window that was signed under the old key will fail
+ * to verify and be refused.
  */
 const Schema = z.object({
   /**
@@ -49,6 +53,14 @@ const Schema = z.object({
     .string()
     .min(20)
     .regex(/^sk_(test|live)_/, 'must be a Paystack SECRET key'),
+  PAYSTACK_WEBHOOK_SECRET: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z
+      .string()
+      .min(20)
+      .regex(/^whsec_/, 'must be a Paystack WEBHOOK signing secret')
+      .optional(),
+  ),
   /** Overridden only by tests. Never set in a deployment. */
   PAYSTACK_BASE_URL: z.string().optional(),
   /**
@@ -172,6 +184,7 @@ export function paystackProvider(): PaymentProvider {
   return scrubbedProvider(
     new PaystackProvider({
       secretKey: env.PAYSTACK_SECRET_KEY,
+      webhookSecret: env.PAYSTACK_WEBHOOK_SECRET,
       baseUrl: env.PAYSTACK_BASE_URL,
     }),
   );

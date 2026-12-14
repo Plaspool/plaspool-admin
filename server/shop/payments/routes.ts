@@ -483,6 +483,10 @@ export function createWebhookRoutes(deps: PaymentDeps = {}): Hono<AppEnv> {
     handleProviderWebhook(c, deps, factories.paystack(), 'paystack'),
   );
 
+  app.post('/shop/payments/webhook/paystack', (c) =>
+    handleProviderWebhook(c, deps, factories.paystack(), 'paystack'),
+  );
+
   // THE NEW URL. Never shared with the Paystack route above, and never
   // resolved through `chooseProvider`/`readPaymentSettings` — see this
   // function's own header.
