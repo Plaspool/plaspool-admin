@@ -803,6 +803,7 @@ describe('compare-at, cost and SEO (owner queue 2026-08-25; migrations 0400/0420
     const created = await createProduct('Packed Heavier');
     const variantRes = await http.post(`/api/shop/admin/products/${created.id}/variants`, {
       sku: 'PACKED-1',
+      onHand: 5,
       weightGrams: 1250,
       shippingWeightGrams: 1400,
     });
@@ -1040,5 +1041,133 @@ describe('compare-at, cost and SEO (owner queue 2026-08-25; migrations 0400/0420
       patch: { seoTitle: 'x'.repeat(301) },
     });
     expect(tooLong.status).toBe(400);
+  });
+});
+
+describe('nothing goes on sale without something to sell', () => {
+  beforeAll(login);
+
+  let sellable = 0;
+
+  async function addVariant(
+    productId: string,
+    o: { onHand?: number; backorderable?: boolean; priced?: boolean } = {},
+  ): Promise<string> {
+    sellable += 1;
+    const res = await http.post(`/api/shop/admin/products/${productId}/variants`, {
+      sku: `SELL-${sellable}`,
+      onHand: o.onHand ?? 0,
+      backorderable: o.backorderable ?? false,
+    });
+    expect(res.status).toBe(201);
+    const { variant } = await json<{ variant: { id: string } }>(res);
+    if (o.priced !== false) {
+      expect(
+        (
+          await http.put(`/api/shop/admin/variants/${variant.id}/price`, {
+            amount: 199_900,
+            currency: 'NGN',
+          })
+        ).status,
+      ).toBe(200);
+    }
+    return variant.id;
+  }
+
+  async function draft(
+    title: string,
+    o: { onHand?: number; backorderable?: boolean; priced?: boolean } = {},
+  ): Promise<{ id: string; variantId: string }> {
+    const created = await createProduct(title);
+    const variantId = await addVariant(created.id, o);
+    return { id: created.id, variantId };
+  }
+
+  const statusOf = async (id: string): Promise<string> => {
+    const res = await http.get(`/api/shop/admin/products/${id}`);
+    expect(res.status).toBe(200);
+    return (await json<{ product: { status: string } }>(res)).product.status;
+  };
+
+  const sellOut = async (variantId: string, onHand: number): Promise<void> => {
+    expect(
+      (await http.post(`/api/shop/admin/inventory/${variantId}/adjust`, { delta: -onHand })).status,
+    ).toBe(200);
+  };
+
+  it('publishes a variant that has stock', async () => {
+    const { id } = await draft('Stocked Spool', { onHand: 4 });
+    expect((await http.post(`/api/shop/admin/products/${id}/publish`)).status).toBe(200);
+    expect(await statusOf(id)).toBe('active');
+  });
+
+  it('refuses a priced variant with nothing on the shelf, and names the reason', async () => {
+    const { id } = await draft('Empty Spool', { onHand: 0 });
+    const res = await http.post(`/api/shop/admin/products/${id}/publish`);
+    expect(res.status).toBe(409);
+    expect(await json<{ error: string; operation: string; reason: string }>(res)).toMatchObject({
+      error: 'precondition_failed',
+      operation: 'publish',
+      reason: 'no_stock',
+    });
+    expect(await statusOf(id)).toBe('draft');
+  });
+
+  it('refuses a variant that has stock but no price', async () => {
+    const { id } = await draft('Unpriced Spool', { onHand: 6, priced: false });
+    const res = await http.post(`/api/shop/admin/products/${id}/publish`);
+    expect(res.status).toBe(409);
+    expect((await json<{ reason: string }>(res)).reason).toBe('no_price');
+  });
+
+  it('publishes a sold-out variant that is backorderable', async () => {
+    const { id } = await draft('Backorder Spool', { onHand: 0, backorderable: true });
+    expect((await http.post(`/api/shop/admin/products/${id}/publish`)).status).toBe(200);
+  });
+
+  it('publishes when one variant of several can still be honoured', async () => {
+    const created = await createProduct('Half Empty Spool');
+    await addVariant(created.id, { onHand: 0 });
+    await addVariant(created.id, { onHand: 2 });
+    expect((await http.post(`/api/shop/admin/products/${created.id}/publish`)).status).toBe(200);
+  });
+
+  it('publishes a product that has no variants yet', async () => {
+    // The exemption, on purpose: nothing is set up rather than set up and empty,
+    // and a shopper cannot buy a product with no options in the first place.
+    const created = await createProduct('Bare Spool');
+    expect((await http.post(`/api/shop/admin/products/${created.id}/publish`)).status).toBe(200);
+  });
+
+  it('refuses to put a product back on sale once it has sold through', async () => {
+    const { id, variantId } = await draft('Sold Through Spool', { onHand: 3 });
+    expect((await http.post(`/api/shop/admin/products/${id}/publish`)).status).toBe(200);
+    await sellOut(variantId, 3);
+    expect((await http.post(`/api/shop/admin/products/${id}/unpublish`)).status).toBe(200);
+
+    const res = await http.post(`/api/shop/admin/products/${id}/publish`);
+    expect(res.status).toBe(409);
+    expect((await json<{ reason: string }>(res)).reason).toBe('no_stock');
+    expect(await statusOf(id)).toBe('draft');
+  });
+
+  it('refuses a restore that would return a sold-out product to sale', async () => {
+    const { id, variantId } = await draft('Trashed Sold Out Spool', { onHand: 1 });
+    expect((await http.post(`/api/shop/admin/products/${id}/publish`)).status).toBe(200);
+    await sellOut(variantId, 1);
+    expect((await http.del(`/api/shop/admin/products/${id}`)).status).toBe(200);
+
+    const res = await http.post(`/api/shop/admin/products/${id}/restore`);
+    expect(res.status).toBe(409);
+    expect(
+      await json<{ operation: string; reason: string }>(res),
+    ).toMatchObject({ operation: 'restore', reason: 'no_stock' });
+  });
+
+  it('restores a trashed draft without looking at the shelf', async () => {
+    const { id } = await draft('Trashed Draft Spool', { onHand: 0 });
+    expect((await http.del(`/api/shop/admin/products/${id}`)).status).toBe(200);
+    expect((await http.post(`/api/shop/admin/products/${id}/restore`)).status).toBe(200);
+    expect(await statusOf(id)).toBe('draft');
   });
 });

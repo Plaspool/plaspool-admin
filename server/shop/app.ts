@@ -6,6 +6,7 @@ import type { PointsRedemptionPort } from '../../shared/marketing/redemption';
 import type { DiscountCodePort } from '../../shared/marketing/discounts';
 import { toResponse } from '../middleware/errors';
 import {
+  NotSellableError,
   ProductPreconditionFailedError,
   StaleAddOnWriteError,
   StaleProductWriteError,
@@ -111,6 +112,18 @@ export function shopApp(opts: ShopAppOptions = {}): Hono<AppEnv> {
           }
         : err instanceof StaleAddOnWriteError
           ? { error: 'stale_write', expected: err.expected, actual: err.actual, addOn: err.addOn }
+          : err instanceof NotSellableError
+          ? /*
+             * CHECKED BEFORE THE LIFECYCLE REFUSAL IT EXTENDS: an `instanceof`
+             * chain would otherwise swallow it and drop the `reason` that turns
+             * "cannot publish" into "nothing to sell".
+             */
+            {
+              error: 'precondition_failed',
+              operation: err.operation,
+              reason: err.reason,
+              product: err.product,
+            }
           : err instanceof ProductPreconditionFailedError
           ? {
               error: 'precondition_failed',

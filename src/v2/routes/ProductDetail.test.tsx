@@ -440,6 +440,45 @@ describe('the product editor', () => {
     ]);
   });
 
+  it('names the empty shelf when a publish is refused for want of stock', async () => {
+    const user = userEvent.setup();
+    const drafty = { ...spool, id: 'prod_draft', slug: 'draft-spool', title: 'Draft Spool', status: 'draft', revision: 9 } as ShopProductDetail;
+    withProduct(drafty);
+    when(
+      `${productPath(drafty.id)}/publish`,
+      { error: 'precondition_failed', operation: 'publish', reason: 'no_stock', product: productRow(drafty) },
+      409,
+    );
+    mountAt(drafty.id);
+    await screen.findByDisplayValue('Draft Spool');
+
+    await user.click(screen.getByRole('button', { name: 'Product status' }));
+    await user.click(await screen.findByRole('option', { name: /^Active/ }));
+
+    /* "Cannot publish" is not actionable; which box to fill in is. */
+    expect(await screen.findByText(/no variant has stock/i)).toBeTruthy();
+    expect(screen.queryByText('Now active')).toBeNull();
+    expect(writes()).toEqual([`${productPath(drafty.id)}/publish`]);
+  });
+
+  it('names the missing price when a publish is refused for want of one', async () => {
+    const user = userEvent.setup();
+    const unpriced = { ...spool, id: 'prod_unpriced', slug: 'unpriced-spool', title: 'Unpriced Spool', status: 'draft', revision: 4 } as ShopProductDetail;
+    withProduct(unpriced);
+    when(
+      `${productPath(unpriced.id)}/publish`,
+      { error: 'precondition_failed', operation: 'publish', reason: 'no_price', product: productRow(unpriced) },
+      409,
+    );
+    mountAt(unpriced.id);
+    await screen.findByDisplayValue('Unpriced Spool');
+
+    await user.click(screen.getByRole('button', { name: 'Product status' }));
+    await user.click(await screen.findByRole('option', { name: /^Active/ }));
+
+    expect(await screen.findByText(/no variant has a price/i)).toBeTruthy();
+  });
+
   it('offers no Delete in the row menu of a variant that has ever been ordered', async () => {
     const user = userEvent.setup();
     withProduct(spool);
