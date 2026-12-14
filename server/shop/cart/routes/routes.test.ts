@@ -113,6 +113,20 @@ async function reservedOf(variantId: string): Promise<number> {
 /** Every request carries an IP, so the per-IP buckets are per test, not shared. */
 const ip = (value: string) => ({ headers: { 'x-real-ip': value } });
 
+/**
+ * A published, priced variant with the stock this test is about to argue with.
+ * Seeded by the test rather than by `beforeEach`, because publishing writes a
+ * `commerce_events` row and the maintenance cron test counts those.
+ */
+async function seedStock(o: { title: string; onHand: number; backorderable?: boolean }) {
+  const { variant } = await seedSellable(ctx.db, ctx.users.owner, {
+    amount: 900,
+    currency: CURRENCY,
+    ...o,
+  });
+  return variant;
+}
+
 interface CartView {
   cart: { id: string; revision: number; status: string; currency: string } | null;
   lines: Array<{
@@ -123,7 +137,13 @@ interface CartView {
     title: string | null;
   }>;
   preview: { grandTotal: { amount: number } } | null;
-  changes: unknown[];
+  changes: Array<{
+    variantId: string;
+    kind: string;
+    requested: number;
+    applied: number;
+    available: number;
+  }>;
 }
 
 async function newCart(): Promise<CartView> {
@@ -334,6 +354,110 @@ describe('line mutations', () => {
     expect(removed.lines).toHaveLength(0);
   });
 
+  it('caps an add at what is on the shelf, and reports the number', async () => {
+    await newCart();
+    const res = await client.post('/api/shop/cart/lines', { variantId: scarce.id, qty: 5 });
+    expect(res.status).toBe(201);
+
+    const view = await json<CartView>(res);
+    expect(view.lines).toHaveLength(1);
+    expect(view.lines[0].qty).toBe(1);
+    expect(view.changes).toEqual([
+      { variantId: scarce.id, kind: 'capped', requested: 5, applied: 1, available: 1 },
+    ]);
+  });
+
+  it('caps the LINE, so a repeat add cannot walk past the shelf', async () => {
+    await newCart();
+    await client.post('/api/shop/cart/lines', { variantId: tee.id, qty: 8 });
+
+    const view = await json<CartView>(
+      await client.post('/api/shop/cart/lines', { variantId: tee.id, qty: 8 }),
+    );
+    expect(view.lines[0].qty).toBe(10);
+    expect(view.changes).toEqual([
+      { variantId: tee.id, kind: 'capped', requested: 16, applied: 10, available: 10 },
+    ]);
+  });
+
+  it('writes nothing when the shelf is empty, and says so', async () => {
+    const soldOut = await seedStock({ title: 'Nothing left', onHand: 0 });
+    await newCart();
+    const res = await client.post('/api/shop/cart/lines', { variantId: soldOut.id, qty: 1 });
+    expect(res.status).toBe(201);
+
+    const view = await json<CartView>(res);
+    expect(view.lines).toHaveLength(0);
+    expect(view.changes).toEqual([
+      { variantId: soldOut.id, kind: 'capped', requested: 1, applied: 0, available: 0 },
+    ]);
+  });
+
+  it('leaves a backorderable variant alone, because the shelf is not its ceiling', async () => {
+    const onOrder = await seedStock({ title: 'Made to order', onHand: 0, backorderable: true });
+    await newCart();
+    const view = await json<CartView>(
+      await client.post('/api/shop/cart/lines', { variantId: onOrder.id, qty: 50 }),
+    );
+    expect(view.lines[0].qty).toBe(50);
+    expect(view.changes).toEqual([]);
+  });
+
+  it('caps a quantity change at what is on the shelf', async () => {
+    await newCart();
+    const added = await json<CartView>(
+      await client.post('/api/shop/cart/lines', { variantId: tee.id, qty: 1 }),
+    );
+
+    const view = await json<CartView>(
+      await client.patch(`/api/shop/cart/lines/${added.lines[0].id}`, { qty: 50 }),
+    );
+    expect(view.lines[0].qty).toBe(10);
+    expect(view.changes).toEqual([
+      { variantId: tee.id, kind: 'capped', requested: 50, applied: 10, available: 10 },
+    ]);
+  });
+
+  it('honours a reduction even when the shelf has emptied', async () => {
+    await newCart();
+    const added = await json<CartView>(
+      await client.post('/api/shop/cart/lines', { variantId: tee.id, qty: 2 }),
+    );
+    await ctx.db.execute(
+      sql`UPDATE shop_inventory SET on_hand = 0 WHERE variant_id = ${tee.id}`,
+    );
+
+    const view = await json<CartView>(
+      await client.patch(`/api/shop/cart/lines/${added.lines[0].id}`, { qty: 1 }),
+    );
+    expect(view.lines[0].qty).toBe(1);
+    expect(view.changes).toEqual([]);
+  });
+
+  it('takes an unhonourable increase down to one rather than deleting the line', async () => {
+    /*
+     * The shelf emptied while the line sat in the basket. `qty 0` is not a line
+     * this table can hold, and quietly deleting the shopper's line is the worst
+     * version of the failure — so the closest expressible number is ONE, and the
+     * change carries the empty shelf.
+     */
+    await newCart();
+    const added = await json<CartView>(
+      await client.post('/api/shop/cart/lines', { variantId: tee.id, qty: 2 }),
+    );
+    await ctx.db.execute(
+      sql`UPDATE shop_inventory SET on_hand = 0 WHERE variant_id = ${tee.id}`,
+    );
+
+    const view = await json<CartView>(
+      await client.patch(`/api/shop/cart/lines/${added.lines[0].id}`, { qty: 4 }),
+    );
+    expect(view.lines[0].qty).toBe(1);
+    expect(view.changes).toEqual([
+      { variantId: tee.id, kind: 'capped', requested: 4, applied: 1, available: 0 },
+    ]);
+  });
+
   it('answers 409 `stale_write` carrying the current cart when the revision has moved', async () => {
     const view = await newCart();
     await client.post('/api/shop/cart/lines', { variantId: tee.id, qty: 1 });
@@ -451,7 +575,16 @@ describe('the checkout flow, end to end', () => {
 
   it('409s a shortfall WITH THE NUMBER', async () => {
     await newCart();
-    await client.post('/api/shop/cart/lines', { variantId: scarce.id, qty: 5 });
+    await client.post('/api/shop/cart/lines', { variantId: tee.id, qty: 5 });
+    /*
+     * The shelf empties AFTER the basket was filled — somebody else's order, or
+     * an owner correcting the count. Adding is capped at what the shelf held at
+     * the time; the reservation is the gate, and this is the test that proves the
+     * gap between the two still answers with a number.
+     */
+    await ctx.db.execute(
+      sql`UPDATE shop_inventory SET on_hand = 3 WHERE variant_id = ${tee.id}`,
+    );
 
     const res = await client.post('/api/shop/checkout/start');
 
@@ -459,7 +592,7 @@ describe('the checkout flow, end to end', () => {
     const body = await json<{ error: string; shortfalls: unknown[] }>(res);
     expect(body.error).toBe('insufficient_stock');
     expect(body.shortfalls).toEqual([
-      { variantId: scarce.id, requested: 5, available: 1 },
+      { variantId: tee.id, requested: 5, available: 3 },
     ]);
   });
 
