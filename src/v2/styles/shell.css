@@ -48,7 +48,14 @@
      360px screen something has to give. The search field's own ghost text is the
      least load-bearing thing in the bar: it already ellipsises, and the icon says
      the same word. Without this the pill squeezes the field to a magnifier in an
-     empty box. */
+     empty box.
+
+     Measured in a browser at this file's own output: the row bottoms out at
+     363px of content with the install offer showing, 327px without it (the pill
+     is 134, the three icon controls 32 each, the search handle 50, the burger 32,
+     plus gaps and padding). `html`/`body` clip overflow-x, so below that floor
+     the account disc is cut rather than pushed into a scrollbar — 320px screens
+     are the only ones that meet it, and they already lost the wordmark. */
   .top__ghost {
     display: none;
   }
