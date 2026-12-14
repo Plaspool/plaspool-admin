@@ -4,6 +4,7 @@ import { pathParam, readJson, readJsonOrEmpty, str } from '../../../middleware/e
 import { NotFoundError } from '../../../repo/errors';
 import { addLine, createCart, getCart, listLines, removeLine, setLineQty } from '../cart/repo';
 import { adoptCartForCustomer } from '../cart/merge';
+import type { MergeChange } from '../cart/merge';
 import { runCartMaintenance } from '../events/consumer';
 import { computeTotals } from '../totals/compute';
 import { unknownZoneTaxRate } from '../checkout/shipping';
@@ -89,13 +90,25 @@ export function cartRoutes(deps: ShopCartDeps): Hono<ShopEnv> {
     const cart = await requireCart(c, db);
     await limitWrites(c, cart.id);
     const base = await thawIfFrozen(db, deps, cart.id, body.baseRevision);
+    const prior =
+      (await listLines(db, cart.id)).find((line) => line.variantId === body.variantId)?.qty ?? 0;
+    const cap = await capWrite(db, deps, {
+      variantId: body.variantId,
+      requested: prior + body.qty,
+      floor: prior,
+    });
+    const changes = cap.change ? [cap.change] : [];
+    if (cap.applied <= prior) {
+      const unchanged = (await getCart(db, cart.id)) ?? cart;
+      return c.json(await view(c, db, deps, unchanged, changes), 201);
+    }
     const { cart: after } = await addLine(db, {
       cartId: cart.id,
       variantId: body.variantId,
-      qty: body.qty,
+      qty: cap.applied - prior,
       baseRevision: base,
     });
-    return c.json(await view(c, db, deps, after), 201);
+    return c.json(await view(c, db, deps, after, changes), 201);
   });
 
   routes.patch('/cart/lines/:id', async (c) => {
@@ -107,13 +120,23 @@ export function cartRoutes(deps: ShopCartDeps): Hono<ShopEnv> {
     const cart = await requireCart(c, db);
     await limitWrites(c, cart.id);
     const base = await thawIfFrozen(db, deps, cart.id, body.baseRevision);
+    const target = (await listLines(db, cart.id)).find((line) => line.id === lineId);
+    /* An unknown line id is `setLineQty`'s answer to give, not this route's. */
+    const cap = target
+      ? await capWrite(db, deps, { variantId: target.variantId, requested: body.qty, floor: 1 })
+      : { applied: body.qty, change: null };
+    const changes = cap.change ? [cap.change] : [];
+    if (target && cap.applied === target.qty) {
+      const unchanged = (await getCart(db, cart.id)) ?? cart;
+      return c.json(await view(c, db, deps, unchanged, changes));
+    }
     const { cart: after } = await setLineQty(db, {
       cartId: cart.id,
       lineId,
-      qty: body.qty,
+      qty: cap.applied,
       baseRevision: base,
     });
-    return c.json(await view(c, db, deps, after));
+    return c.json(await view(c, db, deps, after, changes));
   });
 
   /**
@@ -155,6 +178,47 @@ async function limitWrites(c: Context<ShopEnv>, cartId: string): Promise<void> {
   // shoppers, and a per-IP limit would make the shop look broken at exactly the
   // moment it is busiest.
   await shopLimit(c, `shop-cart-write:${cartId}`, CART_WRITE_LIMIT, CART_WRITE_WINDOW_MS);
+}
+
+/**
+ * The largest quantity of a variant this basket may hold, and the report that
+ * says it is fewer than the shopper asked for.
+ *
+ * ═══ THE MERGE RULE, REUSED ═══
+ * `cart/merge.ts` rule 3 — "cap at available stock, AND SAY SO" — has always
+ * governed the guest→account merge, and nothing governed a plain add. So a
+ * shopper pressing "add" repeatedly on a cached page walked the line past the
+ * shelf, and the refusal only ever arrived at checkout as a 409. Same ceiling,
+ * same `{ kind:'capped', requested, applied, available }` report, so the
+ * storefront has one shape to render for both.
+ *
+ * QUOTE, NOT RESERVE, for merge's reason: a basket is not a purchase, and
+ * holding at add time lets one person with two tabs hold stock for a week. The
+ * number is a display figure and `startCheckout` re-checks it in a conditional
+ * statement when it binds.
+ *
+ * NO EXCEPTION — `cart/errors.ts` says an insufficient-stock error is
+ * deliberately absent, because "only 2 left" is a return value with a number in
+ * it. `errors.ts`'s table is unchanged and so is every client retry policy.
+ */
+async function capWrite(
+  db: Db,
+  deps: ShopCartDeps,
+  a: { variantId: string; requested: number; floor: number },
+): Promise<{ applied: number; change: MergeChange | null }> {
+  const quote = await deps.catalog.quote(db, a.variantId);
+  // A variant that cannot be quoted is rendered "no longer available" rather
+  // than refused (brief §3), and a backorderable one has no shelf to hit: both
+  // take the quantity the shopper asked for.
+  if (!quote || quote.backorderable) return { applied: a.requested, change: null };
+
+  const available = Math.max(0, quote.available);
+  const applied = Math.max(a.floor, Math.min(a.requested, available));
+  if (applied >= a.requested) return { applied: a.requested, change: null };
+  return {
+    applied,
+    change: { variantId: a.variantId, kind: 'capped', requested: a.requested, applied, available },
+  };
 }
 
 /**
@@ -331,6 +395,7 @@ async function view(
   db: Db,
   deps: ShopCartDeps,
   cart: Cart,
+  extra: readonly MergeChange[] = [],
 ): Promise<Record<string, unknown>> {
   /*
    * MAINTENANCE LAZILY ON READ (brief §4) — drain the outbox, then sweep. Small
@@ -359,14 +424,14 @@ async function view(
   // previous basket merged in, on the next read — see `cart/merge.ts` for why
   // the redeem route does not do this itself.
   const customer = currentCustomer(c);
-  let changes: unknown[] = [];
+  let changes: unknown[] = [...extra];
   let current = cart;
   if (customer && cart.customerId !== customer.id) {
     const outcome = await adoptCartForCustomer(db, deps.catalog, {
       guestCartId: cart.id,
       customerId: customer.id,
     });
-    changes = outcome.changes;
+    changes = [...changes, ...outcome.changes];
     if (outcome.cartId !== cart.id) {
       const merged = await getCart(db, outcome.cartId);
       if (merged) {
