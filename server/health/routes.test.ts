@@ -386,6 +386,58 @@ describe('GET /api/health/services', () => {
     expect(mail.detail).toBe('unauthorized_access');
   });
 
+  it('reads a send-restricted mail key as working, because sending is all mail asks', async () => {
+    /* Measured against the deployed key: 401 carrying this exact sentence, on
+       /api/v1/domains, /domains and /api/v1/broadcasts alike. The credential
+       authenticates and may send, so the service is up — this refusal was the single
+       REQUIRED failure turning a healthy deployment into a 503. */
+    stubFetch((url) =>
+      url.includes('resend.com')
+        ? {
+            status: 401,
+            body: {
+              statusCode: 401,
+              message: 'This API key is restricted to only send emails',
+              name: 'missing_scope',
+            },
+          }
+        : { status: 200 },
+    );
+    const body = await json<Summary>(await http.get(`${SERVICES}?fresh=1`));
+    const mail = find(body, 'mail');
+
+    expect(mail.healthy).toBe(true);
+    expect(mail.status).toBe('healthy');
+    expect(mail.detail).toBeUndefined();
+    /* No `verifiedDomains`: the cross-check could not run, and a 0 there reads as an
+       account with nothing verified rather than a key that is not shown the list. */
+    expect(mail.optional).toEqual({
+      scope: 'send-only',
+      domainsReadable: false,
+      senderDomain: 'plaspool.com',
+    });
+    expect(body.ok).toBe(true);
+    expect(body.counts.requiredFailing).toBe(0);
+  });
+
+  it('still calls a 401 unhealthy when the provider says the key is simply bad', async () => {
+    /* The boundary of the case above. Both answers are 401 with the same three body
+       keys, so nothing but the provider's wording separates a key that can send from
+       one that is dead — matching any restricted 401, or any 401, would swallow this. */
+    stubFetch((url) =>
+      url.includes('resend.com')
+        ? { status: 401, body: { statusCode: 401, message: 'Invalid API key', name: 'unauthorized' } }
+        : { status: 200 },
+    );
+    const body = await json<Summary>(await http.get(`${SERVICES}?fresh=1`));
+    const mail = find(body, 'mail');
+
+    expect(mail.healthy).toBe(false);
+    expect(mail.status).toBe('unhealthy');
+    expect(mail.detail).toBe('Invalid API key');
+    expect(body.ok).toBe(false);
+  });
+
   it('proves the R2 credentials reach the bucket', async () => {
     const body = await green();
 
@@ -449,6 +501,29 @@ describe('GET /api/health/services', () => {
     expect(clerk.healthy).toBe(true);
     expect(clerk.secrets.CLERK_SECRET_KEY).toMatchObject({ set: true, valid: true, mode: 'live' });
     expect(dialed.some((u) => u.includes('clerk.com/v1/jwks'))).toBe(true);
+  });
+
+  it('counts the keys Clerk serves, which sit at the top level', async () => {
+    /* Measured: GET /v1/jwks answers 200 with `{ keys: array(2) }`. Looking inside a
+       nested `jwks` object reported 0 forever on a deployment with working sign-in. */
+    stubFetch((url) =>
+      url.includes('clerk.com') ? { status: 200, body: { keys: [{ kid: 'a' }, { kid: 'b' }] } } : { status: 200 },
+    );
+    const body = await json<Summary>(await http.get(`${SERVICES}?fresh=1`));
+
+    expect(find(body, 'clerk').optional).toEqual({ keys: 2 });
+  });
+
+  it('leaves the Clerk key count out when the answer is not a key set', async () => {
+    stubFetch((url) => (url.includes('clerk.com') ? { status: 200, body: {} } : { status: 200 }));
+    const body = await json<Summary>(await http.get(`${SERVICES}?fresh=1`));
+    const clerk = find(body, 'clerk');
+
+    /* Still healthy on the 200 — the verdict the endpoint owes — but silent about a
+       count it could not read, since a published 0 is indistinguishable from an
+       instance genuinely serving no keys. */
+    expect(clerk.healthy).toBe(true);
+    expect(clerk.optional).toBeUndefined();
   });
 
   it('shares one run between concurrent callers and serves the memo after it', async () => {

@@ -386,7 +386,7 @@ function echo(res: Record<string, unknown>): Record<string, unknown> {
 }
 
 /**
- * RESEND — `GET /domains`, which any valid key answers.
+ * RESEND — `GET /domains`, a read that proves more than the key parsing.
  *
  * A CRESCENDING SET OF FACTS, because a key that authenticates is not a key that can
  * send as this brand. Resend lets a key be restricted to one domain and a domain be
@@ -394,17 +394,43 @@ function echo(res: Record<string, unknown>): Record<string, unknown> {
  * production, on an order email nobody was watching. So the probe proves the key, and
  * `MAIL_FROM` is then compared against the verified domains the same probe returned.
  *
+ * COMPARING THEM IS A BONUS, NEVER THE VERDICT. A restricted key cannot read the domain
+ * list at all (see `SEND_ONLY`), and a probe whose cross-check is unavailable still has
+ * to answer the question that was asked: is mail configured, and is it working. Ruling
+ * otherwise would be the same mistake as reporting a key as dead because the one
+ * endpoint it is permitted to skip returned 401.
+ *
  * `senderNotVerified` IS A WARNING INSIDE A HEALTHY SERVICE, NOT A FAILURE: the mail
  * provider is reachable and authenticated, which is what `healthy` claims. Flipping
  * the whole service would page about a configuration choice, and the flag is what the
  * operator reads to fix the silent non-delivery.
  */
+/* Measured against a key restricted to sending: Resend answers 401 on EVERY read —
+   `/api/v1/domains`, `/domains` and `/api/v1/broadcasts` alike — with the body
+   `{ statusCode, message, name }`. A revoked key produces the same 401 and the same
+   three keys, so the status code cannot separate them and the wording is the only
+   evidence available. Matching the whole word "restricted" would be too generous: a
+   read-restricted key authenticates but cannot send, which is the outage worth
+   reporting. Only "only send" is a grant that covers what this app asks of mail. */
+const SEND_ONLY = /restricted to only send/i;
+
 async function checkMail(c: Ctx): Promise<CheckResult> {
   const key = await secret(c, 'RESEND_API_KEY');
   const from = await secret(c, 'MAIL_FROM');
+  const senderDomain = /@([\w.-]+\.\w+)/.exec(from)?.[1]?.toLowerCase();
   if (key === '') return { status: 'not_configured', healthy: false };
   try {
     const p = await ask('https://api.resend.com/api/v1/domains', { authorization: `Bearer ${key}` });
+    if (p.status === 401 && SEND_ONLY.test(said(p.body) ?? '')) {
+      /* HEALTHY, AND THE ABSENCE OF A VERDICT IS NOT A FAILED ONE. The key authenticated
+         and Resend says it may send — which is the whole of what `MAIL_FROM` needs. What
+         is unreachable here is the domain cross-check below, so `domainsReadable` says
+         so in words instead of leaving `verifiedDomains: 0` to be misread as an account
+         with nothing verified. */
+      const optional: Record<string, unknown> = { scope: 'send-only', domainsReadable: false };
+      if (senderDomain) optional.senderDomain = senderDomain;
+      return { status: 'healthy', healthy: true, probe: 'GET /domains', optional };
+    }
     if (!accepted(p)) return { status: 'unhealthy', healthy: false, probe: 'GET /domains', detail: refused(p) };
 
     const domains = Array.isArray(p.body?.data) ? (p.body.data as Record<string, unknown>[]) : [];
@@ -412,14 +438,13 @@ async function checkMail(c: Ctx): Promise<CheckResult> {
       .filter((d) => d.verified === true && typeof d.name === 'string')
       .map((d) => (d.name as string).toLowerCase());
     const optional: Record<string, unknown> = { verifiedDomains: verified.length };
-    const host = /@([\w.-]+\.\w+)/.exec(from)?.[1]?.toLowerCase();
-    if (host) {
-      optional.senderDomain = host;
+    if (senderDomain) {
+      optional.senderDomain = senderDomain;
       /* The flag is raised only on evidence. A restricted key answers an empty
          domain list even on an account whose domain is verified, so an empty list
          cannot distinguish "nobody verified anything" from "this key cannot see
          the verification" — and `verifiedDomains: 0` already says that much. */
-      if (verified.length > 0) optional.senderNotVerified = !verified.includes(host);
+      if (verified.length > 0) optional.senderNotVerified = !verified.includes(senderDomain);
     }
     return { status: 'healthy', healthy: true, probe: 'GET /domains', optional };
   } catch (err) {
@@ -432,7 +457,9 @@ async function checkMail(c: Ctx): Promise<CheckResult> {
  *
  * The right probe because it is the exact document this app consumes: the exchange
  * route verifies a session JWT against these keys, so a 200 here means Google sign-in
- * can be checked, while a 401 means it is about to fail for everyone at once.
+ * can be checked, while a 401 means it is about to fail for everyone at once. The key
+ * count rides along for free from the same response and is the difference between "the
+ * instance is serving keys" and "the instance is serving none, which is also a 200".
  */
 async function checkClerk(c: Ctx): Promise<CheckResult> {
   const key = await secret(c, 'CLERK_SECRET_KEY');
@@ -443,9 +470,19 @@ async function checkClerk(c: Ctx): Promise<CheckResult> {
   try {
     const p = await ask('https://api.clerk.com/v1/jwks', { authorization: `Bearer ${key}` });
     if (!accepted(p)) return { status: 'unhealthy', healthy: false, probe: 'GET /jwks', detail: refused(p) };
-    const jwks = p.body?.jwks as Record<string, unknown> | undefined;
-    const keys = Array.isArray(jwks?.keys) ? (jwks.keys as unknown[]).length : 0;
-    return { status: 'healthy', healthy: true, probe: 'GET /jwks', optional: { keys } };
+    /* TOP-LEVEL `keys`, measured: Clerk serves an RFC 7517 key set, which is
+       `{ keys: [...] }` and nothing wrapped inside it. Reaching for `body.jwks.keys`
+       is what made this report zero keys permanently on a deployment where sign-in
+       worked — a 200 is not an array, so the count only claims what it can see. When
+       the shape is not recognised the field is left out rather than published as 0,
+       because a reader cannot tell a misleading zero from a real empty key set. */
+    const keys = p.body?.keys;
+    return {
+      status: 'healthy',
+      healthy: true,
+      probe: 'GET /jwks',
+      optional: Array.isArray(keys) ? { keys: keys.length } : undefined,
+    };
   } catch (err) {
     return { status: 'unhealthy', healthy: false, probe: 'GET /jwks', detail: reason(err) };
   }
