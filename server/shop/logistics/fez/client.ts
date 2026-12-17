@@ -1,5 +1,6 @@
 import type { FezEnv } from '../config';
 import { LogisticsError } from '../port';
+import { globalFetch } from '../../../fetch';
 
 export interface FezClientOptions {
   fetchImpl?: typeof fetch;
@@ -35,7 +36,11 @@ export class FezClient {
 
   constructor(env: FezEnv, opts: FezClientOptions = {}) {
     this.#env = env;
-    this.#fetch = opts.fetchImpl ?? fetch;
+    /* `globalFetch`, never the bare `fetch`: this field is called as a method below,
+       and workerd throws `Illegal invocation` for a detached `fetch` on a non-global
+       receiver. See `server/fetch.ts` — that one line is the difference between a
+       courier that answers and one that has never once been reached from production. */
+    this.#fetch = opts.fetchImpl ?? globalFetch;
     this.#timeout = opts.timeoutMs ?? 8_000;
     this.#now = opts.now ?? (() => Date.now());
   }
@@ -52,20 +57,46 @@ export class FezClient {
     headers: Record<string, string>,
   ): Promise<{ status: number; json: Record<string, unknown> | null }> {
     let res: Response;
+    const signal = AbortSignal.timeout(this.#timeout);
+    const started = this.#now();
     try {
       res = await this.#fetch(`${this.#env.baseUrl}${path}`, {
         method,
         headers: { 'content-type': 'application/json', accept: 'application/json', ...headers },
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(this.#timeout),
+        signal,
       });
     } catch (err) {
-      // TimeoutError/AbortError from AbortSignal.timeout, or a network failure —
-      // both are "we don't know what happened", never a plain rejection.
-      const name = err instanceof Error ? err.name : '';
+      /* THREE DIFFERENT FAILURES USED TO LEAVE AS TWO SENTENCES, and the third was
+         the misleading one. TimeoutError/AbortError is the provider being slow;
+         a network rejection is the provider being away; and a header value holding
+         a control character makes workerd throw `Invalid header value` at zero
+         milliseconds — a request that never left the isolate, reported as an
+         unreachable courier. Measured on the live runtime: the same POST with a
+         clean value gets 401 back, with a value ending in a newline it throws.
+         The message is patterned on but never forwarded — a construction error is
+         exactly the kind that quotes the offending value back — so what leaves is a
+         fixed sentence naming the class of failure and carrying no credential. */
+      const name = nameOf(err);
+      const text = `${messageOf(err)} ${causeOf(err)}`;
+      /* `signal.aborted` rather than the error's NAME for the timeout, because the
+         shape of an aborted fetch differs between runtimes: workerd rejects with a
+         `DOMException`, which is not reliably `instanceof Error`, so a name test can
+         miss the one case it was written for. The signal cannot lie about itself. */
+      const timedOut = signal.aborted || name === 'TimeoutError' || name === 'AbortError';
+      console.warn(
+        `[fez] ${method} ${path} failed after ${this.#now() - started}ms:`,
+        name || '(no name)',
+        messageOf(err) || '(no message)',
+        causeOf(err) ? `| cause: ${causeOf(err)}` : '',
+      );
       throw new LogisticsError(
         'provider_unavailable',
-        name === 'TimeoutError' || name === 'AbortError' ? 'Fez Delivery timed out' : 'Fez Delivery could not be reached',
+        timedOut
+          ? 'Fez Delivery timed out'
+          : /invalid header|invalid url|iso-8859-1/i.test(text)
+            ? 'Fez Delivery request was refused before sending — a configured credential or base URL holds a character that cannot go in an HTTP header'
+            : 'Fez Delivery could not be reached',
       );
     }
     let json: Record<string, unknown> | null = null;
@@ -145,4 +176,28 @@ export class FezClient {
 export function describe(json: Record<string, unknown> | null): string | null {
   const d = json?.description ?? json?.message;
   return typeof d === 'string' && d.trim() !== '' ? d : null;
+}
+
+/**
+ * Read `name`/`message` off anything thrown, without the `instanceof Error` gate.
+ * `AbortSignal` rejections arrive as a `DOMException`, and whether that is an
+ * `instanceof Error` is a runtime detail this client has no business trusting —
+ * the last time it did, a courier outage and a malformed header printed the same
+ * sentence. `cause` is read the same way: workerd puts the socket-level reason
+ * there when it has one, and it is the difference between "DNS" and "reset".
+ */
+function nameOf(err: unknown): string {
+  const value = (err as { name?: unknown } | null | undefined)?.name;
+  return typeof value === 'string' ? value : '';
+}
+
+function messageOf(err: unknown): string {
+  const value = (err as { message?: unknown } | null | undefined)?.message;
+  return typeof value === 'string' ? value : '';
+}
+
+function causeOf(err: unknown): string {
+  const cause = (err as { cause?: unknown } | null | undefined)?.cause;
+  if (cause instanceof Error) return `${cause.name}: ${cause.message}`;
+  return typeof cause === 'string' ? cause : '';
 }

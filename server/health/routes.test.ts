@@ -331,16 +331,20 @@ describe('GET /api/health/services', () => {
       }),
     });
     stubFetch(() => ({ status: 200 }));
-    const body = await json<Summary>(await http.get(`${SERVICES}?fresh=1`));
+    const res = await http.get(`${SERVICES}?fresh=1`);
+    const body = await json<Summary>(res);
     const fez = find(body, 'fez');
 
     expect(fez.secrets.FEZ_USER_ID.set).toBe(true);
     expect(fez.healthy).toBe(false);
     expect(fez.status).toBe('unhealthy');
     expect(fez.detail).toBe('Fez Delivery: invalid credentials');
-    /* Fez is optional, so a refused courier degrades the page without failing it. */
-    expect(fez.required).toBe(false);
-    expect(body.ok).toBe(true);
+    /* Fez is REQUIRED now. Checkout keeps taking the order on the hand-set zone
+       rate, so this report is the only surface where a courier that stopped
+       answering is visible at all — see the note on `OPTIONAL`. */
+    expect(fez.required).toBe(true);
+    expect(body.ok).toBe(false);
+    expect(res.status).toBe(503);
   });
 
   it('treats an absent courier as unconfigured rather than broken', async () => {

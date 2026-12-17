@@ -94,10 +94,24 @@ export interface ServiceReport {
   optional?: Record<string, unknown>;
 }
 
-/** A service whose absence is a legal deployment rather than an outage. */
+/**
+ * A service whose absence is a legal deployment rather than an outage.
+ *
+ * FEZ LEFT THIS LIST (owner's call, 2026-12-17), and not because the shop stops
+ * selling without it — it does not. `checkout/courier-rates.ts` catches every
+ * courier failure and prices the delivery off the hand-set zone rates instead,
+ * which is the right thing to do for a shopper watching a spinner. That same
+ * mercy is why this page has to be the unkind one: the fallback is invisible
+ * from the storefront, so a courier that stopped answering a month ago reads
+ * exactly like a courier whose quotes the shop chose not to use. Its own header
+ * says a silent fallback is "indistinguishable from a working courier", and a
+ * shop quietly selling deliveries at rates it believes it retired is worth one
+ * red line here — the only surface where the two cases are different events.
+ * Credentials refusing and the host being unreachable both land as `unhealthy`
+ * on the same line, which is the point: either way the quote is not coming.
+ */
 const OPTIONAL = new Set([
   'flutterwave',
-  'fez',
   'terminal',
   'r2',
   'clerk',
@@ -369,6 +383,13 @@ async function checkCourier(
     const res = await diagnostics.ping();
     return { status: 'healthy', healthy: true, probe, environment: diagnostics.environment, optional: echo(res) };
   } catch (err) {
+    /* LOGGED, NEVER RETURNED. `Fez Delivery could not be reached` is the right thing
+       to publish and a dead end to stare at: it cannot tell a DNS failure from a TLS
+       reset from a request that hung past its timeout, and those have different
+       fixes — one is the courier's outage, one is ours. The raw error can hold the
+       request URL, and a URL is where a credential ends up when anyone is sloppy, so
+       it goes to the log and only the adapter's own sentence goes in the body. */
+    console.warn(`[health] ${label} probe failed`, err);
     const e = err as { message?: unknown };
     const message = typeof e?.message === 'string' ? e.message.slice(0, 200) : reason(err);
     return { status: 'unhealthy', healthy: false, probe, environment: diagnostics.environment, detail: message };
