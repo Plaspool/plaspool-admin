@@ -30,7 +30,7 @@ window.API_SURFACES = [
     blurb:
       'The publishing studio\'s own API: an invite-only account system, posts with compare-and-swap writes and an append-only revision log, presigned image upload, and a full export/import bundle. <strong>This is an authenticated admin API.</strong> Anonymous reading lives on its own surface — see the <strong>Public</strong> tab, and the "Public reading" section below for how the two relate.',
     baseNote:
-      'Every route is mounted under <code>/api</code>. Nothing here is reachable without a session except <code>GET /api/health</code>, the five unauthenticated auth routes (<code>login</code>, <code>logout</code>, <code>accept-invite</code>, <code>forgot</code>, <code>reset</code>), and the separate <strong>Public API</strong> surface under <code>/api/public/*</code>. <strong>27 of these routes are owner-only</strong>, not merely authenticated — every one of the seventeen under <code>/api/admin/email/*</code>, the whole <strong>Team</strong> group, invites, export, <code>DELETE /api/categories/:id</code> and the two destructive post routes.',
+      'Every route is mounted under <code>/api</code>. Nothing here is reachable without a session except <code>GET /api/health</code>, <code>GET /api/health/services</code>, the five unauthenticated auth routes (<code>login</code>, <code>logout</code>, <code>accept-invite</code>, <code>forgot</code>, <code>reset</code>), and the separate <strong>Public API</strong> surface under <code>/api/public/*</code>. <strong>27 of these routes are owner-only</strong>, not merely authenticated — every one of the seventeen under <code>/api/admin/email/*</code>, the whole <strong>Team</strong> group, invites, export, <code>DELETE /api/categories/:id</code> and the two destructive post routes.',
   },
   {
     id: 'public',
@@ -58,6 +58,35 @@ window.API_ROUTES = [
     desc:
       'Registered above the database middleware on purpose: a probe that cannot answer without <code>DATABASE_URL</code> reports the environment rather than the process. It touches no database and reads no session.',
     res: { 200: `{ "ok": true }` },
+    errs: [],
+  },
+  {
+    surface: 'blog',
+    group: 'Service',
+    m: 'GET',
+    p: '/api/health/services',
+    auth: 'public',
+    src: 'server/health/routes.ts:705',
+    sum: 'Readiness probe: every connected service, and whether its secrets are set and it answers.',
+    desc:
+      'Two facts per service, deliberately kept apart. <code>secrets</code> is a boolean per <em>variable name</em> — never a value, length or prefix — and <code>healthy</code> is the verdict of a live call. They disagree in both directions and both disagreements are incidents: a rotated Paystack key is <em>set but unhealthy</em>, and a courier that only works off <code>.dev.vars</code> is <em>healthy but not set</em>. Probed: the database over the request\'s own handle, Paystack, Flutterwave, Fez and Terminal through each adapter\'s <code>diagnostics.ping()</code>, Resend, Clerk, and R2 with a signed <code>HeadBucket</code>; plus presence-and-length checks on the local secrets. Mounted above the origin guard and the session middleware, because a deployment whose <code>SESSION_SECRET</code> is missing cannot mint the session that a protected route would demand. Results are memoised for 30s and shared between concurrent callers — <code>?fresh=1</code> steps around it — and the response is <code>no-store</code>.',
+    res: {
+      200: `{
+  "status": "ok",
+  "ok": true,
+  "checkedAt": "2026-12-17T07:00:00.000Z",
+  "fromCache": false,
+  "counts": { "healthy": 11, "unhealthy": 0, "notConfigured": 2, "requiredFailing": 0 },
+  "services": [{
+    "name": "paystack",
+    "required": true,
+    "secrets": { "PAYSTACK_SECRET_KEY": { "set": true, "valid": true, "mode": "live" } },
+    "healthy": true,
+    "status": "healthy",
+    "probe": "GET /transaction"
+  }]
+}`,
+      503: `{ "status": "degraded", "ok": false, "counts": { "requiredFailing": 1 }, "services": [/* … */] }` },
     errs: [],
   },
 
