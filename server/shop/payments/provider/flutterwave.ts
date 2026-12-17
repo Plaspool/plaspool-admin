@@ -64,6 +64,7 @@
  */
 import { exponentOf, minorToMajor } from '../../../../shared/commerce/currencies';
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { globalFetch } from '../../../fetch';
 import { ProviderError } from './scrub';
 import type {
   CreateIntentRequest,
@@ -486,7 +487,7 @@ export class FlutterwaveProvider implements PaymentProvider {
     this.#webhookHash = config.webhookHash;
     this.#baseUrl = config.baseUrl ?? BASE_URL;
     this.#timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    this.#fetch = config.fetch ?? fetch;
+    this.#fetch = config.fetch ?? globalFetch;
   }
 
   /**
