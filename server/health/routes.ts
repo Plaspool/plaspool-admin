@@ -697,6 +697,14 @@ interface Memo {
  * the memo is for is the other direction: an uptime monitor polling every fifteen
  * seconds should not be entitled to make seven provider calls a second, so it gets a
  * repeated verdict marked `fromCache`.
+ *
+ * THE MEMO IS PER ISOLATE, AND MEASURED AS SUCH — three requests on one connection
+ * reuse a run, three on fresh connections each did their own. Workers scale instances
+ * and route by region, so this bounds the cost of a monitor that keeps its connection
+ * alive rather than the cost of the endpoint overall. Sharing a run across instances
+ * would need KV or a Durable Object, and a stale global verdict is the worse failure:
+ * an unread `fromCache` is a lie an operator cannot see, while a repeated probe is only
+ * spend. What keeps the repeat affordable is that no target here comes from the request.
  */
 const TTL_MS = 30_000;
 let memo: Memo | null = null;
