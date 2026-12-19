@@ -1,10 +1,13 @@
 import { sql } from 'drizzle-orm';
 import { toEpochMs, toEpochMsOrNull } from '../../db/client';
 import { BadRequestError, NotFoundError } from '../../repo/errors';
+import { normalizeBlobId, publicImageUrl } from '../../repo/public-projection';
+import { inAudience } from '../audiences/membership';
 import { StaleMarketingWriteError } from '../errors';
 import { ID, newId } from '../ids';
 import type { SQL } from 'drizzle-orm';
 import type { Db } from '../../db/client';
+import type { AudienceViewer } from '../audiences/membership';
 
 /**
  * Banners — the only rows in this subsystem the public internet reads (spec D8).
@@ -55,6 +58,8 @@ export interface Banner {
   endsAt: number | null;
   /** Highest wins within a placement. */
   priority: number;
+  audienceId: string | null;
+  imageId: string | null;
   revision: number;
   createdAt: number;
   updatedAt: number;
@@ -72,6 +77,8 @@ export interface BannerDraft {
   startsAt?: number | null;
   endsAt?: number | null;
   priority?: number;
+  audienceId?: string | null;
+  imageId?: string | null;
 }
 
 /**
@@ -94,6 +101,8 @@ export interface BannerPatch {
   startsAt?: number | null;
   endsAt?: number | null;
   priority?: number;
+  audienceId?: string | null;
+  imageId?: string | null;
 }
 
 /**
@@ -113,6 +122,7 @@ export interface PublicBanner {
   ctaUrl: string | null;
   placement: BannerPlacement;
   priority: number;
+  imageUrl: string | null;
 }
 
 export interface WriteOptions {
@@ -126,7 +136,7 @@ export interface WriteOptions {
 /** Bare names, so one list serves a `SELECT` and a `RETURNING`. */
 const BANNER_COLUMNS = sql.raw(
   `id, title, body, cta_text, cta_url, placement, status,
-   starts_at, ends_at, priority, revision, created_at, updated_at`,
+   starts_at, ends_at, priority, audience_id, image_id, revision, created_at, updated_at`,
 );
 
 function rowToBanner(row: Record<string, unknown>): Banner {
@@ -145,6 +155,8 @@ function rowToBanner(row: Record<string, unknown>): Banner {
     endsAt: toEpochMsOrNull(row.ends_at),
     // `integer`, which both drivers agree about.
     priority: Number(row.priority),
+    audienceId: row.audience_id == null ? null : String(row.audience_id),
+    imageId: row.image_id == null ? null : String(row.image_id),
     revision: Number(row.revision),
     createdAt: toEpochMs(row.created_at),
     updatedAt: toEpochMs(row.updated_at),
@@ -159,10 +171,12 @@ interface Coherent {
   ctaUrl: string | null;
   startsAt: number | null;
   endsAt: number | null;
+  audienceId: string | null;
 }
 
 /**
- * The pair rule and the window rule, judged on the row as it WILL BE.
+ * The pair rule, the window rule and the audience reference, judged on the row
+ * as it WILL BE.
  *
  * ═══════════════════════════════════════════════════════════════════════════
  * NOT IN THE ZOD SCHEMA, AND THAT IS THE WHOLE REASON THIS FUNCTION EXISTS.
@@ -187,7 +201,7 @@ interface Coherent {
  * admin their correct value is wrong.
  * ═══════════════════════════════════════════════════════════════════════════
  */
-function assertCoherent(merged: Coherent): void {
+async function assertCoherent(db: Db, merged: Coherent): Promise<void> {
   if (merged.ctaUrl !== null && merged.ctaText === null) throw new BadRequestError('ctaText');
   if (merged.ctaText !== null && merged.ctaUrl === null) throw new BadRequestError('ctaUrl');
 
@@ -203,6 +217,11 @@ function assertCoherent(merged: Coherent): void {
     merged.endsAt <= merged.startsAt
   ) {
     throw new BadRequestError('endsAt');
+  }
+
+  if (merged.audienceId !== null) {
+    const known = await db.execute(sql`SELECT 1 FROM marketing_audiences WHERE id = ${merged.audienceId} LIMIT 1`);
+    if (known.rows.length === 0) throw new BadRequestError('audienceId');
   }
 }
 
@@ -269,6 +288,26 @@ export function showingAt(now: number): SQL {
              AND (ends_at IS NULL OR ends_at > ${now})`;
 }
 
+function bannerImageUrl(value: unknown): string | null {
+  if (value == null) return null;
+  const raw = String(value);
+  if (raw === '') return null;
+  return publicImageUrl(normalizeBlobId(raw));
+}
+
+function toPublicBanner(row: Record<string, unknown>): PublicBanner {
+  return {
+    id: String(row.id),
+    title: String(row.title),
+    body: String(row.body),
+    ctaText: row.cta_text == null ? null : String(row.cta_text),
+    ctaUrl: row.cta_url == null ? null : String(row.cta_url),
+    placement: row.placement as BannerPlacement,
+    priority: Number(row.priority),
+    imageUrl: bannerImageUrl(row.image_id),
+  };
+}
+
 /**
  * Contract #29 — what the storefront asks for, and the only query in this
  * subsystem an anonymous caller can reach.
@@ -293,20 +332,46 @@ export async function listPublicBanners(
     : sql``;
 
   const res = await db.execute(sql`
-    SELECT id, title, body, cta_text, cta_url, placement, priority
+    SELECT id, title, body, cta_text, cta_url, placement, priority, image_id
+      FROM marketing_banners
+     WHERE ${showingAt(opts.now)}
+       AND audience_id IS NULL
+       ${placement}
+     ORDER BY priority DESC, created_at DESC, id DESC`);
+
+  return res.rows.map(toPublicBanner);
+}
+
+export async function listBannersForViewer(
+  db: Db,
+  opts: { now: number; placement?: BannerPlacement; viewer: AudienceViewer | null },
+): Promise<PublicBanner[]> {
+  const placement = opts.placement
+    ? sql` AND placement = ${opts.placement}`
+    : sql``;
+
+  const res = await db.execute(sql`
+    SELECT id, title, body, cta_text, cta_url, placement, priority, image_id, audience_id
       FROM marketing_banners
      WHERE ${showingAt(opts.now)}${placement}
      ORDER BY priority DESC, created_at DESC, id DESC`);
 
-  return res.rows.map((row) => ({
-    id: String(row.id),
-    title: String(row.title),
-    body: String(row.body),
-    ctaText: row.cta_text == null ? null : String(row.cta_text),
-    ctaUrl: row.cta_url == null ? null : String(row.cta_url),
-    placement: row.placement as BannerPlacement,
-    priority: Number(row.priority),
-  }));
+  const seen = new Map<string, boolean>();
+  const out: PublicBanner[] = [];
+  for (const row of res.rows) {
+    const audienceId = row.audience_id == null ? null : String(row.audience_id);
+    if (audienceId === null) {
+      out.push(toPublicBanner(row));
+      continue;
+    }
+    let member = seen.get(audienceId);
+    if (member === undefined) {
+      member = await inAudience(db, audienceId, opts.viewer);
+      seen.set(audienceId, member);
+    }
+    if (member) out.push(toPublicBanner(row));
+  }
+  return out;
 }
 
 // ------------------------------------------------------------------- writes
@@ -328,16 +393,18 @@ export async function createBanner(
   const ctaUrl = draft.ctaUrl ?? null;
   const startsAt = draft.startsAt ?? null;
   const endsAt = draft.endsAt ?? null;
-  assertCoherent({ ctaText, ctaUrl, startsAt, endsAt });
+  const audienceId = draft.audienceId ?? null;
+  const imageId = draft.imageId ?? null;
+  await assertCoherent(db, { ctaText, ctaUrl, startsAt, endsAt, audienceId });
 
   const id = newId(ID.banner);
   const res = await db.execute(sql`
     INSERT INTO marketing_banners
       (id, title, body, cta_text, cta_url, placement, starts_at, ends_at,
-       priority, created_at, updated_at, created_by)
+       priority, audience_id, image_id, created_at, updated_at, created_by)
     VALUES (${id}, ${draft.title}, ${draft.body ?? ''}, ${ctaText}, ${ctaUrl},
             ${draft.placement}, ${startsAt}, ${endsAt}, ${draft.priority ?? 0},
-            ${opts.now}, ${opts.now}, ${opts.actorId}::uuid)
+            ${audienceId}, ${imageId}, ${opts.now}, ${opts.now}, ${opts.actorId}::uuid)
     RETURNING ${BANNER_COLUMNS}`);
   return rowToBanner(res.rows[0]);
 }
@@ -365,6 +432,8 @@ const PATCHABLE = {
   startsAt: 'starts_at',
   endsAt: 'ends_at',
   priority: 'priority',
+  audienceId: 'audience_id',
+  imageId: 'image_id',
 } as const satisfies Record<keyof BannerPatch, string>;
 
 /**
@@ -391,11 +460,12 @@ export async function patchBanner(
   const current = await getBanner(db, id);
   if (!current) throw new NotFoundError(id);
 
-  assertCoherent({
+  await assertCoherent(db, {
     ctaText: merge(patch.ctaText, current.ctaText),
     ctaUrl: merge(patch.ctaUrl, current.ctaUrl),
     startsAt: merge(patch.startsAt, current.startsAt),
     endsAt: merge(patch.endsAt, current.endsAt),
+    audienceId: merge(patch.audienceId, current.audienceId),
   });
 
   /*
