@@ -5,6 +5,7 @@ import { renderMarketingError } from './wire';
 import { routes as areaRoutes } from './areas/routes';
 import { routes as audienceRoutes } from './audiences/routes';
 import { routes as bannerRoutes } from './banners/routes';
+import { createCustomerBannerRoutes } from './banners/customer';
 import { routes as discountRoutes } from './discounts/routes';
 import { createLedgerRoutes } from './ledger/routes';
 import { createCustomerPointsRoutes } from './ledger/customer';
@@ -253,6 +254,11 @@ export function marketingApp(deps: MarketingAppDeps = {}): Hono<AppEnv> {
   marketing.route(
     '/',
     createCustomerReturnRoutes({ customer: deps.customer, cors: deps.cors }),
+  );
+
+  marketing.route(
+    '/',
+    createCustomerBannerRoutes({ customer: deps.customer, cors: deps.cors }),
   );
 
   /*
