@@ -230,6 +230,16 @@ const SECTION_PAGES: Partial<Record<SectionId, SectionPage[]>> = {
     { key: 'customers', label: 'Customers', to: '/marketing/customers', icon: Wallet },
     { key: 'banners', label: 'Banners', to: '/marketing/banners', icon: PanelTop },
     /*
+     * UNDER Banners and not beside Areas, because a bucket is chosen while the
+     * campaign is being written rather than after it. This is the eighth rail
+     * entry; like the seventh it supersedes the "rail stops at six" note, and
+     * for the same reason — hiding it does not make the targeting simpler, it
+     * makes the seven rules unfindable, and a banner aimed at a bucket nobody
+     * can locate is a banner that shows nobody. `Users` was left unspent by the
+     * marketing group on purpose; see Customers.
+     */
+    { key: 'audiences', label: 'Audiences', to: '/marketing/audiences', icon: Users },
+    /*
      * A SEVENTH ENTRY, AND IT SUPERSEDES THE "RAIL STOPS AT SIX" NOTE.
      *
      * That argument was about hiding a SETTINGS surface, and this is not one: it
