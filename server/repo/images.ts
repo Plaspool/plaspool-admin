@@ -670,6 +670,21 @@ const REFERENCE_SET = sql`
     SELECT DISTINCT regexp_replace(image_id, '^(asset|idb):', '')
       FROM shop_add_ons
      WHERE image_id IS NOT NULL AND image_id <> ''
+    UNION
+    -- THE BANNER'S PICTURE (migration 1340), for the reason the add-on's is
+    -- here: an image referenced only from marketing_banners.image_id would be
+    -- unreferenced by definition the moment it was committed. No status filter,
+    -- and this one has a SECOND reason than the product block's -- a draft
+    -- banner is one somebody is about to switch on, AND public-images.ts
+    -- serves a live banner's bytes for the whole of its life, so a picture the
+    -- reader can fetch must be one the walker can see.
+    SELECT DISTINCT image_id AS id
+      FROM marketing_banners
+     WHERE image_id IS NOT NULL AND image_id <> ''
+    UNION
+    SELECT DISTINCT regexp_replace(image_id, '^(asset|idb):', '')
+      FROM marketing_banners
+     WHERE image_id IS NOT NULL AND image_id <> ''
   ), referenced AS (
     SELECT id FROM scheme_refs WHERE id IS NOT NULL
     UNION
