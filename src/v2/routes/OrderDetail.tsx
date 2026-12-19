@@ -1024,11 +1024,16 @@ export default function OrderDetail() {
           }}
         />
       ) : null}
-      {courierDialog ? (
+      {courierDialog && courier.provider !== 'manual' ? (
         <CourierDialog
           parcel={courierDialog.parcel}
           index={courierDialog.index}
           order={order}
+          /* Narrowed at the door rather than guessed downstream: a refusal from
+             a courier has to name THAT courier's variables, and `manual` never
+             reaches this dialog at all — so the branch that drops it out is the
+             one that also drops the booking buttons. */
+          provider={courier.provider}
           providerLabel={courier.label}
           onClose={() => setCourierDialog(null)}
           onBooked={() => {
@@ -1394,7 +1399,7 @@ function FulfilmentRow({
       }
       onChanged(false);
     } catch (cause) {
-      toast.show(describeCourierError(cause, courier.label), 'critical');
+      toast.show(describeCourierError(cause, courier.label, fulfillment.provider ?? null), 'critical');
     } finally {
       setBusy(null);
     }

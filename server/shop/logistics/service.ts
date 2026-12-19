@@ -6,7 +6,7 @@ import type { AccessLink } from '../orders/mailer';
 import { readOrder, settleOrderFulfilled } from '../orders/repo/orders';
 import type { OrderRead } from '../orders/repo/orders';
 import { deliverFulfillment, readFulfillment, shipFulfillment } from '../orders/repo/fulfillments';
-import type { Fulfillment } from '../orders/repo/fulfillments';
+import type { CourierProvider, Fulfillment } from '../orders/repo/fulfillments';
 import {
   CourierConflictError,
   recordCourierBooking,
@@ -18,6 +18,13 @@ import {
 import { readShippingAddress } from './address';
 import type { ResolvedLogisticsDeps } from './deps';
 import { LogisticsError, PROVIDER_LABEL } from './port';
+import type { SameUnion } from './port';
+import {
+  BOOKS_FROM_QUOTE,
+  PRICES_BY_WEIGHT,
+  QUOTE_IS_CHARGED,
+  REQUOTES_AT_BOOK,
+} from './port';
 import type {
   LogisticsProvider,
   ParcelInput,
@@ -66,8 +73,17 @@ export interface MissingWeight {
   title: string;
 }
 
+/**
+ * ORDERS KEEPS ITS OWN COPY of the courier union, for the layering reason that
+ * file states: couriers may import Orders, never the reverse. This line is what
+ * stops the copy from rotting — add a courier to one side and not the other and
+ * the build stops here rather than at a CHECK constraint on a live booking.
+ */
+const _ORDERS_NAMES_THE_SAME_COURIERS: SameUnion<CourierProvider, ProviderId> = true;
+void _ORDERS_NAMES_THE_SAME_COURIERS;
+
 export interface QuoteResponse {
-  provider: 'fez' | 'terminal';
+  provider: ProviderId;
   providerLabel: string;
   weightKg: number;
   /** Terminal's draft shipment id, which `book` must be given back. Null for Fez. */
@@ -253,9 +269,15 @@ async function load(
  * asked and none of them refused.
  *
  * `providerId` IS CARRIED SEPARATELY FROM `settings.provider`, which is the
- * wider `manual | fez | terminal`. Once `manual` has been refused the courier
- * is one of two, and saying so here is what lets the writes below name it
- * without a cast — the compiler holds the narrowing that the refusal earned.
+ * wider `manual | …` — one more member than a courier can ever be booked as.
+ * Once `manual` has been refused the courier is a real one, and saying so here
+ * is what lets the writes below name it without a cast — the compiler holds the
+ * narrowing that the refusal earned.
+ *
+ * It used to read "the courier is one of two", which is the kind of sentence a
+ * third courier makes false. Nothing here depends on the count any more; every
+ * per-courier decision below goes through a `Record<ProviderId, …>` in `port.ts`
+ * so the count cannot be re-asserted by accident.
  */
 interface Preflight {
   settings: LogisticsSettings;
@@ -318,12 +340,14 @@ export async function quoteParcel(
   const { input, missing } = await buildParcelInput(db, deps, order, f, settings, routingCity);
   /*
    * THE OWNER'S RULE, AND IT IS CHECKED BEFORE THE COURIER IS CALLED AT ALL.
-   * Terminal prices per item by weight, so a line with none is a shipment
-   * priced on a guess — and a guess made by us, on a parcel a customer has
-   * already paid for. Fez bands 0–5 kg into one price, so a missing weight
-   * there is a warning, not a refusal.
+   * A courier that prices per kilogramme turns an unweighed line into a price
+   * built on a guess — a guess made by us, on a parcel a customer has already
+   * paid for. Terminal does this openly; Travella does it maliciously, measured
+   * 2026-12-17: omit both weight fields and it answers 201 having quietly priced
+   * the parcel at 1 kg. Fez bands 0–5 kg into one price, so a missing weight
+   * there is a warning rather than a refusal.
    */
-  if (providerId === 'terminal' && missing.length > 0) {
+  if (PRICES_BY_WEIGHT[providerId] && missing.length > 0) {
     return { refused: 'weights_missing', lines: missing.map(asMissing) };
   }
 
@@ -380,7 +404,10 @@ export async function quoteParcel(
 }
 
 /**
- * Book it. **The one call in this subsystem that spends money.**
+ * Book it. **The call that commits us to a courier.** Whether a QUOTE also
+ * costs anything is `QUOTE_IS_CHARGED`, and Travella says yes — so this path is
+ * deliberately built to book from a quote someone else already paid for rather
+ * than to ask a second time.
  *
  * THE REFUSALS ARE RE-ASKED HERE rather than trusted from the quote, because
  * a quote and a booking are two requests with an operator between them: the
@@ -389,8 +416,9 @@ export async function quoteParcel(
  *
  * `routingCity` MUST BE THE ONE THE QUOTE WAS ASKED WITH, and the client sends
  * it back for exactly that reason: this parcel is priced again below (Fez) or
- * booked against a draft built from it (Terminal), and a booking made against
- * a different zone from the one that was quoted is a price nobody agreed to.
+ * booked against a quote built from it (Terminal, Travella), and a booking made
+ * against a different zone from the one that was quoted is a price nobody
+ * agreed to.
  */
 export async function bookParcel(
   db: Db,
@@ -409,20 +437,26 @@ export async function bookParcel(
   const { settings, providerId, provider, f, order } = pre;
 
   const { input, missing } = await buildParcelInput(db, deps, order, f, settings, a.routingCity);
-  if (providerId === 'terminal' && missing.length > 0) {
+  if (PRICES_BY_WEIGHT[providerId] && missing.length > 0) {
     return { refused: 'weights_missing', lines: missing.map(asMissing) };
   }
 
   /*
-   * TERMINAL BOOKS A RATE ON A DRAFT, so the `quoteRef` the client sends back
-   * must be the draft this parcel actually holds. A mismatch means the dialog
-   * is quoting a shipment that has since been re-quoted (every quote mints a
-   * fresh draft, because weights may have changed) — and booking rate A of
-   * last week's draft would ship at a price nobody agreed to. Reported the
-   * way the courier's own refusals are, because the operator's next move is
-   * the same one: get a fresh quote.
+   * A BOOKING THAT CONVERTS A QUOTE HAS TO BE GIVEN BACK THE SAME QUOTE, so the
+   * `quoteRef` the client sends must be the one this parcel actually holds. A
+   * mismatch means the dialog is showing a quote that has since been re-asked
+   * (every quote mints a fresh Terminal draft or Travella `QTE-…`, because
+   * weights may have changed) — and booking rate A of last week's draft would
+   * ship at a price nobody agreed to. Reported the way the courier's own
+   * refusals are, because the operator's next move is the same one: get a fresh
+   * quote.
+   *
+   * Travella also expires: a quote converts within 24 h and a stale `QTE-…`
+   * comes back as a 400 the adapter recognises. That refusal is the courier's
+   * to make; this check only stops us paying for a round trip we already know
+   * is wrong.
    */
-  if (providerId === 'terminal' && (!a.quoteRef || a.quoteRef !== f.providerRef)) {
+  if (BOOKS_FROM_QUOTE[providerId] && (!a.quoteRef || a.quoteRef !== f.providerRef)) {
     throw new LogisticsError(
       'provider_rejected',
       'That quote is no longer current — get a fresh one',
@@ -430,17 +464,26 @@ export async function bookParcel(
   }
 
   /*
-   * RE-QUOTE FEZ TO LEARN THE PRICE WE ARE ABOUT TO PAY. Fez's booking answer
-   * carries no amount at all, and a parcel with no `provider_cost_minor` is a
-   * shipping bill nobody can reconcile at the end of the month. Terminal needs
-   * no second call: its price is the rate that was chosen, and a second quote
-   * there would mint a second draft.
+   * RE-QUOTE TO LEARN THE PRICE WE ARE ABOUT TO PAY — but only where a quote is
+   * free and the courier tells us no amount on the booking. Fez's booking answer
+   * carries nothing, and a parcel with no `provider_cost_minor` is a shipping
+   * bill nobody can reconcile at the end of the month.
+   *
+   * Terminal needs no second call: its price is the rate that was chosen, and a
+   * second quote would mint a second draft. Travella needs no second call and
+   * MUST NOT get one — a quote is a ₦100 debit and the price is already on the
+   * package the create returns.
    *
    * `?? options[0]` and not a refusal: Fez offers exactly one option, so an
    * `optionId` from a stale dialog names the same delivery it always did.
    */
   let chosen: QuoteOption | null = null;
-  if (providerId === 'fez') {
+  if (REQUOTES_AT_BOOK[providerId]) {
+    if (QUOTE_IS_CHARGED[providerId]) {
+      /* Unreachable with today's three couriers, and the one combination that
+         would be a billing incident rather than a bug. */
+      throw new LogisticsError('not_supported', 'This courier charges for a quote and cannot be re-quoted at booking');
+    }
     const quote = await provider.quote(input);
     chosen = quote.options.find((option) => option.id === a.optionId) ?? quote.options[0] ?? null;
   }

@@ -25,6 +25,8 @@
  */
 import { sql } from 'drizzle-orm';
 import type { AddOnBasis } from '../../shared/commerce/add-ons';
+import { PROVIDER_IDS } from '../shop/logistics/port';
+import type { ProviderId } from '../shop/logistics/port';
 import {
   bigint,
   boolean,
@@ -338,10 +340,12 @@ export const shopFulfillments = pgTable(
     /** Its own trigger-maintained pin: a re-applied `ship` is a double shipment. */
     lifecycleGeneration: integer('lifecycle_generation').notNull().default(0),
     /* ── courier booking (migration 0980); all NULL for a parcel shipped by
-     * hand. The unions mirror server/shop/orders/repo/fulfillments.ts's
-     * CourierProvider/CourierState, inlined rather than imported so this
-     * schema file takes no dependency on a repo module. ── */
-    provider: text('provider').$type<'fez' | 'terminal'>(),
+     * hand. `ProviderId` is IMPORTED rather than re-spelled here, and that is a
+     * repair: the inline copy used to read `'fez' | 'terminal'`, so a third
+     * courier typechecked everywhere else and failed to insert here. `port.ts`
+     * imports nothing, so this adds no layer to the dependency graph and no
+     * cycle to `server/db/schema.ts`. ── */
+    provider: text('provider').$type<ProviderId>(),
     providerRef: text('provider_ref'),
     providerStatus: text('provider_status'),
     courierState: text('courier_state').$type<
@@ -362,7 +366,7 @@ export const shopFulfillments = pgTable(
     check('shop_fulfillments_revision_ck', sql`${t.revision} > 0`),
     check(
       'shop_fulfillments_provider_ck',
-      sql`${t.provider} IS NULL OR ${t.provider} IN ('fez', 'terminal')`,
+      sql`${t.provider} IS NULL OR ${t.provider} IN (${sql.raw(PROVIDER_IDS.map((p) => `'${p}'`).join(', '))})`,
     ),
     check(
       'shop_fulfillments_courier_state_ck',

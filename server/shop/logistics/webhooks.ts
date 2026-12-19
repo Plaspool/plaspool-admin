@@ -5,7 +5,7 @@ import { loadTemplates } from '../../email/system-templates';
 import { readOrder } from '../orders/repo/orders';
 import { readFulfillmentByProviderRef } from '../orders/repo/courier';
 import { resolveLogisticsDeps } from './deps';
-import { LogisticsError } from './port';
+import { LogisticsError, PROVIDER_IDS } from './port';
 import type { ProviderId, WebhookEvent } from './port';
 import { logWebhook } from './repo';
 import { accessLinkFor, applyCourierUpdate } from './service';
@@ -29,11 +29,11 @@ import { accessLinkFor, applyCourierUpdate } from './service';
  * restating rather than pointing at: CSRF borrows a victim's AMBIENT authority
  * — their cookie. These two routes read no cookie, resolve no session and trust
  * nothing whatever about the caller. Their entire authority is a signature over
- * the raw body (HMAC-SHA256 for Fez, HMAC-SHA512 for Terminal), which a
- * cross-origin form post cannot produce. Being mounted above the session
- * middleware is a PROPERTY rather than an accident: `c.get('user')` is
- * undefined here, so these handlers are structurally incapable of coming to
- * depend on who is signed in.
+ * the raw body (HMAC-SHA256 for Fez, HMAC-SHA512 for Terminal, HMAC-SHA256 over
+ * the bytes for Travella), which a cross-origin form post cannot produce. Being
+ * mounted above the session middleware is a PROPERTY rather than an accident:
+ * `c.get('user')` is undefined here, so these handlers are structurally incapable
+ * of coming to depend on who is signed in.
  *
  * ═══ THE FOUR THINGS EVERY DELIVERY GETS ═══
  *
@@ -74,8 +74,13 @@ import { accessLinkFor, applyCourierUpdate } from './service';
 
 const MAX_WEBHOOK_BYTES = 1024 * 1024;
 
-/** The couriers that have an inbound door. One route each, named rather than looped over a runtime value. */
-const PROVIDERS: readonly ProviderId[] = ['fez', 'terminal'];
+/** The couriers that have an inbound door. ONE ROUTE EACH, and the list is the
+ *  port's own rather than a copy: adding a courier to `ProviderId` opens its door
+ *  here automatically, which is the difference between this loop and the
+ *  `z.enum(['fez', 'terminal'])` that used to sit beside it. An unregistered path
+ *  falls through to `originGuard` and is 403'd — measured against staging with a
+ *  real Travella delivery waiting, which is how this line became load-bearing. */
+const PROVIDERS: readonly ProviderId[] = PROVIDER_IDS;
 
 export function createLogisticsWebhookRoutes(): Hono<AppEnv> {
   const app = new Hono<AppEnv>();

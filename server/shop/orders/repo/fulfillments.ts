@@ -50,8 +50,17 @@ import {
 
 export type FulfillmentStatus = 'pending' | 'shipped' | 'delivered' | 'cancelled';
 
-/** Which courier booked a parcel. NULL on the row = shipped by hand. */
-export type CourierProvider = 'fez' | 'terminal';
+/**
+ * Which courier booked a parcel. NULL on the row = shipped by hand.
+ *
+ * A DELIBERATE COPY of logistics' `ProviderId`. Orders cannot import it —
+ * `logistics/service.ts` already imports this module, so an import the other way
+ * would be a cycle and a layering inversion (Orders does not know couriers
+ * exist; couriers know Orders exists). The copy is checked, not trusted:
+ * `logistics/service.ts` asserts `SameUnion<CourierProvider, ProviderId>`, so
+ * adding a courier on one side and not the other stops the build.
+ */
+export type CourierProvider = 'fez' | 'terminal' | 'travella';
 
 /** Our normalised reading of the courier's last raw status (migration 0980). */
 export type CourierState =

@@ -2,8 +2,11 @@ import { money } from '../../../../shared/commerce/money';
 import type { AddressSnapshot } from '../../../../shared/commerce/events';
 import type { ShippingQuote } from '../../../../shared/commerce/ports';
 import type { Db } from '../../../db/client';
+import { logisticsEnv } from '../../logistics/config';
+import type { LogisticsEnv } from '../../logistics/config';
 import { resolveLogisticsDeps } from '../../logistics/deps';
 import { matchExport, readExports } from '../../logistics/exports';
+import { PROVIDER_IDS, QUOTE_IS_CHARGED } from '../../logistics/port';
 import type { ParcelInput, ParcelLine, ProviderId } from '../../logistics/port';
 import { activeCourier, getLogisticsSettings } from '../../logistics/repo';
 import { declaredValueMinor } from '../../logistics/weights';
@@ -74,12 +77,26 @@ const CACHE_TTL_MS = 10 * 60 * 1000;
  * sandbox (2026-09-09); Fez posts one small body and answers well inside
  * this. Waiting the client's full budget only to fall back anyway spends
  * eight seconds of a checkout to reach the same number.
+ *
+ * PER COURIER, NOT ONE NUMBER FOR ALL OF THEM — it used to be one constant,
+ * which for two couriers of similar speed is fine and for a third is a hidden
+ * policy. Travella was measured 2026-12-17 answering a quote in 2.9–3.7 s
+ * alone and 4.1–9.2 s under concurrent load, so Fez's four seconds would have
+ * quietly timed out EVERY Travella quote and the switch would have been dead
+ * on arrival — the worst kind of silent fallback, because the courier is
+ * working and we simply refuse to wait for it. The budget is therefore the
+ * measured worst case rounded up, and `TRAVELLA_CHECKOUT_QUOTES` staying off
+ * by default is what stops that nine seconds being paid per cold basket.
  */
-const QUOTE_DEADLINE_MS = 4_000;
+const QUOTE_DEADLINE_MS: Record<ProviderId, number> = {
+  fez: 4_000,
+  terminal: 4_000,
+  travella: 9_000,
+};
 
 class QuoteTimeout extends Error {
-  constructor() {
-    super(`no answer within ${QUOTE_DEADLINE_MS}ms`);
+  constructor(budgetMs: number) {
+    super(`no answer within ${budgetMs}ms`);
   }
 }
 
@@ -107,15 +124,31 @@ export function courierOptionId(provider: ProviderId, amountMinor: number): stri
   return `${provider}:${amountMinor}`;
 }
 
+/**
+ * WHICH COURIER A STORED OPTION ID NAMES, and the name list comes from
+ * `PROVIDER_IDS` rather than a hand-written alternation. A literal
+ * `(fez|terminal)` here would have made a third courier's price unreadable:
+ * `amountFromCourierOptionId` returns `null`, the freeze in `repo.ts` sees no
+ * courier amount, and the order silently reprices off the zone table after the
+ * shopper agreed to a quote.
+ */
+const OPTION_ID = new RegExp(`^(${PROVIDER_IDS.join('|')}):(\\d+)$`);
+const OPTION_PREFIX = new RegExp(`^(${PROVIDER_IDS.join('|')}):`);
+
+function providerFromOptionId(optionId: string): ProviderId | null {
+  const m = OPTION_PREFIX.exec(optionId);
+  return m ? (m[1] as ProviderId) : null;
+}
+
 /** The amount in a server-written courier option id, or `null` for any other id. */
 export function amountFromCourierOptionId(optionId: string): number | null {
-  const m = /^(fez|terminal):(\d+)$/.exec(optionId);
+  const m = OPTION_ID.exec(optionId);
   return m ? Number(m[2]) : null;
 }
 
 /** Whether an id names a courier-priced option at all — prefix only, no amount. */
 export function isCourierOptionId(optionId: string): boolean {
-  return /^(fez|terminal):/.test(optionId);
+  return OPTION_PREFIX.test(optionId);
 }
 
 /** Up to the next whole ₦1,000. Already-round amounts are left alone. */
@@ -200,6 +233,10 @@ export async function courierShippingOptions(
   const deps = resolveLogisticsDeps();
   const adapter = deps.providerFor(provider);
   if (!adapter) return null;
+
+  /* Asks before the adapter is called, because the thing being gated is the
+     call — not what came back from it. */
+  if (!checkoutPricingAllowed(provider)) return null;
 
   try {
     const settings = await getLogisticsSettings(db);
@@ -287,12 +324,14 @@ export async function courierShippingOptions(
     };
 
     /* The courier's own client has a timeout; this one bounds the SHOPPER's
-       wait, whichever courier is on and whatever it was built with. */
+       wait, and is a per-courier budget because a shared one would be the
+       fastest courier's number wearing the slowest one's clothes. */
+    const budget = QUOTE_DEADLINE_MS[provider];
     let deadline: ReturnType<typeof setTimeout> | undefined;
     const result = await Promise.race([
       adapter.quote(input),
       new Promise<never>((_, reject) => {
-        deadline = setTimeout(() => reject(new QuoteTimeout()), QUOTE_DEADLINE_MS);
+        deadline = setTimeout(() => reject(new QuoteTimeout(budget)), budget);
       }),
     ]).finally(() => clearTimeout(deadline));
     const cheapest = result.options.reduce<(typeof result.options)[number] | null>(
@@ -451,7 +490,54 @@ async function exportQuote(
 const COURIER_LABEL: Record<ProviderId, string> = {
   fez: 'Fez Delivery',
   terminal: 'Courier delivery',
+  /* Generic on purpose, like Terminal's. The admin screen can name the brand —
+     it is an operator reading a configuration — but a shopper at a checkout
+     does not gain anything from knowing which of two unnamed riders is
+     coming, and a name they cannot verify is a promise about a stranger. */
+  travella: 'Courier delivery',
 };
+
+/**
+ * MAY THIS COURIER BE QUOTED WHILE A SHOPPER WAITS?
+ *
+ * `QUOTE_IS_CHARGED` is the money fact, and for Fez and Terminal it is enough:
+ * both answer for free, so asking is a rounding decision rather than a purchase.
+ * Travella debits ₦100 for a quote that SUCCEEDS — measured 2026-12-17 as an
+ * `api_price_check` line in its own wallet ledger — so on a public checkout a
+ * quote is money spent on something the shopper never agreed to buy, repeated on
+ * every cold cache and every new state. That deserves an explicit switch.
+ *
+ * THE MAP IS `Record<ProviderId, …>` rather than an `if (provider ===
+ * 'travella')` so a fourth courier that also charges has to be classified here
+ * before it can price a checkout.
+ *
+ * READS `logisticsEnv()` DIRECTLY, the same way `deps.ts#providerFor` does —
+ * there is no env seam to inject, and a suite that registers a fake Travella
+ * adapter must also set `TRAVELLA_CHECKOUT_QUOTES=1` and call
+ * `resetLogisticsEnv()` or this gate closes before the fake is ever asked.
+ */
+const CHECKOUT_OPT_IN: Record<ProviderId, (env: LogisticsEnv) => boolean> = {
+  fez: () => true,
+  terminal: () => true,
+  travella: (env) => env.travella?.checkoutQuotes === true,
+};
+
+/** Said once per process: an off switch that never mentions itself is how a
+ *  courier that prices nothing reads like a courier that is broken. */
+const announced = new Set<ProviderId>();
+
+function checkoutPricingAllowed(provider: ProviderId): boolean {
+  if (!QUOTE_IS_CHARGED[provider]) return true;
+  if (CHECKOUT_OPT_IN[provider](logisticsEnv())) return true;
+  if (!announced.has(provider)) {
+    announced.add(provider);
+    console.warn(
+      `[courier-rates] ${provider} charges for a quote, so checkout pricing is off until ` +
+        `TRAVELLA_CHECKOUT_QUOTES is set; shoppers get the hand-set rate.`,
+    );
+  }
+  return false;
+}
 
 /** Clears the memo. For a settings change that should take effect at once. */
 export function resetCourierRateCache(): void {
@@ -460,5 +546,10 @@ export function resetCourierRateCache(): void {
 
 /** The shopper-facing name behind a stored courier option id. */
 export function courierLabel(optionId: string): string {
-  return optionId.startsWith('terminal:') ? COURIER_LABEL.terminal : COURIER_LABEL.fez;
+  /* An id that names no courier we know is not a Fez order. It cannot reach here
+     from the freeze path (`amountFromCourierOptionId` already refused it), so
+     the fallback is defence rather than behaviour — and the honest fallback for
+     an unknown courier is the generic one, not the first courier's name. */
+  const provider = providerFromOptionId(optionId);
+  return provider ? COURIER_LABEL[provider] : COURIER_LABEL.terminal;
 }
