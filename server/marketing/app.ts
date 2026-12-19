@@ -3,6 +3,7 @@ import type { MiddlewareHandler } from 'hono';
 import { toResponse } from '../middleware/errors';
 import { renderMarketingError } from './wire';
 import { routes as areaRoutes } from './areas/routes';
+import { routes as audienceRoutes } from './audiences/routes';
 import { routes as bannerRoutes } from './banners/routes';
 import { routes as discountRoutes } from './discounts/routes';
 import { createLedgerRoutes } from './ledger/routes';
@@ -268,6 +269,8 @@ export function marketingApp(deps: MarketingAppDeps = {}): Hono<AppEnv> {
    * here either.
    */
   marketing.route('/', createNotifyRoutes({ mailer: deps.mailer }));
+
+  marketing.route('/', audienceRoutes);
 
   /*
    * BANNERS — contract #21-23. The admin half of the only thing in this
