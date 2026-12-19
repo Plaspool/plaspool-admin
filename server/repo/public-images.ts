@@ -65,9 +65,9 @@ import type { ImageRow } from './images';
  * The collector counts an add-on in every status and this counts only an
  * offered one, which is the same opposition the post and product halves carry.
  *
- * The three scopes are OR-ed, not merged: an image may be a post's cover, a
- * product's cover, an add-on's picture, or several at once, and losing any one
- * reference must not un-publish it while another still stands.
+ * The four scopes are OR-ed, not merged: an image may be a post's cover, a
+ * product's cover, an add-on's picture, a banner's artwork, or several at once,
+ * and losing any one reference must not un-publish it while another still stands.
  */
 
 /**
@@ -232,6 +232,28 @@ export function publicAddOnImageRefExists(
      LIMIT 1)`;
 }
 
+/** "A banner that is switched on" — status only, and deliberately no audience or
+ *  window term: this router is mounted above `sessionMiddleware`, so it has no
+ *  viewer to plug `audiences/membership.ts` into, and a campaign between windows
+ *  is one an operator relaunches. */
+export const LIVE_BANNER_PREDICATE: SQL = sql`mb.status = 'live'`;
+
+/** The BANNER half of the reference check — the artwork a campaign is made of. */
+export function publicBannerImageRefExists(
+  imageId: string,
+  scope: SQL = LIVE_BANNER_PREDICATE,
+): SQL {
+  const id = normalizeBlobId(imageId);
+  return sql`EXISTS (
+    SELECT 1
+      FROM marketing_banners mb
+     WHERE ${scope}
+       AND mb.image_id IS NOT NULL
+       AND mb.image_id <> ''
+       AND regexp_replace(mb.image_id, ${COVER_PREFIX}, '') = ${id}
+     LIMIT 1)`;
+}
+
 /**
  * The POST half of the reference check.
  *
@@ -293,7 +315,7 @@ export function publicPostImageRefExists(
  * The whole check, so `isPubliclyReferencedImage` and `getPublicImage` ask
  * exactly the same question in exactly one place.
  *
- * THREE SCOPES, OR-ED, NEVER MERGED INTO ONE QUERY. They read different tables with
+ * FOUR SCOPES, OR-ED, NEVER MERGED INTO ONE QUERY. They read different tables with
  * different notions of "live", and folding them together would mean one predicate
  * that has to be widened whenever either surface changes — which is how the
  * narrow side loses. Each half keeps its own default scope and its own test
@@ -307,20 +329,24 @@ export function publicImageRefExists(
   scope: SQL = PUBLIC_POST_PREDICATE,
   productScope: SQL = ACTIVE_PRODUCT_PREDICATE,
   addOnScope: SQL = ACTIVE_ADD_ON_PREDICATE,
+  bannerScope: SQL = LIVE_BANNER_PREDICATE,
 ): SQL {
   return sql`(${publicPostImageRefExists(imageId, scope)}
               OR ${publicProductImageRefExists(imageId, productScope)}
-              OR ${publicAddOnImageRefExists(imageId, addOnScope)})`;
+              OR ${publicAddOnImageRefExists(imageId, addOnScope)}
+              OR ${publicBannerImageRefExists(imageId, bannerScope)})`;
 }
 
 /**
  * TRUE only if `imageId` is referenced by the CURRENT content or cover of a post
  * matching `PUBLIC_POST_PREDICATE`, or by the cover or gallery of a product
  * matching `ACTIVE_PRODUCT_PREDICATE`, or by the picture of an add-on matching
- * `ACTIVE_ADD_ON_PREDICATE`.
+ * `ACTIVE_ADD_ON_PREDICATE`, or by the artwork of a banner matching
+ * `LIVE_BANNER_PREDICATE`.
  *
  * Drafts, archived posts, trashed posts, post revisions, draft/archived/trashed
- * products, product revisions and draft or archived add-ons all answer FALSE.
+ * products, product revisions, draft or archived add-ons and draft or archived
+ * banners all answer FALSE.
  */
 export async function isPubliclyReferencedImage(db: Db, imageId: string): Promise<boolean> {
   const res = await db.execute(sql`SELECT ${publicImageRefExists(imageId)} AS referenced`);
