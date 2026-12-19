@@ -7,6 +7,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   uniqueIndex,
   uuid,
@@ -763,6 +764,8 @@ export const marketingBanners = pgTable(
     startsAt: epochMs('starts_at'),
     endsAt: epochMs('ends_at'),
     priority: integer('priority').notNull().default(0),
+    audienceId: text('audience_id'),
+    imageId: text('image_id'),
     revision: integer('revision').notNull().default(1),
     createdAt: epochMs('created_at').notNull(),
     updatedAt: epochMs('updated_at').notNull(),
@@ -791,6 +794,56 @@ export const marketingBanners = pgTable(
       sql`${t.startsAt} IS NULL OR ${t.endsAt} IS NULL OR ${t.endsAt} > ${t.startsAt}`,
     ),
     check('marketing_banners_revision_ck', sql`${t.revision} > 0`),
+  ],
+);
+
+// ---------------------------------------------------------------- audiences
+
+export const AUDIENCE_KINDS = [
+  'everyone',
+  'signed_in',
+  'signed_in_not_educator',
+  'subscribed',
+  'not_subscribed',
+  'has_basket',
+  'has_ordered',
+] as const;
+
+export type AudienceKind = (typeof AUDIENCE_KINDS)[number];
+
+export const marketingAudiences = pgTable(
+  'marketing_audiences',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    kind: text('kind').$type<AudienceKind>().notNull(),
+    revision: integer('revision').notNull().default(1),
+    createdAt: epochMs('created_at').notNull(),
+    updatedAt: epochMs('updated_at').notNull(),
+    createdBy: uuid('created_by'),
+  },
+  (t) => [
+    check('marketing_audiences_name_ck', sql`${t.name} <> '' AND ${t.name} = btrim(${t.name})`),
+    check(
+      'marketing_audiences_kind_ck',
+      sql`${t.kind} IN ('everyone','signed_in','signed_in_not_educator','subscribed','not_subscribed','has_basket','has_ordered')`,
+    ),
+    check('marketing_audiences_revision_ck', sql`${t.revision} > 0`),
+  ],
+);
+
+export const marketingAudienceMembers = pgTable(
+  'marketing_audience_members',
+  {
+    audienceId: text('audience_id').notNull(),
+    email: text('email').notNull(),
+    createdAt: epochMs('created_at').notNull(),
+    createdBy: uuid('created_by'),
+  },
+  (t) => [
+    primaryKey({ name: 'marketing_audience_members_pkey', columns: [t.audienceId, t.email] }),
+    index('marketing_audience_members_email_idx').on(t.email),
+    check('marketing_audience_members_email_ck', sql`${t.email} <> '' AND ${t.email} = lower(${t.email})`),
   ],
 );
 
@@ -876,3 +929,5 @@ export type DbMarketingBalance = typeof marketingBalances.$inferSelect;
 export type DbMarketingEmailIntent = typeof marketingEmailIntents.$inferSelect;
 export type DbMarketingBanner = typeof marketingBanners.$inferSelect;
 export type DbMarketingDiscountCode = typeof marketingDiscountCodes.$inferSelect;
+export type DbMarketingAudience = typeof marketingAudiences.$inferSelect;
+export type DbMarketingAudienceMember = typeof marketingAudienceMembers.$inferSelect;
