@@ -42,6 +42,7 @@ import MarketingCustomers from './routes/MarketingCustomers';
 import MarketingBanners from './routes/MarketingBanners';
 import MarketingDiscounts from './routes/MarketingDiscounts';
 import MarketingAreas from './routes/MarketingAreas';
+import MarketingAudiences from './routes/MarketingAudiences';
 
 // Hash routing: this app is pure static and must work from file:// or any
 // host without server rewrite rules.
@@ -236,6 +237,13 @@ const router = createHashRouter([
        */
       { path: '/marketing/discounts', element: <MarketingDiscounts />, errorElement: <RouteError /> },
       { path: '/marketing/areas', element: <MarketingAreas />, errorElement: <RouteError /> },
+      /*
+       * AFTER Areas, in the order the rail lists them. A bucket is something you
+       * decide while writing a banner, and this is the only place the seven
+       * rules are explained in words — the API has nothing to say about which
+       * one an operator meant.
+       */
+      { path: '/marketing/audiences', element: <MarketingAudiences />, errorElement: <RouteError /> },
       { path: '/emails', element: <Navigate to="/emails/templates" replace />, errorElement: <RouteError /> },
       { path: '/emails/templates', element: <EmailTemplates />, errorElement: <RouteError /> },
       { path: '/emails/broadcasts', element: <EmailBroadcasts />, errorElement: <RouteError /> },
