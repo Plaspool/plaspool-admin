@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useId, useState } from 'react';
 import { Users } from 'lucide-react';
 import { marketingApi, type Audience, type AudienceKind } from '../data/api-marketing';
+/* One table, two screens: the banner editor renders the SAME sentence under its
+   own bucket picker, and a paraphrase there would be a second truth. */
+import { KIND_COPY, KIND_OPTIONS } from './marketing/audience-kinds';
 import { ApiError, NotFoundError, OfflineError, StaleWriteError } from '../data/errors';
 import { getSession } from '../data/session';
 import { hasDomain } from '../../shared/roles';
@@ -45,54 +48,6 @@ import './marketing.css';
  * gets a 403 — and, like the Areas screen, cannot even read the list.
  * ═══════════════════════════════════════════════════════════════════════════
  */
-
-/**
- * What each rule catches, in the operator's words, plus the label the picker
- * shows. Written as one `Record<AudienceKind, …>` rather than a help map beside
- * a separate option list so there is ONE thing to keep in step with the union:
- * a new kind added in `server/marketing/schema.ts` and `api-marketing.ts` is a
- * compile error here, which is the only reason the omission is safe.
- *
- * Every sentence is the membership check restated, not a paraphrase of it — the
- * two that look alike (`signed_in_not_educator`, `not_subscribed`) are the ones
- * where a wrong pick costs a campaign nobody sees.
- */
-const KIND_COPY: Record<AudienceKind, { label: string; help: string }> = {
-  everyone: {
-    label: 'Everyone',
-    help: 'Every visitor, signed in or not. The same as aiming at nothing, and reads clearer in a list.',
-  },
-  signed_in: {
-    label: 'Signed in',
-    help: 'Only visitors whose session resolves to a shop account. A guest browsing is not in it.',
-  },
-  signed_in_not_educator: {
-    label: 'Signed in, not an educator',
-    help: 'Signed in, and NOT yet marked as an educator. This is the offer-everybody-sees-but-them bucket: nobody is marked yet, so today it is every signed-in customer.',
-  },
-  subscribed: {
-    label: 'Subscribed to email',
-    help: 'Anyone holding a live newsletter subscription. The check needs an address to look up, so an account with none is not in it.',
-  },
-  not_subscribed: {
-    label: 'Not subscribed',
-    help: 'The opposite half, and the one that surprises people: a visitor with no address on file is NOT here either, because there is nothing to check. Signed in, no subscription, is the row this catches.',
-  },
-  has_basket: {
-    label: 'Has an open basket',
-    help: 'Anyone with a basket that is still open and holds at least one line. Empty baskets do not count.',
-  },
-  has_ordered: {
-    label: 'Has ordered before',
-    help: 'Anyone with at least one paid, fulfilled or partially refunded order — matched by account, or by an address that already appears on one.',
-  },
-};
-
-/** Picker order is declaration order, which is why the map above reads easiest-first. */
-const KIND_OPTIONS = (Object.keys(KIND_COPY) as AudienceKind[]).map((kind) => ({
-  value: kind,
-  label: KIND_COPY[kind].label,
-}));
 
 /** The column's `varchar(120)`, restated so a long name is refused before it is sent. */
 const NAME_MAX = 120;

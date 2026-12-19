@@ -1,22 +1,26 @@
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { PanelTop } from 'lucide-react';
 import {
   deriveBannerStatus,
   marketingApi,
+  type Audience,
   type Banner,
   type BannerDraft,
   type BannerPatch,
   type DerivedBannerStatus,
 } from '../data/api-marketing';
 import { safeFormat } from '../data/when';
+import { ImageError, storeImageFile } from '../data/images';
 import { ApiError, NotFoundError, OfflineError, StaleWriteError } from '../data/errors';
 import { useToast } from '../components/Toast';
 import { ConfirmDialog } from '../components/Dialog';
 import { Select } from '../components/ui/Select';
 import { Skeleton } from '../components/ui/Feedback';
+import { StoredImg } from '../components/StoredImg';
 import { Switch } from '../components/ui/Switch';
 import { useDelayed } from '../components/ui/useDelayed';
+import { KIND_COPY } from './marketing/audience-kinds';
 import './marketing.css';
 
 /**
@@ -43,6 +47,14 @@ import './marketing.css';
  * gate anywhere in this file and no control that is present for one person and
  * absent for another — if that ever changes, the change is a server change
  * first, and a control drawn ahead of it is a form in front of a 403.
+ *
+ * THE ONE THING THAT IS NOT CONTENT IS A READ, AND IT IS NOT GATED EITHER. The
+ * bucket names come from `/api/marketing/audiences`, which the marketing DOMAIN
+ * gates rather than content — so a writer can edit a banner and still not be
+ * allowed to list the buckets. Nothing is hidden from them because of it: the
+ * picker is always drawn, and when that read fails it offers Everyone alone with
+ * one line saying why. A gate on this screen would make the banner unsavable for
+ * the person whose job is to write it, over a decoration.
  *
  * THERE IS NO DELETE. Archiving is a status, the public read excludes it, and
  * the row stays on this screen under its own heading. A banner that ran is a
@@ -73,6 +85,19 @@ const FIELD_MESSAGE: Record<string, string> = {
    */
   ctaUrl: 'A full https:// link, or a path on your own site starting with a slash.',
   placement: 'That place wasn’t accepted.',
+  /*
+   * The audience is a reference, not a value: `assertCoherent` looks the id up
+   * and refuses it with `400 audienceId` when no bucket answers. The only way to
+   * reach this is a bucket deleted between the picker rendering and the save —
+   * the delete is guarded against banners that aim at it, so it is rare, but it
+   * is not impossible, and the sentence has to point at the picker rather than
+   * at the form as a whole.
+   */
+  audienceId: 'That audience no longer exists — pick another.',
+  /* The column is a bare text id with no foreign key on purpose, so a stale or
+   * hand-written value is refused by length alone; anything the picker set has
+   * already been committed by `storeImageFile`. */
+  imageId: 'That picture was not accepted.',
   status: 'That status wasn’t accepted.',
   startsAt: 'That start couldn’t be read.',
   endsAt: 'The end has to come after the start.',
@@ -162,6 +187,15 @@ const URL_RE = /^(https?:\/\/|\/)/;
 /** Long enough to recognise the banner, short enough not to be the banner. */
 const EXCERPT = 90;
 
+/**
+ * The types `storeImageFile` accepts, restated on the input so the dialog does
+ * not offer a file that will be refused after it is chosen. `ACCEPTED` in
+ * `src/data/images.ts` is the authority and this is its third copy in a route
+ * file — the refusal still happens there, so a stale list here is an annoyance
+ * rather than a hole.
+ */
+const IMAGE_ACCEPT = 'image/png,image/jpeg,image/webp,image/gif,image/avif';
+
 // ============================================================================
 // THE FAILURES
 // ============================================================================
@@ -193,6 +227,24 @@ function explainWrite(err: unknown): string {
     }
   }
   return 'That didn’t go through.';
+}
+
+/**
+ * The bucket read's failures, which are NOT the banner read's failures.
+ *
+ * `explainLoad` is parameterised on its fallback but not on its 404, and the 404
+ * it writes — "no banner routes yet" — is a lie here: the banner routes answered,
+ * or this editor would not be open. A missing `/api/marketing/audiences` and a
+ * missing `/api/marketing/banners` send an operator to different places, so the
+ * sentence is written for the route that actually failed. Everything else, and
+ * every 5xx with its reference, still comes from the shared wording.
+ */
+function explainBuckets(err: unknown): string {
+  if (err instanceof OfflineError) return 'The request didn’t reach the server.';
+  if (err instanceof NotFoundError) return 'This deployment has no audience buckets yet.';
+  if (err instanceof ApiError && err.status === 403)
+    return 'Your account can read banners but not the audience buckets, so only “Everyone” can be picked.';
+  return explainLoad(err, 'The audience buckets didn’t load.');
 }
 
 /**
@@ -348,7 +400,33 @@ function BannerList() {
   const [banners, setBanners] = useState<Banner[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  /* Names, and nothing else. A banner row carries `audienceId` and never the
+     bucket's addresses — that is the list endpoint's whole discipline — so the
+     one extra read this table needs is the id→name pair. It is a SEPARATE effect
+     from `load` so that "Try again" on a failed banner read stays about banners. */
+  const [buckets, setBuckets] = useState<Audience[] | null>(null);
   const showSkeletons = useDelayed(loading);
+
+  useEffect(() => {
+    const ac = new AbortController();
+    marketingApi
+      .listAudiences(ac.signal)
+      .then((rows) => {
+        if (!ac.signal.aborted) setBuckets(rows);
+      })
+      .catch(() => {
+        /*
+         * Not explained here, and that is deliberate rather than forgotten. The
+         * editor renders this same failure as a sentence, because there the
+         * operator is about to CHOOSE an audience; on the list a reader who
+         * cannot see a name is choosing nothing, and the row falls back to
+         * saying "a saved bucket" — which is true whether the read worked, came
+         * back 403, or the deployment has no audience routes at all.
+         */
+        setBuckets(null);
+      });
+    return () => ac.abort();
+  }, []);
 
   const load = useCallback((signal?: AbortSignal) => {
     setLoading(true);
@@ -376,6 +454,9 @@ function BannerList() {
   const now = Date.now();
   const live = banners?.filter((b) => b.status !== 'archived') ?? [];
   const archived = banners?.filter((b) => b.status === 'archived') ?? [];
+  /* `null` means the names are unavailable, which is different from an empty map:
+     an empty map is a deployment with no buckets, and it can answer every id. */
+  const names = buckets === null ? null : new Map(buckets.map((b) => [b.id, b.name]));
 
   /*
    * Grouped by place, then by the order the storefront reads them in. #21 serves
@@ -462,7 +543,7 @@ function BannerList() {
                   </p>
                 </div>
               ) : (
-                <BannerTable rows={sorted} all={live} now={now} />
+                <BannerTable rows={sorted} all={live} now={now} names={names} />
               )}
             </section>
 
@@ -480,7 +561,7 @@ function BannerList() {
                 {/* Judged against the live rows, not against each other: an
                     archived banner competes with nothing, so `all` stays the
                     same list the storefront would be served. */}
-                <BannerTable rows={archived} all={live} now={now} />
+                <BannerTable rows={archived} all={live} now={now} names={names} />
               </section>
             )}
           </>
@@ -500,7 +581,18 @@ function BannerList() {
  * moves — and "Why not showing?" lands as a third quiet line under the chip it
  * contradicts, which is where the question gets asked.
  */
-function BannerTable({ rows, all, now }: { rows: Banner[]; all: Banner[]; now: number }) {
+function BannerTable({
+  rows,
+  all,
+  now,
+  names,
+}: {
+  rows: Banner[];
+  all: Banner[];
+  now: number;
+  /** Bucket id → name, or `null` when the bucket read did not answer. */
+  names: Map<string, string> | null;
+}) {
   return (
     <div className="mktpanel__body mktpanel__body--flush">
       <div className="mkttable__scroll">
@@ -517,6 +609,7 @@ function BannerTable({ rows, all, now }: { rows: Banner[]; all: Banner[]; now: n
             {rows.map((banner) => {
               const derived = deriveBannerStatus(banner, now);
               const why = whyNotShowing(banner, all, now);
+              const audience = presentId(banner.audienceId);
               return (
                 <tr key={banner.id}>
                   <td>
@@ -539,6 +632,15 @@ function BannerTable({ rows, all, now }: { rows: Banner[]; all: Banner[]; now: n
                   </td>
                   <td data-label="Where">
                     <span className="chip">{PLACEMENT_WHAT[banner.placement]}</span>
+                    {/* Named only when there IS a bucket, and silent for Everyone.
+                        A line that reads "Everyone" on 95% of the rows is noise,
+                        and it makes the 5% — the rows somebody aimed on purpose —
+                        look like the exception's footnote rather than the point. */}
+                    {audience !== null && (
+                      <span className="mkttable__sub">
+                        {names?.get(audience) ?? 'a saved bucket'}
+                      </span>
+                    )}
                   </td>
                   <td data-label="Showing">
                     <span className={`chip ${CHIP[derived]}`}>{WHAT[derived]}</span>
@@ -580,6 +682,13 @@ interface EditDraft {
   startsAt: string;
   endsAt: string;
   priority: string;
+  /** The bucket this banner aims at, or `null` for EVERYONE. Not a string in a
+   *  box: it is set by the picker and by `fromBanner` and by nothing else, so it
+   *  needs no parsing and no validation, and `null` is a real value on the wire
+   *  rather than an empty field. */
+  audienceId: string | null;
+  /** The raw blob id of the popup's picture. `null` means no picture. */
+  imageId: string | null;
 }
 
 const BLANK: EditDraft = {
@@ -592,6 +701,8 @@ const BLANK: EditDraft = {
   startsAt: '',
   endsAt: '',
   priority: '0',
+  audienceId: null,
+  imageId: null,
 };
 
 /**
@@ -624,6 +735,19 @@ function whenOf(text: string): number | null {
 const orNull = (ms: number | null): number | null =>
   ms === null || Number.isNaN(ms) ? null : ms;
 
+/**
+ * An absent reference and a cleared one are the same fact to a renderer.
+ *
+ * Both new columns mean "nothing aimed / nothing drawn" when empty, and the
+ * server sends `null` — but a row that predates the columns has the field
+ * MISSING rather than null, and `undefined !== null` is true. Without this, a row
+ * from before the migration grows a bucket it was never aimed at, and the
+ * preview draws a picture frame around nothing. One fold, at the two places a
+ * stored row's reference is read; everywhere else compares against a real null.
+ */
+const presentId = (value: string | null | undefined): string | null =>
+  value === undefined ? null : value;
+
 const fromBanner = (banner: Banner): EditDraft => ({
   title: banner.title,
   body: banner.body,
@@ -634,6 +758,11 @@ const fromBanner = (banner: Banner): EditDraft => ({
   startsAt: toLocalInput(banner.startsAt),
   endsAt: toLocalInput(banner.endsAt),
   priority: String(banner.priority),
+  // Both copied straight through — no `?? ''`, because "no audience" and "no
+  // picture" are the values the server holds, not absent ones. `presentId` only
+  // folds a missing column onto the null the form already speaks.
+  audienceId: presentId(banner.audienceId),
+  imageId: presentId(banner.imageId),
 });
 
 /**
@@ -667,30 +796,122 @@ function BannerEditor({ id }: { id: string }) {
   const [conflict, setConflict] = useState<Banner | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmArchive, setConfirmArchive] = useState(false);
+  /* The picker's raw material, and the reason it sometimes has none. Kept apart
+     from `loadProblem` on purpose: a failed bucket read is not a banner that
+     failed to load, and the two need different sentences. */
+  const [buckets, setBuckets] = useState<Audience[] | null>(null);
+  const [bucketProblem, setBucketProblem] = useState<string | null>(null);
+  const [picBusy, setPicBusy] = useState(false);
+  const picInput = useRef<HTMLInputElement>(null);
   const showSkeletons = useDelayed(loading);
 
+  /*
+   * TWO READS, ONE EFFECT, ONE ABORT — and independent outcomes.
+   *
+   * The banner is why the page exists; the bucket list only names the options in
+   * one picker. Awaiting them as a pair would mean a deployment with no audience
+   * routes, or an account that may not read them, cannot open a banner at all —
+   * the wrong coupling by a mile. Losing the ability to RENAME a banner because a
+   * second table is down trades a real capability for a decorative list, so the
+   * picker degrades and the editor does not.
+   */
   useEffect(() => {
-    if (creating) return;
     const ac = new AbortController();
+
     marketingApi
-      .listBanners(ac.signal)
-      .then((all) => {
+      .listAudiences(ac.signal)
+      .then((rows) => {
         if (ac.signal.aborted) return;
-        const found = all.find((b) => b.id === id) ?? null;
-        if (found === null) setMissing(true);
-        else {
-          setBanner(found);
-          setDraft(fromBanner(found));
-        }
-        setLoading(false);
+        setBuckets(rows);
+        setBucketProblem(null);
       })
       .catch((err: unknown) => {
         if (ac.signal.aborted) return;
-        setLoadProblem(explainLoad(err, 'The banner didn’t load.'));
-        setLoading(false);
+        /* `buckets` stays null rather than becoming `[]`: no buckets and no
+           knowledge of them are different states, and only one of them is worth a
+           sentence. */
+        setBuckets(null);
+        setBucketProblem(explainBuckets(err));
       });
+
+    if (!creating) {
+      marketingApi
+        .listBanners(ac.signal)
+        .then((all) => {
+          if (ac.signal.aborted) return;
+          const found = all.find((b) => b.id === id) ?? null;
+          if (found === null) setMissing(true);
+          else {
+            setBanner(found);
+            setDraft(fromBanner(found));
+          }
+          setLoading(false);
+        })
+        .catch((err: unknown) => {
+          if (ac.signal.aborted) return;
+          setLoadProblem(explainLoad(err, 'The banner didn’t load.'));
+          setLoading(false);
+        });
+    }
+
     return () => ac.abort();
   }, [creating, id]);
+
+  /**
+   * Validate → re-encode → upload → commit, and only THEN the id into the draft.
+   *
+   * `storeImageFile` throws `ImageError` before the upload, partway through it and
+   * at the commit, and the draft must never hold anything but a committed id: an
+   * object URL or a half-written id saves as a value the storefront resolves to a
+   * broken `<img>` in front of the campaign. A failure leaves the PREVIOUS id
+   * untouched, which is what makes "Replace" safe to press on a banner that
+   * already has a picture — the worst outcome of a refused file is the old one.
+   *
+   * The functional `setDraft`, unlike every other write in this form: an upload
+   * takes seconds, and `setDraft({ ...draft, … })` would rebuild the draft from
+   * the render the click happened in, wiping whatever was typed meanwhile.
+   */
+  async function uploadPicture(file: File | undefined): Promise<void> {
+    /* Held for the same reason the buttons below are disabled: an upload that
+       starts while a save is in flight resolves into a draft the save response is
+       about to replace, and the picture vanishes without an error anywhere. */
+    if (!file || busy || picBusy) return;
+    setPicBusy(true);
+    try {
+      const stored = await storeImageFile(file);
+      setDraft((was) => ({ ...was, imageId: stored.id }));
+      notify('Picture uploaded — save the banner to keep it');
+    } catch (err) {
+      notify(
+        err instanceof ImageError ? err.message : 'That image could not be added.',
+        { tone: 'danger' },
+      );
+    } finally {
+      setPicBusy(false);
+    }
+  }
+
+  /* The chosen bucket, resolved against whatever arrived — `null` covers both
+     "no bucket chosen" and "the list didn’t answer". */
+  const aimed =
+    draft.audienceId === null ? null : (buckets ?? []).find((b) => b.id === draft.audienceId) ?? null;
+
+  /*
+   * THE CURRENT VALUE IS ALWAYS AN OPTION. A Select whose `value` matches nothing
+   * renders an empty trigger, and an empty box beside "Audience" reads as
+   * Everyone — so an operator who came back to change the words and saved would
+   * strip a targeting decision they never looked at. When the list is unavailable
+   * the row is offered under a label that says it cannot be named, which is a
+   * true thing to show and keeps Everyone a choice rather than a default that
+   * happens to be selected.
+   */
+  const audienceOptions = [
+    { value: '', label: 'Everyone' },
+    ...(buckets ?? []).map((b) => ({ value: b.id, label: b.name })),
+    ...(draft.audienceId !== null && aimed === null
+      ? [{ value: draft.audienceId, label: 'A bucket this page can’t name' }]
+      : []),
+  ];
 
   const errorFor = (field: string): string | null =>
     problem !== null && problem.field === field ? problem.message : null;
@@ -778,6 +999,11 @@ function BannerEditor({ id }: { id: string }) {
       ...(read.cta === null ? {} : { ctaText: read.cta.text, ctaUrl: read.cta.url }),
       ...(read.startsAt === null ? {} : { startsAt: read.startsAt }),
       ...(read.endsAt === null ? {} : { endsAt: read.endsAt }),
+      /* Read off `draft` rather than `read`, the way `placement` and `status`
+         already are: these two are never typed, so they have nothing to validate
+         and the validator would only be a place to pass them through. */
+      ...(draft.audienceId === null ? {} : { audienceId: draft.audienceId }),
+      ...(draft.imageId === null ? {} : { imageId: draft.imageId }),
     };
 
     setBusy(true);
@@ -818,6 +1044,12 @@ function BannerEditor({ id }: { id: string }) {
       startsAt: read.startsAt,
       endsAt: read.endsAt,
       priority: read.priority,
+      /* BOTH NULLS INCLUDED, and this is the field pair the pruner trap was
+         written about: an omitted `audienceId` means "leave it aimed where it is
+         aimed", so switching a banner back to Everyone has to send the null or
+         the picker reads Everyone while the site still serves one bucket. */
+      audienceId: draft.audienceId,
+      imageId: draft.imageId,
     };
 
     setBusy(true);
@@ -1006,6 +1238,11 @@ function BannerEditor({ id }: { id: string }) {
                   <button
                     type="button"
                     className="btn btn--outline btn--sm"
+                    /* The same exclusion, from the other side: this button
+                       rebuilds the whole draft from the row somebody else saved, so
+                       an upload landing afterwards would put YOUR picture into THEIR
+                       words and leave the notice claiming theirs was loaded. */
+                    disabled={busy || picBusy}
                     onClick={() => {
                       // No second fetch: the 409 carried the whole row.
                       setBanner(conflict);
@@ -1131,10 +1368,155 @@ function BannerEditor({ id }: { id: string }) {
                         {PLACEMENTS.find((p) => p.value === draft.placement)?.hint}
                       </p>
                     )}
+                    {/*
+                      Switching away from a popup does NOT clear the picture, and
+                      that has to be said rather than discovered: there is no
+                      server field for "and forget the artwork as well", and
+                      quietly dropping somebody's upload because they nudged a
+                      dropdown is worse than holding an id nothing renders while
+                      the banner is a bar. The control below disappears with the
+                      placement; the value does not.
+                    */}
+                    {draft.placement !== 'popup' && draft.imageId !== null && (
+                      <p className="mktform__hint">
+                        Only a popup shows a picture. The one this banner has is kept, and comes back
+                        if it moves to a popup.
+                      </p>
+                    )}
                   </div>
                 </div>
               </div>
             </section>
+
+            <section className="mktpanel">
+              <div className="mktpanel__head">
+                <h2 className="mktpanel__title">Who sees it</h2>
+              </div>
+              <div className="mktpanel__body">
+                <div className="mktform">
+                  <div className="mktform__field">
+                    <span className="label">Audience</span>
+                    {/*
+                      `placeholder="Everyone"` is load-bearing, not a nicety: Radix
+                      treats `''` as "nothing selected" and draws the placeholder
+                      INSTEAD of the matching option's label. Without it the trigger
+                      sits blank, and a blank box under "Audience" reads as a broken
+                      control rather than as the default that 95% of banners have.
+                    */}
+                    <Select
+                      label="Audience"
+                      placeholder="Everyone"
+                      value={draft.audienceId ?? ''}
+                      options={audienceOptions}
+                      onChange={(value) =>
+                        setDraft({ ...draft, audienceId: value === '' ? null : value })
+                      }
+                    />
+                    {/*
+                      Why the read failed outranks what the choice means: an
+                      operator who is told "Everyone sees it" while the bucket list
+                      403'd is being told a thing this page does not know. Below
+                      that, the sentence is the bucket's own kind definition — the
+                      SAME table the audiences screen renders, imported rather than
+                      retyped, because two paraphrases of one rule is how a feature
+                      ends up meaning two things.
+                    */}
+                    {errorFor('audienceId') ? (
+                      <p className="mktform__error">{errorFor('audienceId')}</p>
+                    ) : (
+                      <p className="mktform__hint">
+                        {bucketProblem ?? audienceLine(draft.audienceId, aimed)}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/*
+              DRAWN FOR A POPUP AND FOR NOTHING ELSE. The storefront has no slot
+              for artwork in a top bar or an in-page section, so a control that
+              stored a picture for those would be a field whose value nothing
+              ever reads — the operator believes they dressed the campaign and
+              the site prints words. The line above is where a retained id gets
+              named when the placement moves away from the one shape that uses it.
+            */}
+            {draft.placement === 'popup' && (
+              <section className="mktpanel">
+                <div className="mktpanel__head">
+                  <h2 className="mktpanel__title">Picture</h2>
+                </div>
+                <div className="mktpanel__body">
+                  <div className="mktform">
+                    <div className="mktform__field">
+                      <span className="label">Illustration</span>
+                      <div className="mktform__row">
+                        {/* MUTUAL EXCLUSION, both ways. Save is held during an
+                            upload (see the submit button) and the upload is held
+                            during a save, because `update()` ends by rebuilding the
+                            draft from the row the server answered with — an id that
+                            landed in between is not merely unsaved, it is erased. */}
+                        <button
+                          type="button"
+                          className="btn btn--outline btn--sm"
+                          disabled={busy || picBusy}
+                          onClick={() => picInput.current?.click()}
+                        >
+                          {picBusy
+                            ? 'Uploading…'
+                            : draft.imageId === null
+                              ? 'Add a picture'
+                              : 'Replace picture'}
+                        </button>
+                        {/* Remove sets `null` and posts it as `null` — the pruner
+                            trap again. Dropping the key would leave the banner
+                            holding a picture this form no longer shows. */}
+                        {draft.imageId !== null && (
+                          <button
+                            type="button"
+                            className="btn btn--ghost btn--sm"
+                            disabled={busy || picBusy}
+                            onClick={() => setDraft({ ...draft, imageId: null })}
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </div>
+                      {/*
+                        Hidden the way every v1 upload hides one — `visually-hidden`
+                        plus `tabIndex={-1}` plus `aria-hidden`, so it is neither
+                        seen nor tabbed into nor announced, because the visible
+                        button above already carries the name. Clearing `value`
+                        before the upload is what makes choosing the same file
+                        twice a second time actually fire `onChange`.
+                      */}
+                      <input
+                        ref={picInput}
+                        type="file"
+                        accept={IMAGE_ACCEPT}
+                        className="visually-hidden"
+                        tabIndex={-1}
+                        aria-hidden="true"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          void uploadPicture(file);
+                        }}
+                      />
+                      {errorFor('imageId') ? (
+                        <p className="mktform__error">{errorFor('imageId')}</p>
+                      ) : (
+                        <p className="mktform__hint">
+                          {draft.imageId === null
+                            ? 'Optional. PNG, JPEG, WebP, GIF or AVIF.'
+                            : 'Uploaded. It reaches the site when the banner is saved.'}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </section>
+            )}
 
             <section className="mktpanel">
               <div className="mktpanel__head">
@@ -1295,7 +1677,15 @@ function BannerEditor({ id }: { id: string }) {
           </section>
 
           <div className="mktform__actions">
-            <button type="submit" form={`${uid}-form`} className="btn btn--primary" disabled={busy}>
+            {/* A save mid-upload is the one sequence that can lose the picture:
+                the patch goes out without the new id, and the response then
+                overwrites the draft that the upload was about to update. */}
+            <button
+              type="submit"
+              form={`${uid}-form`}
+              className="btn btn--primary"
+              disabled={busy || picBusy}
+            >
               {creating ? 'Create banner' : 'Save banner'}
             </button>
             <Link className="btn btn--ghost" to={LIST_TO}>
@@ -1360,6 +1750,25 @@ function sentenceFor(
     case 'archived':
       return 'Archived — off the site and out of the way. Switching it on brings it back.';
   }
+}
+
+/**
+ * What the audience choice means, said under the picker.
+ *
+ * Three sentences because there are three things an operator can have here.
+ * Everyone is not a bucket — it is `audience_id IS NULL`, which is what every
+ * banner made before this feature means — so it gets its own line instead of a
+ * lookup that would have to invent a row for it. An id the page cannot name is
+ * its own case: the read failed or the bucket is gone, and either way the banner
+ * still aims where it aims, which is not something a form should let somebody
+ * un-know just before they press Save.
+ */
+function audienceLine(audienceId: string | null, aimed: Audience | null): string {
+  if (audienceId === null)
+    return 'Everyone who opens the site sees it, signed in or not — the same as any banner made before buckets existed.';
+  if (aimed === null)
+    return 'It is aimed at a saved bucket this page couldn’t name. Check the bucket still exists before you switch this on.';
+  return KIND_COPY[aimed.kind].help;
 }
 
 /**
@@ -1434,13 +1843,29 @@ function Stage({ draft, device }: { draft: EditDraft; device: 'desktop' | 'phone
       {draft.placement === 'popup' && (
         <>
           <div className="bnrpreview__scrim" />
-          <div className="bnrpreview__card">
+          {/* The modifier and the figure share one condition, so a text-only
+              popup keeps the single column it had before artwork existed rather
+              than a left half drawn as an empty box. */}
+          <div
+            className={`bnrpreview__card${draft.imageId !== null ? ' bnrpreview__card--split' : ''}`}
+          >
             <span className="bnrpreview__close" aria-hidden="true">
               ×
             </span>
-            <span className="bnrpreview__title">{title}</span>
-            {body !== '' && <span className="bnrpreview__body">{body}</span>}
-            {button}
+            {draft.imageId !== null && (
+              <div className="bnrpreview__figure">
+                <StoredImg blobId={draft.imageId} alt="" eager />
+              </div>
+            )}
+            {/* Unconditional, and that is the point: the wrapper always exists so
+                the card has ONE DOM shape, and `__copy` carries the gap the card
+                used to have itself. A conditional wrapper would give a popup two
+                structures and make the split a special case in the CSS. */}
+            <div className="bnrpreview__copy">
+              <span className="bnrpreview__title">{title}</span>
+              {body !== '' && <span className="bnrpreview__body">{body}</span>}
+              {button}
+            </div>
           </div>
         </>
       )}
