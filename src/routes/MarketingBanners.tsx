@@ -87,11 +87,14 @@ const FIELD_MESSAGE: Record<string, string> = {
   placement: 'That place wasn’t accepted.',
   /*
    * The audience is a reference, not a value: `assertCoherent` looks the id up
-   * and refuses it with `400 audienceId` when no bucket answers. The only way to
-   * reach this is a bucket deleted between the picker rendering and the save —
-   * the delete is guarded against banners that aim at it, so it is rare, but it
-   * is not impossible, and the sentence has to point at the picker rather than
-   * at the form as a whole.
+   * and refuses it with `400 audienceId` when no bucket answers, and refuses the
+   * SAME field when a non-popup carries an aim (only a popup has a consumer that
+   * reads one). The only way to reach either is a bucket deleted between the
+   * picker rendering and the save — the delete is guarded against banners that
+   * aim at it, so it is rare, but it is not impossible, and the sentence has to
+   * point at the picker rather than at the form as a whole. The form itself
+   * cannot produce the placement half: the picker is drawn for a popup and the
+   * aim is cleared on the way out.
    */
   audienceId: 'That audience no longer exists — pick another.',
   /* The column is a bare text id with no foreign key on purpose, so a stale or
@@ -157,7 +160,7 @@ const PLACEMENTS: { value: Banner['placement']; label: string; hint: string }[] 
   {
     value: 'section',
     label: 'In-page section',
-    hint: 'A card in the flow of a page. Interrupts nobody, and can carry more words.',
+    hint: 'A card in the flow of a page. Interrupts nobody, and can carry more words — but no storefront page renders this placement yet, so it shows to nobody.',
   },
 ];
 
@@ -758,10 +761,15 @@ const fromBanner = (banner: Banner): EditDraft => ({
   startsAt: toLocalInput(banner.startsAt),
   endsAt: toLocalInput(banner.endsAt),
   priority: String(banner.priority),
-  // Both copied straight through — no `?? ''`, because "no audience" and "no
-  // picture" are the values the server holds, not absent ones. `presentId` only
-  // folds a missing column onto the null the form already speaks.
-  audienceId: presentId(banner.audienceId),
+  /*
+   * AN AIM A PLACEMENT CANNOT CARRY IS FOLDED AWAY — the one place this draft does
+   * not copy a stored value straight through. `assertCoherent` refuses the
+   * combination, so a row holding it was written by hand, and prefilling it would
+   * strand the operator: the picker is not drawn below a bar, so they could
+   * neither see the aim nor clear it, and every Save would answer with a 400
+   * naming a field that is not on screen. The picture keeps `presentId` as it was.
+   */
+  audienceId: banner.placement === 'popup' ? presentId(banner.audienceId) : null,
   imageId: presentId(banner.imageId),
 });
 
@@ -1357,9 +1365,22 @@ function BannerEditor({ id }: { id: string }) {
                       label="Place on the page"
                       value={draft.placement}
                       options={PLACEMENTS.map((p) => ({ value: p.value, label: p.label }))}
-                      onChange={(value) =>
-                        setDraft({ ...draft, placement: value as Banner['placement'] })
-                      }
+                      onChange={(value) => {
+                        const placement = value as Banner['placement'];
+                        /*
+                          THE AIM IS DROPPED ON THE WAY OUT OF A POPUP, unlike the
+                          picture a few lines below, and the two are not alike: a
+                          retained picture is inert, a retained audience makes the bar
+                          invisible to everyone. Dropping one dropdown pick is cheap, and
+                          it errs toward a banner that is too visible rather than one that
+                          is silently absent. `assertCoherent` refuses the combination.
+                        */
+                        setDraft({
+                          ...draft,
+                          placement,
+                          audienceId: placement === 'popup' ? draft.audienceId : null,
+                        });
+                      }}
                     />
                     {errorFor('placement') ? (
                       <p className="mktform__error">{errorFor('placement')}</p>
@@ -1397,35 +1418,54 @@ function BannerEditor({ id }: { id: string }) {
                   <div className="mktform__field">
                     <span className="label">Audience</span>
                     {/*
-                      `placeholder="Everyone"` is load-bearing, not a nicety: Radix
-                      treats `''` as "nothing selected" and draws the placeholder
-                      INSTEAD of the matching option's label. Without it the trigger
-                      sits blank, and a blank box under "Audience" reads as a broken
-                      control rather than as the default that 95% of banners have.
+                      DRAWN FOR A POPUP AND FOR NOTHING ELSE: a bar’s only reader is
+                      the public read, which filters `audience_id IS NULL`, so a
+                      targeted bar is returned by neither endpoint. The server refuses
+                      the combination — `banners/repo.ts#assertCoherent` states the
+                      whole rule — and the sentence below says why the control is
+                      missing, because a field that simply vanishes reads as a fault in
+                      the form.
                     */}
-                    <Select
-                      label="Audience"
-                      placeholder="Everyone"
-                      value={draft.audienceId ?? ''}
-                      options={audienceOptions}
-                      onChange={(value) =>
-                        setDraft({ ...draft, audienceId: value === '' ? null : value })
-                      }
-                    />
-                    {/*
-                      Why the read failed outranks what the choice means: an
-                      operator who is told "Everyone sees it" while the bucket list
-                      403'd is being told a thing this page does not know. Below
-                      that, the sentence is the bucket's own kind definition — the
-                      SAME table the audiences screen renders, imported rather than
-                      retyped, because two paraphrases of one rule is how a feature
-                      ends up meaning two things.
-                    */}
-                    {errorFor('audienceId') ? (
-                      <p className="mktform__error">{errorFor('audienceId')}</p>
+                    {draft.placement === 'popup' ? (
+                      <>
+                        {/*
+                          `placeholder="Everyone"` is load-bearing, not a nicety: Radix
+                          treats `''` as "nothing selected" and draws the placeholder
+                          INSTEAD of the matching option's label. Without it the trigger
+                          sits blank, and a blank box under "Audience" reads as a broken
+                          control rather than as the default that 95% of banners have.
+                        */}
+                        <Select
+                          label="Audience"
+                          placeholder="Everyone"
+                          value={draft.audienceId ?? ''}
+                          options={audienceOptions}
+                          onChange={(value) =>
+                            setDraft({ ...draft, audienceId: value === '' ? null : value })
+                          }
+                        />
+                        {/*
+                          Why the read failed outranks what the choice means: an
+                          operator who is told "Everyone sees it" while the bucket list
+                          403'd is being told a thing this page does not know. Below
+                          that, the sentence is the bucket's own kind definition — the
+                          SAME table the audiences screen renders, imported rather than
+                          retyped, because two paraphrases of one rule is how a feature
+                          ends up meaning two things.
+                        */}
+                        {errorFor('audienceId') ? (
+                          <p className="mktform__error">{errorFor('audienceId')}</p>
+                        ) : (
+                          <p className="mktform__hint">
+                            {bucketProblem ?? audienceLine(draft.audienceId, aimed)}
+                          </p>
+                        )}
+                      </>
                     ) : (
                       <p className="mktform__hint">
-                        {bucketProblem ?? audienceLine(draft.audienceId, aimed)}
+                        {draft.placement === 'top_bar'
+                          ? 'A top bar goes to everyone who opens the site; only a popup can be aimed at a saved bucket.'
+                          : 'No storefront page renders an in-page section yet, and only a popup can be aimed at a saved bucket.'}
                       </p>
                     )}
                   </div>
@@ -1753,19 +1793,23 @@ function sentenceFor(
 }
 
 /**
- * What the audience choice means, said under the picker.
+ * What the audience choice means, said under the picker — which is drawn for a
+ * popup only, so every sentence here is a sentence about a popup.
  *
  * Three sentences because there are three things an operator can have here.
  * Everyone is not a bucket — it is `audience_id IS NULL`, which is what every
  * banner made before this feature means — so it gets its own line instead of a
- * lookup that would have to invent a row for it. An id the page cannot name is
- * its own case: the read failed or the bucket is gone, and either way the banner
- * still aims where it aims, which is not something a form should let somebody
- * un-know just before they press Save.
+ * lookup that would have to invent a row for it. That line used to promise
+ * "signed in or not", and the promise was false: the popup is read from
+ * `/api/marketing/me/banners`, which answers 401 before it reads anything, so a
+ * guest never sees one. An id the page cannot name is its own case: the read
+ * failed or the bucket is gone, and either way the banner still aims where it
+ * aims, which is not something a form should let somebody un-know just before
+ * they press Save.
  */
 function audienceLine(audienceId: string | null, aimed: Audience | null): string {
   if (audienceId === null)
-    return 'Everyone who opens the site sees it, signed in or not — the same as any banner made before buckets existed.';
+    return 'Anyone signed in can see it — no bucket is required. A popup never shows to a visitor who is not signed in, and only the highest-priority popup shows at a time.';
   if (aimed === null)
     return 'It is aimed at a saved bucket this page couldn’t name. Check the bucket still exists before you switch this on.';
   return KIND_COPY[aimed.kind].help;
