@@ -4,6 +4,7 @@ import { pathParam, readJson, readJsonOrEmpty, readQuery, str } from '../../midd
 import { requireAuth } from '../../middleware/session';
 import { currentDb, currentUser } from '../../app-env';
 import type { AppEnv } from '../../app-env';
+import type { Db } from '../../db/client';
 import { NotFoundError } from '../../repo/errors';
 import { boxAvailable, boxCapacitySql } from '../boxes/capacity';
 import { withBoxFallback } from '../boxes/fallback';
@@ -34,8 +35,10 @@ import {
   getVariant,
   listVariantsForProducts,
   listVariantsWithPrices,
+  sellabilityFacts,
   updateVariant,
 } from './variants';
+import { NotSellableError } from './errors';
 import { priceHistory, setPrice } from './prices';
 import { adjustInventory, getInventory } from './inventory';
 import {
@@ -56,7 +59,7 @@ import {
   updateShopCategory,
 } from './categories';
 import type { ShopCategoryPatch } from './categories';
-import type { ProductPatch } from './types';
+import type { Product, ProductPatch } from './types';
 import { csvRoutes } from './csv';
 import { addOnRoutes } from './add-ons/routes';
 import { addOnPublicRoutes } from './add-ons/public';
@@ -726,6 +729,33 @@ routes.patch('/admin/products/:id', auth, async (c) => {
 });
 
 /**
+ * A WRITE THAT PUTS A PRODUCT ON SALE NEEDS SOMETHING TO SELL (owner's queue,
+ * 2026-12-13: a live product with nothing in stock is a shopper who cannot
+ * check out, not a shopper who is early).
+ *
+ * GATE ON THE ROUTE, NOT ON `publishProduct`. The repository function is also
+ * how the CSV import and the mystery-box switch put a product on sale, and both
+ * of those deliberately publish a row they are still filling in. This is the
+ * admin's "make it live" button, which is the one a person is standing on.
+ *
+ * ONLY A TRANSITION THAT ACTUALLY GOES ON SALE IS CHECKED. `publish` on an
+ * already-active product stays the lifecycle conflict it has always been, and a
+ * `restore` of a draft comes back as a draft — the shelf is nobody's business.
+ */
+async function refuseNothingToSell(
+  db: Db,
+  product: Product,
+  operation: 'publish' | 'restore',
+): Promise<void> {
+  const goesOnSale =
+    operation === 'restore' ? product.status === 'active' : product.status !== 'active';
+  if (!goesOnSale) return;
+  const facts = await sellabilityFacts(db, product.id);
+  if (facts.variants === 0 || facts.sellable > 0) return;
+  throw new NotSellableError(operation, product, facts.priced === 0 ? 'no_price' : 'no_stock');
+}
+
+/**
  * NO `baseRevision` IN THE BODY, AND THAT IS THE CONTRACT, NOT AN OMISSION.
  * These are server-derived: there is no human decision to surface, so the
  * repository re-reads, re-derives and re-CASes up to three times, pinning the
@@ -751,7 +781,15 @@ const TRANSITIONS = {
 
 for (const [name, run] of Object.entries(TRANSITIONS)) {
   routes.post(`/admin/products/:id/${name}`, auth, async (c) => {
-    const product = await run(currentDb(c), pathParam(c, 'id'), currentUser(c));
+    const db = currentDb(c);
+    const id = pathParam(c, 'id');
+    if (name === 'publish' || name === 'restore') {
+      // A missing product is the transition's own 404 to give, so no read here
+      // means no refusal here.
+      const before = await getProduct(db, id);
+      if (before) await refuseNothingToSell(db, before, name);
+    }
+    const product = await run(db, id, currentUser(c));
     /*
      * The clearest case in the file: every one of these is a change to or from
      * `active`, which is precisely what decides whether the storefront serves
