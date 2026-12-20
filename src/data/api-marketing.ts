@@ -784,8 +784,9 @@ export interface Banner {
   startsAt: number | null;
   endsAt: number | null;
   priority: number;
-  /** Null means EVERYONE — the same rule the public read applies with
-   *  `audience_id IS NULL`. The bucket's name does not travel here. */
+  /** Null means no bucket is required to see it. Only a POPUP can carry an aim —
+   *  the server refuses the pair, because no reader honours a targeted bar. The
+   *  bucket's name does not travel here. */
   audienceId: string | null;
   /** The RAW blob id. Only admin sees this; the public shape sends a URL. */
   imageId: string | null;

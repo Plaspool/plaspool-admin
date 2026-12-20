@@ -165,18 +165,19 @@ function rowToBanner(row: Record<string, unknown>): Banner {
 
 // ------------------------------------------------------------- the two rules
 
-/** The fields the two cross-field rules are about, on a MERGED row. */
+/** The fields the cross-field rules are about, on a MERGED row. */
 interface Coherent {
   ctaText: string | null;
   ctaUrl: string | null;
   startsAt: number | null;
   endsAt: number | null;
+  placement: BannerPlacement;
   audienceId: string | null;
 }
 
 /**
- * The pair rule, the window rule and the audience reference, judged on the row
- * as it WILL BE.
+ * The pair rule, the window rule, the audience reference and what a placement can
+ * carry, judged on the row as it WILL BE.
  *
  * ═══════════════════════════════════════════════════════════════════════════
  * NOT IN THE ZOD SCHEMA, AND THAT IS THE WHOLE REASON THIS FUNCTION EXISTS.
@@ -222,6 +223,36 @@ async function assertCoherent(db: Db, merged: Coherent): Promise<void> {
   if (merged.audienceId !== null) {
     const known = await db.execute(sql`SELECT 1 FROM marketing_audiences WHERE id = ${merged.audienceId} LIMIT 1`);
     if (known.rows.length === 0) throw new BadRequestError('audienceId');
+  }
+
+  /*
+   * AN AUDIENCE ONLY MEANS SOMETHING TO A POPUP, so a row that carries one on
+   * any other placement is a banner NOBODY can ever see. That is not a
+   * hypothetical: the public read filters `audience_id IS NULL` (spec D5 — a
+   * response a shared cache may store cannot vary by cookie), the storefront's
+   * bar is served by that read and nothing else, and `/me/banners` is fetched for
+   * the popup placement only. A `section` has no consumer at all yet — spec §1
+   * says so — which is the second reason an aim cannot be granted to it: there is
+   * no rendering to aim at.
+   *
+   * Refused rather than stored, because a stored version of this is the worst
+   * kind of bug: the operator switches the banner ON, the status chip says
+   * `Live`, and the site is silent. `whyNotShowing` can diagnose a window or an
+   * outbid placement, and has nothing to say about a banner no read returns.
+   *
+   * `audienceId` IS THE FIELD NAMED, per the rule above about naming the half
+   * that has to change: a bar has no audience slot to grow, so the aim is the
+   * thing to drop. Reaching this from the admin is impossible — the picker is
+   * drawn for a popup and the aim is cleared on the way out — which leaves a
+   * hand-written row as the only way in. Judged on the MERGED row means such a row
+   * refuses every write until the aim is dropped, including a status-only
+   * archive, and that is what a database CHECK would have done too — the editor
+   * gets round it because loading it folds the aim away, so its Save heals the
+   * row. If a future campaign wants a targeted top bar, this line is the one to
+   * lift, and it lifts together with a storefront consumer for it.
+   */
+  if (merged.audienceId !== null && merged.placement !== 'popup') {
+    throw new BadRequestError('audienceId');
   }
 }
 
@@ -395,7 +426,14 @@ export async function createBanner(
   const endsAt = draft.endsAt ?? null;
   const audienceId = draft.audienceId ?? null;
   const imageId = draft.imageId ?? null;
-  await assertCoherent(db, { ctaText, ctaUrl, startsAt, endsAt, audienceId });
+  await assertCoherent(db, {
+    ctaText,
+    ctaUrl,
+    startsAt,
+    endsAt,
+    placement: draft.placement,
+    audienceId,
+  });
 
   const id = newId(ID.banner);
   const res = await db.execute(sql`
@@ -465,6 +503,11 @@ export async function patchBanner(
     ctaUrl: merge(patch.ctaUrl, current.ctaUrl),
     startsAt: merge(patch.startsAt, current.startsAt),
     endsAt: merge(patch.endsAt, current.endsAt),
+    /* MERGED, LIKE THE OTHER FOUR. A patch that moves a live bar into a popup is
+       the ordinary edit here, and judging the placement rule on the PATCH would
+       read it as "no placement sent, so no placement known" — which is how a
+       half of a rule that only fires on one side of a merge gets missed. */
+    placement: merge(patch.placement, current.placement),
     audienceId: merge(patch.audienceId, current.audienceId),
   });
 
