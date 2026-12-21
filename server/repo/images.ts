@@ -671,7 +671,7 @@ const REFERENCE_SET = sql`
       FROM shop_add_ons
      WHERE image_id IS NOT NULL AND image_id <> ''
     UNION
-    -- THE BANNER'S PICTURE (migration 1340), for the reason the add-on's is
+    -- THE BANNER'S PICTURE (migration 1360), for the reason the add-on's is
     -- here: an image referenced only from marketing_banners.image_id would be
     -- unreferenced by definition the moment it was committed. No status filter,
     -- and this one has a SECOND reason than the product block's -- a draft
