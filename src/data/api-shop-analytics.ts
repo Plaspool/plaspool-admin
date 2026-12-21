@@ -111,6 +111,26 @@ export interface AnalyticsProfit {
   estimatedUnits: number;
 }
 
+/**
+ * Item sales by the category the product belonged to when it sold (migration
+ * 1380). `key` is the lowercased name and null for uncategorised. The cost
+ * fields follow `AnalyticsProductRow`: an older line has no frozen cost and
+ * uses the variant's today, counted in `estimatedUnits`, and an older line has
+ * no frozen category either — `fallbackUnits` counts the units being reported
+ * under the product's category TODAY.
+ */
+export interface AnalyticsCategoryRow {
+  key: string | null;
+  name: string | null;
+  units: number;
+  gross: number;
+  costedUnits?: number;
+  costedGross?: number;
+  cost?: number;
+  estimatedUnits?: number;
+  fallbackUnits?: number;
+}
+
 export interface ShopAnalytics {
   /** The one instant every window below was measured from. */
   generatedAt: number;
@@ -131,6 +151,8 @@ export interface ShopAnalytics {
   manualByMethod: AnalyticsBreakdownRow[];
   /** Every seller in the window, best first, capped at 200 server-side. */
   topProducts: AnalyticsProductRow[];
+  /** Absent from a server older than this change — read it defensively. */
+  byCategory?: AnalyticsCategoryRow[];
 }
 
 /**

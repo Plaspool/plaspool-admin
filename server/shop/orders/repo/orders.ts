@@ -876,7 +876,7 @@ export async function createOrderFromCheckout(
         ), ins_lines AS (
           INSERT INTO shop_order_lines (id, order_id, line_no, variant_id, sku, title,
                                         option_values, qty, unit_amount, line_total,
-                                        image_id, unit_cost_minor)
+                                        image_id, unit_cost_minor, category_name)
           SELECT l.id, ord.id, l.line_no, l.variant_id, l.sku, l.title,
                  l.option_values, l.qty, l.unit_amount, l.line_total,
                  /*
@@ -893,11 +893,13 @@ export async function createOrderFromCheckout(
                  /* What one unit cost us, frozen here for the same reason
                     (migration 1300): profit must not move when a cost is
                     corrected later. */
-                 v.cost_minor
+                 v.cost_minor,
+                 NULLIF(p.category, '')
             FROM ord, jsonb_to_recordset(${jsonb(lines)}) AS l(
                    id text, line_no integer, variant_id text, sku text, title text,
                    option_values jsonb, qty integer, unit_amount integer, line_total integer)
             LEFT JOIN shop_variants v ON v.id = l.variant_id
+            LEFT JOIN shop_products p ON p.id = v.product_id
           RETURNING id, line_no, variant_id, sku, title, option_values, qty,
                     unit_amount, line_total, fulfilled_qty, image_id
         ), ins_add_ons AS (

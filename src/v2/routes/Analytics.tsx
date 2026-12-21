@@ -271,8 +271,6 @@ export default function Analytics() {
     [days, allowed],
   );
 
-  if (!allowed) return <NoAnalytics title="Analytics" />;
-
   const calendar = useMemo(() => (data ? fillCalendar(data) : []), [data]);
   const colours = seriesColours();
   const accent = colours.sales;
@@ -603,6 +601,42 @@ export default function Analytics() {
           },
         ];
 
+  /* ── sales by category ───────────────────────────────────────────────────
+     The category each item was sold under, frozen on the order line when it
+     sold (migration 1380), so renaming a category never restates the past.
+     Item prices only — delivery, VAT and refunds belong to the order — and the
+     rows need not add up to the headline, which is read off the order
+     subtotal rather than off the lines. */
+  const categories = data?.byCategory ?? [];
+  const categoryGross = categories.reduce((sum, row) => sum + row.gross, 0);
+  const categoryFallbackUnits = categories.reduce((sum, row) => sum + (row.fallbackUnits ?? 0), 0);
+  const categoryRows: DefRow[] = categories.map((row) => {
+    const share = categoryGross === 0 ? null : (row.gross / categoryGross) * 100;
+    return {
+      label: (
+        <>
+          {row.name ?? 'Uncategorised'}{' '}
+          <span className="muted">
+            · {row.units} {row.units === 1 ? 'unit' : 'units'}
+          </span>
+        </>
+      ),
+      value: (
+        <span className="num">
+          {money(row.gross, ANALYTICS_CURRENCY)}
+          {share === null ? null : <span className="muted"> · {share.toFixed(1)}%</span>}
+        </span>
+      ),
+    };
+  });
+
+  /* The access gate renders last, not first. Returning here from the top of the
+     component would leave every useMemo below it conditional, and React requires
+     the hook order to be identical on every render. `useAsync` already skips the
+     fetch when `allowed` is false, so all the `data === null` paths below are the
+     ones that already render the skeletons. */
+  if (!allowed) return <NoAnalytics title="Analytics" />;
+
   return (
     <div className="page">
       <PageHeader
@@ -752,6 +786,31 @@ export default function Analytics() {
                 <Breakdown title="How they were paid" rows={data?.manualByMethod ?? []} label={paymentMethodLabel} />
               </Card>
             ) : null}
+
+            <Card title="Sales by category">
+              {showSkeletons ? (
+                <span
+                  className="skel"
+                  style={{ width: '100%', height: '16rem' }}
+                  aria-hidden="true"
+                />
+              ) : categoryRows.length === 0 ? (
+                <p className="muted" style={{ fontSize: 'var(--t-md)' }}>
+                  Nothing sold in this window yet.
+                </p>
+              ) : (
+                <Defs rows={categoryRows} />
+              )}
+              {!showSkeletons ? (
+                <p className="muted" style={{ fontSize: 'var(--t-xs)', marginTop: 'var(--s3)' }}>
+                  Item prices only — delivery, VAT and refunds stay on the order. Share is of the
+                  items in this card.
+                  {categoryFallbackUnits > 0
+                    ? ` ${categoryFallbackUnits} ${categoryFallbackUnits === 1 ? 'unit was' : 'units were'} sold before categories were saved on orders, so ${categoryFallbackUnits === 1 ? 'it uses' : 'they use'} today’s category.`
+                    : ''}
+                </p>
+              ) : null}
+            </Card>
 
             <Card
               title="Best sellers"

@@ -255,6 +255,7 @@ export const shopOrderLines = pgTable(
     imageId: text('image_id'),
     /** What one unit cost us at order time (migration 1300). NULL before it, or when no cost was recorded. */
     unitCostMinor: integer('unit_cost_minor'),
+    categoryName: text('category_name'),
     /**
      * The over-fulfilment bound, materialised so it can be DECLARATIVE.
      *

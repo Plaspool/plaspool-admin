@@ -143,6 +143,28 @@ export interface AnalyticsProfit {
   estimatedUnits: number;
 }
 
+/**
+ * Sales split by the category the product belonged to when it sold
+ * (migration 1380). Item money only — delivery, VAT and refunds live on the
+ * order and cannot be pinned to a category, and the rows therefore do not sum
+ * to `totals.sales`, which is read off `subtotal`.
+ *
+ * `fallbackUnits` counts the units whose line predates the snapshot and is
+ * being reported under the product's category TODAY.
+ */
+export interface AnalyticsCategoryRow {
+  /** Lowercased category name; NULL for uncategorised. */
+  key: string | null;
+  name: string | null;
+  units: number;
+  gross: number;
+  costedUnits: number;
+  costedGross: number;
+  cost: number;
+  estimatedUnits: number;
+  fallbackUnits: number;
+}
+
 export interface ShopAnalytics {
   generatedAt: number;
   days: number;
@@ -169,6 +191,8 @@ export interface ShopAnalytics {
   /** Every seller in the window, best first, capped far above any real
    * catalog — the table subpage wants the whole list, not a top-10. */
   topProducts: AnalyticsProductRow[];
+  /** Item sales by the category frozen on each line, best first. */
+  byCategory: AnalyticsCategoryRow[];
 }
 
 export const TOP_PRODUCTS_CAP = 200;
@@ -244,7 +268,7 @@ export async function shopAnalytics(
   const since = Math.max(a.now - a.days * DAY_MS, bounds.from);
   const until = bounds.to;
 
-  const [byDay, byStatus, totals, products, bySource, byChannel, byMethod, profit] = await Promise.all([
+  const [byDay, byStatus, totals, products, bySource, byChannel, byMethod, profit, byCategory] = await Promise.all([
     db.execute(sql`
       SELECT ${WAT_DAY} AS day,
              ${MONEY_COLUMNS},
@@ -321,6 +345,24 @@ export async function shopAnalytics(
         JOIN shop_orders o ON o.id = l.order_id
         LEFT JOIN shop_variants v ON v.id = l.variant_id
        WHERE o.paid_at IS NOT NULL AND o.paid_at >= ${since} AND o.paid_at < ${until}`),
+    db.execute(sql`
+      SELECT lower(COALESCE(l.category_name, NULLIF(p.category, ''))) AS key,
+             COALESCE(max(sc.name), max(COALESCE(l.category_name, NULLIF(p.category, '')))) AS name,
+             sum(l.qty)::int AS units,
+             sum(l.line_total)::bigint AS gross,
+             ${LINE_COST_COLUMNS},
+             COALESCE(sum(l.qty) FILTER (
+               WHERE l.category_name IS NULL AND NULLIF(p.category, '') IS NOT NULL
+             ), 0)::int AS fallback_units
+        FROM shop_order_lines l
+        JOIN shop_orders o ON o.id = l.order_id
+        LEFT JOIN shop_variants v ON v.id = l.variant_id
+        LEFT JOIN shop_products p ON p.id = v.product_id
+        LEFT JOIN shop_categories sc
+               ON lower(sc.name) = lower(COALESCE(l.category_name, NULLIF(p.category, '')))
+       WHERE o.paid_at IS NOT NULL AND o.paid_at >= ${since} AND o.paid_at < ${until}
+       GROUP BY lower(COALESCE(l.category_name, NULLIF(p.category, '')))
+       ORDER BY gross DESC, name ASC NULLS LAST`),
   ]);
 
   const totalRow = totals.rows[0] ?? {};
@@ -377,6 +419,14 @@ export async function shopAnalytics(
       units: Number(row.units),
       gross: Number(row.gross),
       ...readLineCost(row),
+    })),
+    byCategory: byCategory.rows.map((row) => ({
+      key: row.key == null ? null : String(row.key),
+      name: row.name == null ? null : String(row.name),
+      units: Number(row.units ?? 0),
+      gross: Number(row.gross ?? 0),
+      ...readLineCost(row),
+      fallbackUnits: Number(row.fallback_units ?? 0),
     })),
   };
 }
