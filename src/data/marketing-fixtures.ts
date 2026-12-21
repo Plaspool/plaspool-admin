@@ -27,6 +27,7 @@
 import {
   labelsOf,
   type AreasView,
+  type Audience,
   type Banner,
   type CustomerRow,
   type CustomerSummary,
@@ -746,6 +747,8 @@ export const draftBanner: Banner = {
   startsAt: null,
   endsAt: null,
   priority: 0,
+  audienceId: null,
+  imageId: null,
   revision: 1,
   createdAt: NOW - 2 * DAY,
   updatedAt: NOW - 2 * DAY,
@@ -762,6 +765,8 @@ export const scheduledBanner: Banner = {
   startsAt: NOW + 2 * DAY,
   endsAt: NOW + 9 * DAY,
   priority: 5,
+  audienceId: null,
+  imageId: null,
   revision: 2,
   createdAt: NOW - 3 * DAY,
   updatedAt: NOW - DAY,
@@ -778,6 +783,8 @@ export const liveBanner: Banner = {
   startsAt: NOW - DAY,
   endsAt: NOW + 7 * DAY,
   priority: 10,
+  audienceId: null,
+  imageId: null,
   revision: 3,
   createdAt: NOW - 8 * DAY,
   updatedAt: NOW - DAY,
@@ -794,6 +801,8 @@ export const endedBanner: Banner = {
   startsAt: NOW - 10 * DAY,
   endsAt: NOW - DAY,
   priority: 2,
+  audienceId: null,
+  imageId: null,
   revision: 4,
   createdAt: NOW - 12 * DAY,
   updatedAt: NOW - 10 * DAY,
@@ -810,6 +819,8 @@ export const archivedBanner: Banner = {
   startsAt: null,
   endsAt: null,
   priority: 0,
+  audienceId: null,
+  imageId: null,
   revision: 6,
   createdAt: NOW - 300 * DAY,
   updatedAt: NOW - 200 * DAY,
@@ -836,12 +847,75 @@ export const rivalBanner: Banner = {
   startsAt: NOW - 2 * DAY,
   endsAt: null,
   priority: 1,
+  audienceId: null,
+  imageId: null,
   revision: 1,
   createdAt: NOW - 2 * DAY,
   updatedAt: NOW - 2 * DAY,
 };
 
 export const bannersWithRival: Banner[] = [...banners, rivalBanner];
+
+/** `liveBanner` with BOTH new columns filled — the one row that exercises the
+ *  audience picker and the artwork preview at the same time, and the shape the
+ *  storefront campaign actually is. Kept out of `banners` on purpose: the suites
+ *  that count that list are about the schedule, not the targeting. */
+export const bannerWithAudience: Banner = {
+  ...liveBanner,
+  id: 'bnr_educators',
+  title: 'Teaching 3D printing?',
+  body: 'Tell us about your class and take 15% off for your students.',
+  audienceId: 'aud_not_educators',
+  imageId: 'img_campaign',
+};
+
+// ----------------------------------------------------------------- audiences
+
+/**
+ * Three buckets, one per shape a screen has to render: a rule with no member list
+ * at all, the campaign's own bucket with addresses in it, and a bucket two
+ * banners aim at — the row whose delete must be refused. `members` is absent on
+ * the first and third, deliberately, because that is what the LIST returns.
+ * `bannerCount` is a number a row CARRIES, not a join this file keeps in step:
+ * only `notEducatorsAudience` points at a banner fixture that exists here
+ * (`bannerWithAudience`), so nobody should read the three as one dataset.
+ */
+export const everyoneAudience: Audience = {
+  id: 'aud_everyone',
+  name: 'Everyone',
+  kind: 'everyone',
+  memberCount: 0,
+  bannerCount: 0,
+  revision: 1,
+  createdAt: NOW - 20 * DAY,
+  updatedAt: NOW - 20 * DAY,
+};
+
+/** The detail read, so it carries addresses — folded and sorted, as stored. */
+export const notEducatorsAudience: Audience = {
+  id: 'aud_not_educators',
+  name: 'Signed in, not an educator',
+  kind: 'signed_in_not_educator',
+  memberCount: 2,
+  bannerCount: 1,
+  revision: 3,
+  createdAt: NOW - 6 * DAY,
+  updatedAt: NOW - DAY,
+  members: ['ada@example.com', 'tunde@example.com'],
+};
+
+export const subscribedAudience: Audience = {
+  id: 'aud_subscribers',
+  name: 'On the mailing list',
+  kind: 'subscribed',
+  memberCount: 120,
+  bannerCount: 2,
+  revision: 2,
+  createdAt: NOW - 40 * DAY,
+  updatedAt: NOW - 12 * DAY,
+};
+
+export const audiences: Audience[] = [everyoneAudience, notEducatorsAudience, subscribedAudience];
 
 // ------------------------------------------------------------------ settings
 

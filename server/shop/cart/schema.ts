@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import {
   bigint,
+  boolean,
   check,
   index,
   integer,
@@ -56,6 +57,7 @@ export const shopCustomers = pgTable(
     id: text('id').primaryKey(),
     email: text('email').unique('shop_customers_email_uq'),
     displayName: text('display_name'),
+    isEducator: boolean('is_educator').notNull().default(false),
     createdAt: epochMs('created_at').notNull(),
   },
   (t) => [

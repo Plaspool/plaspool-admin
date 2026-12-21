@@ -90,6 +90,7 @@ export type MarketingEntity =
   | 'settings'
   | 'request'
   | 'banner'
+  | 'audience'
   | 'discount'
   | 'area';
 
@@ -438,5 +439,25 @@ export class DuplicateCodeError extends BadRequestError {
     super('code');
     this.name = 'DuplicateCodeError';
     this.code = code;
+  }
+}
+
+export class DuplicateAudienceError extends BadRequestError {
+  readonly duplicate: string;
+
+  constructor(name: string) {
+    super('name');
+    this.name = 'DuplicateAudienceError';
+    this.duplicate = name;
+  }
+}
+
+export class AudienceInUseError extends MarketingConflictError {
+  readonly banners: number;
+
+  constructor(banners: number) {
+    super('delete');
+    this.name = 'AudienceInUseError';
+    this.banners = banners;
   }
 }
