@@ -1,5 +1,6 @@
 import type { TerminalEnv } from '../config';
 import { LogisticsError } from '../port';
+import { globalFetch } from '../../../fetch';
 
 export interface TerminalClientOptions {
   fetchImpl?: typeof fetch;
@@ -33,7 +34,7 @@ export class TerminalClient {
 
   constructor(env: TerminalEnv, opts: TerminalClientOptions = {}) {
     this.#env = env;
-    this.#fetch = opts.fetchImpl ?? fetch;
+    this.#fetch = opts.fetchImpl ?? globalFetch;
     this.#timeout = opts.timeoutMs ?? 8_000;
   }
 
@@ -51,12 +52,19 @@ export class TerminalClient {
         signal: AbortSignal.timeout(this.#timeout),
       });
     } catch (err) {
-      // TimeoutError/AbortError from AbortSignal.timeout, or a network failure —
-      // both are "we don't know what happened", never a plain rejection.
+      /* The same three-way split as `fez/client.ts` for the same reason — this
+         client is the one place `TERMINAL_SECRET_KEY` goes onto the wire, straight
+         into an `authorization` header, so a trailing newline in that value is
+         reported here as a refused request rather than as Terminal being down. */
       const name = err instanceof Error ? err.name : '';
+      const message = err instanceof Error ? err.message : '';
       throw new LogisticsError(
         'provider_unavailable',
-        name === 'TimeoutError' || name === 'AbortError' ? 'Terminal Africa timed out' : 'Terminal Africa could not be reached',
+        name === 'TimeoutError' || name === 'AbortError'
+          ? 'Terminal Africa timed out'
+          : /invalid header|invalid url|iso-8859-1/i.test(message)
+            ? 'Terminal Africa request was refused before sending — a configured credential or base URL holds a character that cannot go in an HTTP header'
+            : 'Terminal Africa could not be reached',
       );
     }
 

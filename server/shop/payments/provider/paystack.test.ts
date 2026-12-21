@@ -484,3 +484,40 @@ describe('capabilities are declared honestly rather than faked', () => {
     }
   });
 });
+
+describe('the transport used when no fetchImpl is configured', () => {
+  /* `payments/config.ts` builds the production provider without a transport, so
+     `config.fetchImpl ?? globalFetch` is the only branch the shop takes — and every
+     case in this file passes `provider(fetchImpl)`, which is why a broken default
+     could sit here unseen. In workerd a `fetch` held in a field and called as a
+     method throws `Illegal invocation` before a request exists; `#request` cannot
+     tell that apart from a dead network and reports `network`, which is what a
+     shopper sees as a failure at the pay step. Node has no such rule, so this
+     asserts the receiver itself. Two shapes are legal against workerd: a plain call
+     (no receiver) and a call on the global — `globalFetch` does the latter, and
+     `health/routes.ts`'s `ask()` does the former. What is illegal is any other
+     object, because that object is what the runtime compares against the global. */
+  it('reaches fetch as a plain call, never as a method on the provider', async () => {
+    const original = globalThis.fetch;
+    const seen: { receiver: unknown; url: string }[] = [];
+    try {
+      globalThis.fetch = (async function (this: unknown, input: unknown) {
+        seen.push({ receiver: this, url: String(input) });
+        return new Response(JSON.stringify({ status: true, data: { status: 'success', reference: 'pi-1' } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as unknown as typeof fetch;
+
+      const p = new PaystackProvider({ secretKey: SECRET, baseUrl: 'https://api.test' });
+      /* The body's shape is not what this case is about; that a call was attempted
+         at all, and with what receiver, is. */
+      await p.fetchIntent('pi-1').catch(() => undefined);
+
+      expect(seen.map((s) => s.url)).toContain('https://api.test/transaction/verify/pi-1');
+      expect(seen.every((s) => s.receiver === undefined || s.receiver === globalThis)).toBe(true);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+});

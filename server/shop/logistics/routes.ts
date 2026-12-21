@@ -537,9 +537,10 @@ function refusal(c: Context<AppEnv>, r: Refusal): Response {
  */
 function providerFailure(c: Context<AppEnv>, err: unknown): Response {
   if (!(err instanceof LogisticsError)) throw err;
+  const debugMeta = c.req.path.startsWith('/api/shop/admin/fulfillments/') && err.meta ? { meta: err.meta } : {};
   switch (err.code) {
     case 'not_configured':
-      return c.json({ error: 'provider_not_configured', message: err.message }, 409);
+      return c.json({ error: 'provider_not_configured', message: err.message, ...debugMeta }, 409);
     case 'provider_rejected': {
       /*
        * THE NAMES THE COURIER SAID IT WOULD TAKE, WHERE IT LISTED ANY.
@@ -556,7 +557,7 @@ function providerFailure(c: Context<AppEnv>, err: unknown): Response {
        */
       const accepted = acceptedNames(err.detail);
       return c.json(
-        { error: 'provider_rejected', message: err.message, ...(accepted ? { accepted } : {}) },
+        { error: 'provider_rejected', message: err.message, ...(accepted ? { accepted } : {}), ...debugMeta },
         422,
       );
     }
@@ -568,7 +569,7 @@ function providerFailure(c: Context<AppEnv>, err: unknown): Response {
         422,
       );
     default:
-      return c.json({ error: 'provider_error', message: err.message }, 502);
+      return c.json({ error: 'provider_error', message: err.message, ...debugMeta }, 502);
   }
 }
 
