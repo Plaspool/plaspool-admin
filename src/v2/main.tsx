@@ -31,6 +31,7 @@ import Customers from './routes/Customers';
 import NotBought from './routes/NotBought';
 import Featured from './routes/Featured';
 import Banners from './routes/Banners';
+import Audiences from './routes/Audiences';
 import Spools from './routes/Spools';
 import SpoolsAnalytics from './routes/SpoolsAnalytics';
 import SpoolsAnalyticsAreas from './routes/SpoolsAnalyticsAreas';
@@ -231,6 +232,7 @@ const router = createHashRouter([
       { path: '/content/posts/:id/advanced', element: <PostEditorAdvanced /> },
       { path: '/content/featured', element: <Featured /> },
       { path: '/content/banners', element: <Banners /> },
+      { path: '/content/audiences', element: <Audiences /> },
 
       /* ── marketing, emails ───────────────────────────────────────────── */
       { path: '/marketing', element: <Marketing /> },
