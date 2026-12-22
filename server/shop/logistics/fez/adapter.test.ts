@@ -334,6 +334,26 @@ describe('error mapping', () => {
     expect(err.code).toBe('provider_unavailable');
   });
 
+  it('blames the courier for a network rejection', async () => {
+    const { fetchImpl } = fezFetch([AUTH_OK(), { throwError: new TypeError('fetch failed') }]);
+    const err = await failureOf(createFezProvider(ENV, { fetchImpl }).quote(parcel()));
+    expect(err.code).toBe('provider_unavailable');
+    expect(err.message).toBe('Fez Delivery could not be reached');
+  });
+
+  it('refuses to call a header it could not build a courier that is down', async () => {
+    /* Measured against the live runtime: a `secret-key` ending in a newline makes
+       workerd throw `Invalid header value` in nil milliseconds — no packet sent,
+       nothing Fez can answer for. The old wording filed that with the outages. */
+    const { fetchImpl } = fezFetch([AUTH_OK(), { throwError: new TypeError('Invalid header value.') }]);
+    const err = await failureOf(createFezProvider(ENV, { fetchImpl }).quote(parcel()));
+    expect(err.code).toBe('provider_unavailable');
+    expect(err.message).toContain('before sending');
+    expect(err.message).not.toContain('could not be reached');
+    /* No credential survives in the sentence, only the class of failure. */
+    expect(err.message).not.toContain('\n');
+  });
+
   it('maps a 200 with no orderNos onto bad_response', async () => {
     const { fetchImpl } = fezFetch([AUTH_OK(), { status: 200, json: { status: 'Success' } }]);
     const err = await failureOf(createFezProvider(ENV, { fetchImpl }).book(parcel(), 'fez', null, CHOSEN));
@@ -668,5 +688,38 @@ describe('lockers', () => {
     /* Two 401s: the client re-authenticates once and gives up on the second,
        so the queue running dry IS the second attempt. */
     await expect(provider.lockers!.list('Lagos')).rejects.toBeInstanceOf(LogisticsError);
+  });
+});
+
+describe('the transport used when nothing is injected', () => {
+  /* Production injects nothing. `resolveLogisticsDeps()` passes no transport, so the
+     `?? fetch` default is the ONLY branch the shop ever runs, and every case above
+     skips it by handing the client a fake. In workerd a detached `fetch` stored in a
+     field and called as a method throws `Illegal invocation` at zero milliseconds —
+     measured 2026-12-17 against the live host, which is how a courier that answers in
+     119ms came to be published as "could not be reached". Node has no such rule, so
+     what can be asserted here is the receiver. A plain call and a call on the global
+     are both legal against workerd; any other object is the bug, because that object
+     is the one the runtime rejects against the global. */
+  it('reaches fetch as a plain call, never as a method on the client', async () => {
+    const original = globalThis.fetch;
+    const receivers: unknown[] = [];
+    try {
+      globalThis.fetch = (async function (this: unknown) {
+        receivers.push(this);
+        return new Response(JSON.stringify({ status: 'Error', description: 'stub' }), {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as unknown as typeof fetch;
+
+      const provider = createFezProvider(ENV);
+      await provider.diagnostics!.ping().catch(() => undefined);
+
+      expect(receivers.length).toBeGreaterThan(0);
+      expect(receivers.every((receiver) => receiver === undefined || receiver === globalThis)).toBe(true);
+    } finally {
+      globalThis.fetch = original;
+    }
   });
 });

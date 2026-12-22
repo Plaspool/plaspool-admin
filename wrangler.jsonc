@@ -61,7 +61,8 @@
 				}
 			],
 			"vars": {
-				"APP_ORIGINS": "https://admin.plaspool.com",
+				"APP_ORIGINS": "https://admin.plaspool.com,https://plaspool.com,https://www.plaspool.com,https://plaspool-storefront.uririnathaniel.workers.dev",
+				"STOREFRONT_ORIGIN": "https://plaspool.com",
 				"NODE_ENV": "production"
 			},
 			"triggers": {

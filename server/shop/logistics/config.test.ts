@@ -26,6 +26,18 @@ describe('logisticsEnv', () => {
     expect(environmentOf(TERMINAL_LIVE_URL, TERMINAL_LIVE_URL)).toBe('live');
     expect(environmentOf(TERMINAL_SANDBOX_URL, TERMINAL_LIVE_URL)).toBe('sandbox');
   });
+  it('trims a pasted credential so it can go into a header at all', () => {
+    /* A secret installed from a shell pipe or an env dump keeps the line's
+       terminator. `FEZ_PASSWORD` goes in a JSON body, where that is harmless;
+       `FEZ_SECRET_KEY` goes in a header, where workerd refuses the request
+       before it leaves. Both arrive through this one schema, so both are
+       cleaned here rather than in each caller. */
+    process.env.FEZ_USER_ID = 'G-1\r\n';
+    process.env.FEZ_PASSWORD = ' pw ';
+    process.env.FEZ_SECRET_KEY = 'secret\r';
+    process.env.FEZ_BASE_URL = `  ${FEZ_LIVE_URL}\n`;
+    expect(logisticsEnv().fez).toEqual({ userId: 'G-1', password: 'pw', secretKey: 'secret', baseUrl: FEZ_LIVE_URL });
+  });
   it('memoises until reset', () => {
     process.env.FEZ_USER_ID = 'a'; process.env.FEZ_PASSWORD = 'b';
     expect(logisticsEnv().fez?.userId).toBe('a');
