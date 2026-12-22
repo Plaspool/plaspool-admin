@@ -168,6 +168,12 @@ export interface AnalyticsCategoryRow {
 export interface ShopAnalytics {
   generatedAt: number;
   days: number;
+  /** The category the whole body was scoped to, or null for the whole store. */
+  categoryFilter?: string | null;
+  /** Display name for `categoryFilter`; null for Uncategorised. */
+  categoryName?: string | null;
+  /** True when a category filter reordered the order-level money by allocation. */
+  moneyAllocated?: boolean;
   totals: AnalyticsMoney & {
     orders: number;
     items: number;
@@ -196,6 +202,11 @@ export interface ShopAnalytics {
 }
 
 export const TOP_PRODUCTS_CAP = 200;
+
+/** The selector's neutral choice: the whole store, unchanged default path. */
+export const ANALYTICS_ALL = 'all';
+/** Sentinel for the null-key (uncategorised) bucket, mapped to SQL NULL. */
+export const ANALYTICS_UNCATEGORISED = '__uncategorised__';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -246,7 +257,7 @@ export function readMoney(row: Record<string, unknown>, suffix = ''): AnalyticsM
 
 export async function shopAnalytics(
   db: Db,
-  a: { now: number; days: number; era: Era },
+  a: { now: number; days: number; era: Era; category?: string | null },
 ): Promise<ShopAnalytics> {
   const bounds = eraBounds(a.era, a.now);
   /*
@@ -268,7 +279,75 @@ export async function shopAnalytics(
   const since = Math.max(a.now - a.days * DAY_MS, bounds.from);
   const until = bounds.to;
 
-  const [byDay, byStatus, totals, products, bySource, byChannel, byMethod, profit, byCategory] = await Promise.all([
+  /* The selected category, or null for the whole store. A null path runs the
+   * original nine queries unchanged, so the default screen cannot regress. */
+  const cat =
+    a.category && a.category !== ANALYTICS_ALL ? a.category : null;
+
+  /* `cat` is a resolved lowercased key, or the Uncategorised sentinel, matched
+   * with a bound parameter so free-text categories cannot reach the SQL. */
+  const catWhere = sql`COALESCE(lower(COALESCE(l.category_name, NULLIF(p.category, ''))), ${ANALYTICS_UNCATEGORISED}) = ${cat}`;
+
+  /* The paid lines in scope, each carrying the order's money and a window
+   * weight that sums to 1 per order (subtotal share, quantity share when the
+   * subtotal is zero). Order-level figures multiplied by `w` allocate across
+   * categories and reconcile to the store total. */
+  const scoped = sql`
+    WITH scoped AS (
+      SELECT l.order_id, l.qty, l.line_total,
+             lower(COALESCE(l.category_name, NULLIF(p.category, ''))) AS cat,
+             o.source, o.sales_channel, o.payment_method, o.paid_at,
+             o.grand_total, o.subtotal, o.shipping_total, o.tax_total, o.refunded_total,
+             CASE WHEN sum(l.line_total) OVER (PARTITION BY l.order_id) <> 0
+                  THEN l.line_total::numeric / sum(l.line_total) OVER (PARTITION BY l.order_id)
+                  WHEN sum(l.qty) OVER (PARTITION BY l.order_id) <> 0
+                  THEN l.qty::numeric / sum(l.qty) OVER (PARTITION BY l.order_id)
+                  ELSE 0 END AS w
+        FROM shop_order_lines l
+        JOIN shop_orders o ON o.id = l.order_id
+        LEFT JOIN shop_variants v ON v.id = l.variant_id
+        LEFT JOIN shop_products p ON p.id = v.product_id
+       WHERE o.paid_at IS NOT NULL AND o.paid_at >= ${since} AND o.paid_at < ${until}
+    )`;
+  const scopedCatWhere = sql`COALESCE(cat, ${ANALYTICS_UNCATEGORISED}) = ${cat}`;
+  /* The seven money fields of a category: item sales exact, the rest weighted. */
+  const scopedMoney = sql.raw(
+    `COALESCE(sum(line_total), 0)::bigint AS sales,
+     COALESCE(round(sum((grand_total - subtotal - shipping_total - tax_total) * w)), 0)::bigint AS discounts,
+     COALESCE(round(sum(shipping_total * w)), 0)::bigint AS delivery,
+     COALESCE(round(sum(tax_total * w)), 0)::bigint AS tax,
+     COALESCE(round(sum(grand_total * w)), 0)::bigint AS charged,
+     COALESCE(round(sum(refunded_total * w)), 0)::bigint AS refunded,
+     COALESCE(round(sum((grand_total - refunded_total) * w)), 0)::bigint AS net`,
+  );
+  const WAT_DAY_SCOPED = sql.raw(
+    `to_char(to_timestamp((paid_at + 3600000) / 1000.0) AT TIME ZONE 'UTC', 'YYYY-MM-DD')`,
+  );
+
+  /* The category comparison is always the whole window, filtered or not: it is
+   * what keeps the selector populated and the shares honest under a selection. */
+  const byCategoryP = db.execute(sql`
+      SELECT lower(COALESCE(l.category_name, NULLIF(p.category, ''))) AS key,
+             COALESCE(max(sc.name), max(COALESCE(l.category_name, NULLIF(p.category, '')))) AS name,
+             sum(l.qty)::int AS units,
+             sum(l.line_total)::bigint AS gross,
+             ${LINE_COST_COLUMNS},
+             COALESCE(sum(l.qty) FILTER (
+               WHERE l.category_name IS NULL AND NULLIF(p.category, '') IS NOT NULL
+             ), 0)::int AS fallback_units
+        FROM shop_order_lines l
+        JOIN shop_orders o ON o.id = l.order_id
+        LEFT JOIN shop_variants v ON v.id = l.variant_id
+        LEFT JOIN shop_products p ON p.id = v.product_id
+        LEFT JOIN shop_categories sc
+               ON lower(sc.name) = lower(COALESCE(l.category_name, NULLIF(p.category, '')))
+       WHERE o.paid_at IS NOT NULL AND o.paid_at >= ${since} AND o.paid_at < ${until}
+       GROUP BY lower(COALESCE(l.category_name, NULLIF(p.category, '')))
+       ORDER BY gross DESC, name ASC NULLS LAST`);
+
+  const [byDay, byStatus, totals, products, bySource, byChannel, byMethod, profit, byCategory] =
+    cat === null
+      ? await Promise.all([
     db.execute(sql`
       SELECT ${WAT_DAY} AS day,
              ${MONEY_COLUMNS},
@@ -345,33 +424,115 @@ export async function shopAnalytics(
         JOIN shop_orders o ON o.id = l.order_id
         LEFT JOIN shop_variants v ON v.id = l.variant_id
        WHERE o.paid_at IS NOT NULL AND o.paid_at >= ${since} AND o.paid_at < ${until}`),
+        byCategoryP,
+      ])
+      : await Promise.all([
     db.execute(sql`
-      SELECT lower(COALESCE(l.category_name, NULLIF(p.category, ''))) AS key,
-             COALESCE(max(sc.name), max(COALESCE(l.category_name, NULLIF(p.category, '')))) AS name,
+      ${scoped}
+      SELECT ${WAT_DAY_SCOPED} AS day,
+             ${scopedMoney},
+             count(DISTINCT order_id)::int AS orders,
+             COALESCE(round(sum(grand_total * w) FILTER (WHERE source = 'manual')), 0)::bigint AS manual_charged,
+             count(DISTINCT order_id) FILTER (WHERE source = 'manual')::int AS manual_orders
+        FROM scoped
+       WHERE ${scopedCatWhere}
+       GROUP BY 1 ORDER BY 1 ASC`),
+    /* Orders containing the category, placed in the window (unpaid included),
+     * each counted once — these sets overlap across categories by design. */
+    db.execute(sql`
+      WITH sc AS (
+        SELECT l.order_id, o.status,
+               lower(COALESCE(l.category_name, NULLIF(p.category, ''))) AS cat
+          FROM shop_order_lines l
+          JOIN shop_orders o ON o.id = l.order_id
+          LEFT JOIN shop_variants v ON v.id = l.variant_id
+          LEFT JOIN shop_products p ON p.id = v.product_id
+         WHERE o.placed_at >= ${since} AND o.placed_at < ${until}
+      )
+      SELECT status, count(*)::int AS count FROM (
+        SELECT DISTINCT order_id, status FROM sc
+         WHERE COALESCE(cat, ${ANALYTICS_UNCATEGORISED}) = ${cat}
+      ) t GROUP BY status ORDER BY status ASC`),
+    db.execute(sql`
+      ${scoped}
+      SELECT ${scopedMoney},
+             count(DISTINCT order_id)::int AS orders,
+             COALESCE(sum(qty), 0)::int AS items
+        FROM scoped
+       WHERE ${scopedCatWhere}`),
+    db.execute(sql`
+      SELECT l.variant_id, l.sku,
+             max(l.title) AS title,
              sum(l.qty)::int AS units,
              sum(l.line_total)::bigint AS gross,
-             ${LINE_COST_COLUMNS},
-             COALESCE(sum(l.qty) FILTER (
-               WHERE l.category_name IS NULL AND NULLIF(p.category, '') IS NOT NULL
-             ), 0)::int AS fallback_units
+             ${LINE_COST_COLUMNS}
         FROM shop_order_lines l
         JOIN shop_orders o ON o.id = l.order_id
         LEFT JOIN shop_variants v ON v.id = l.variant_id
         LEFT JOIN shop_products p ON p.id = v.product_id
-        LEFT JOIN shop_categories sc
-               ON lower(sc.name) = lower(COALESCE(l.category_name, NULLIF(p.category, '')))
        WHERE o.paid_at IS NOT NULL AND o.paid_at >= ${since} AND o.paid_at < ${until}
-       GROUP BY lower(COALESCE(l.category_name, NULLIF(p.category, '')))
-       ORDER BY gross DESC, name ASC NULLS LAST`),
-  ]);
+         AND ${catWhere}
+       GROUP BY l.variant_id, l.sku
+       ORDER BY gross DESC, units DESC, l.sku ASC
+       LIMIT ${TOP_PRODUCTS_CAP}`),
+    db.execute(sql`
+      ${scoped}
+      SELECT source,
+             ${scopedMoney},
+             count(DISTINCT order_id)::int AS orders,
+             COALESCE(sum(qty), 0)::int AS items
+        FROM scoped
+       WHERE ${scopedCatWhere}
+       GROUP BY source ORDER BY source ASC`),
+    db.execute(sql`
+      ${scoped}
+      SELECT sales_channel AS key, count(DISTINCT order_id)::int AS orders,
+             COALESCE(round(sum(grand_total * w)), 0)::bigint AS charged
+        FROM scoped
+       WHERE source = 'manual' AND ${scopedCatWhere}
+       GROUP BY 1 ORDER BY charged DESC, 1 ASC`),
+    db.execute(sql`
+      ${scoped}
+      SELECT payment_method AS key, count(DISTINCT order_id)::int AS orders,
+             COALESCE(round(sum(grand_total * w)), 0)::bigint AS charged
+        FROM scoped
+       WHERE source = 'manual' AND ${scopedCatWhere}
+       GROUP BY 1 ORDER BY charged DESC, 1 ASC`),
+    db.execute(sql`
+      SELECT COALESCE(sum(l.qty), 0)::int AS units,
+             COALESCE(sum(l.line_total), 0)::bigint AS gross,
+             ${LINE_COST_COLUMNS}
+        FROM shop_order_lines l
+        JOIN shop_orders o ON o.id = l.order_id
+        LEFT JOIN shop_variants v ON v.id = l.variant_id
+        LEFT JOIN shop_products p ON p.id = v.product_id
+       WHERE o.paid_at IS NOT NULL AND o.paid_at >= ${since} AND o.paid_at < ${until}
+         AND ${catWhere}`),
+        byCategoryP,
+      ]);
 
   const totalRow = totals.rows[0] ?? {};
   const money = readMoney(totalRow);
   const orders = Number(totalRow.orders ?? 0);
 
+  /* The display name for the active filter, read off the unfiltered
+   * comparison so an Uncategorised selection still names itself. */
+  const categoryName =
+    cat === null
+      ? null
+      : (() => {
+          const row = byCategory.rows.find(
+            (r) => (r.key == null ? ANALYTICS_UNCATEGORISED : String(r.key)) === cat,
+          );
+          return row && row.name != null ? String(row.name) : null;
+        })();
+
   return {
     generatedAt: a.now,
     days: a.days,
+    categoryFilter: cat,
+    categoryName,
+    moneyAllocated: cat !== null,
     totals: {
       ...money,
       orders,
