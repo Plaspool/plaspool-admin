@@ -5,6 +5,7 @@ import { sql } from 'drizzle-orm';
 import * as schema from '../db/schema';
 import { guardDb } from '../db/client';
 import { migrateWithReplayCheck } from '../db/replay';
+import { parkClockBeforeLaunch } from './era';
 import type { Db } from '../db/client';
 import type { AuthUser } from '../../shared/types';
 
@@ -43,7 +44,7 @@ export interface RawCtx {
 /**
  * Make the test driver behave like the production one.
  *
- * PGlite parses int8 into a JS number; `@neondatabase/serverless` returns it as
+ * PGlite parses int8 into a JS number; `postgres-js` returns it as
  * a string. Left alone, every bigint read is correct in the suite and wrong in
  * production — `row.expires_at <= now` becomes a string comparison, and
  * `row.created_at + TTL` becomes concatenation. Overriding the int8 parser to
@@ -54,6 +55,22 @@ export interface RawCtx {
  * numeric int8 is a test that documents a production 500.
  */
 const NEON_LIKE_PARSERS = { [types.INT8]: (value: string) => value };
+
+/*
+ * AT MODULE SCOPE, and the placement is the entire point. Importing this file is
+ * the first thing every server suite does, and ES module evaluation runs the
+ * imports before the importing file's own body — so a suite that anchors its
+ * fixtures with `const REAL = Date.now()` at the top of the file, or inside a
+ * `describe()` callback (which Vitest runs during collection, before any
+ * `beforeAll`), is already on the parked clock.
+ *
+ * Doing this inside `migratedDb()` instead looked equivalent and was not: by the
+ * time `beforeAll` ran, those constants had been read from the real clock, and a
+ * suite whose fixtures sit eight days ahead of the clock its own routes read
+ * fails as a future-date validation error. Measured, not theorised — that is
+ * exactly what `analytics.test.ts` and `marketing/summary/routes.test.ts` did.
+ */
+parkClockBeforeLaunch();
 
 export async function migratedDb(): Promise<RawCtx> {
   const client = new PGlite({ parsers: NEON_LIKE_PARSERS });

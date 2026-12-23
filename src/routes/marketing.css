@@ -1729,6 +1729,68 @@ a.mktstat:focus-visible {
   color: var(--ink-4);
   cursor: pointer;
 }
+/* ── the split popup: artwork left, words right, and only when there is art.
+   `--split` is applied by `Stage` on the same condition the figure is rendered
+   on, so a text-only popup is still the single 22rem card it always was. */
+.bnrpreview__card--split {
+  /* Load-bearing, not cosmetic: the card above is capped at 22rem, which is the
+     width of a column of text. Two columns inside 22rem is a 6rem picture beside
+     an unreadable headline. */
+  grid-template-columns: 1fr 1.1fr;
+  gap: var(--s4);
+  max-width: 34rem;
+  align-items: start;
+}
+/* The copy takes the wider half. A shopper reads the headline and only notices
+   the illustration, and at dialog width reading beats noticing. */
+.bnrpreview__figure {
+  display: grid;
+  aspect-ratio: 3 / 4;
+  overflow: hidden;
+  border-radius: var(--radius-m);
+  background: var(--paper-sunken);
+}
+/* The child rather than `img`, because `StoredImg` is not always an `img`: while
+   it resolves it renders a `skeleton` div, and if the blob is gone it renders an
+   `img-missing` div. Either filling the frame is the point — a zero-height
+   placeholder inside a 3:4 box reads as a broken preview instead of a loading one
+   (and `object-fit` on a div is inert, so one rule serves both cases).
+
+   The two zeroes are what makes the frame a FRAME. A grid item's automatic
+   minimum size is its min-content size, so a 1024×1365 illustration would widen
+   the track past the card and lengthen the row past the aspect-ratio box, and
+   `overflow: hidden` would then crop the bottom of a picture that `object-fit`
+   was supposed to centre. `height: 100%` cannot shrink what may not shrink. */
+.bnrpreview__figure > * {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  object-fit: cover;
+}
+/* `--s2`, the gap the card itself carried before this wrapper existed, so a
+   text-only popup renders pixel-identical to the popup this screen drew before
+   artwork was a thing. `__cta`'s `justify-self: start` below keeps working
+   against this grid, so it is not re-declared. */
+.bnrpreview__copy {
+  display: grid;
+  gap: var(--s2);
+  align-content: start;
+}
+/* The phone stage is capped at 23.5rem, so a split inside it would be two 11rem
+   columns — a postage stamp beside an unreadable headline. One column, picture
+   on top, is the approved mobile shape. The device is already a class on the
+   stage, so this is the section's existing responsive idiom rather than a new
+   mechanism fighting it: no `@media`, no container query. A 3:4 source filling a
+   23.5rem width would tower over the copy, hence the flatter frame. */
+.bnrpreview__stage--phone .bnrpreview__card--split {
+  grid-template-columns: 1fr;
+  max-width: none;
+}
+.bnrpreview__stage--phone .bnrpreview__figure {
+  aspect-ratio: 16 / 9;
+}
 /* section: a card in the flow of a page, dismissing nothing. */
 .bnrpreview__section {
   display: grid;

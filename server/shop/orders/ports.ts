@@ -105,6 +105,12 @@ export const NO_PAYMENT_DRAIN: PaymentDrain = () => Promise.resolve({ count: 0 }
  * `routes.ts` for why refund-then-cancel, in that order, is what makes a
  * thrown refund leave the order untouched rather than cancelled with no money
  * moved.
+ *
+ * A REFUND THE GATEWAY DID NOT CARRY OUT THROWS TOO, and that includes a key
+ * whose earlier attempt failed: `createRefund` used to hand that failed row
+ * back as a result, so a retried cancel cancelled the order with nothing
+ * refunded. It is `RefundFailedError` now (answered 422), which means an outcome
+ * that comes back at all is pending or succeeded.
  */
 export interface RefundOutcome {
   refundId: string;
@@ -125,6 +131,67 @@ export type RefundIssuer = (
     createdBy: string;
   },
 ) => Promise<RefundOutcome>;
+
+/**
+ * Ask every courier with a parcel in flight where it has got to, and report how
+ * that went.
+ *
+ * STRUCTURAL, LIKE `PaymentDrain` AND `RefundIssuer` ABOVE, AND FOR THE SAME
+ * RULE: `GET /admin/sweep` is Orders' route, and Orders does not import
+ * Logistics — not even a type, since a type-only import is still an import. The
+ * shape is declared here and the composition root (`server/index.ts`) is the one
+ * place allowed to know that the real implementation is
+ * `shop/logistics/sync.ts#syncCourierStatuses`.
+ *
+ * WHY IT IS IN THE SWEEP AT ALL. The couriers' webhooks are the mechanism; a
+ * callback can be lost to a deploy, a cold start, a 500 answered while the
+ * database was asleep, or a URL nobody registered. Without a scheduled second
+ * ask, a parcel delivered on Tuesday still reads "Pending Pick-Up" in the admin
+ * on Friday and its customer never got a shipment email — the same class of
+ * silence `drainPayments` exists for, one subsystem over.
+ *
+ * IT NEVER THROWS FOR A COURIER BEING DOWN. The failure is recorded per parcel
+ * and counted in `failed`, because a courier's bad afternoon must not stop the
+ * sweep that also settles payments.
+ */
+export type CourierSync = (
+  db: Db,
+  now: number,
+) => Promise<{ checked: number; changed: number; transitioned: number; failed: number }>;
+
+/**
+ * Ask every gateway about every payment that could still have taken money.
+ *
+ * STRUCTURAL FOR THE SAME RULE AS `CourierSync` AND `PaymentDrain`: the shape is
+ * declared here, and `server/index.ts` is the only place allowed to know that
+ * the implementation is `shop/payments/sync.ts#syncPaymentIntents`.
+ *
+ * WHY IT IS A SECOND PAYMENT SEAM AND NOT PART OF `PaymentDrain`. They cover
+ * different failures and only one of them is survivable on its own. The drain
+ * finishes events we STORED and did not process — the post-response-work gap. A
+ * webhook that never arrived leaves NO row, so the drain runs clean and reports
+ * nothing wrong while a shopper who paid has no order at all: the intent still
+ * reads `requires_payment`, `checkout.completed` was never emitted, and there is
+ * nothing in the admin to notice. Folding the two together would hide that
+ * distinction behind one number; keeping them apart is what lets the sweep's
+ * answer say "we asked the gateways about four payments and one had gone
+ * through".
+ *
+ * IT NEVER THROWS FOR A GATEWAY BEING DOWN. Recorded per intent and counted in
+ * `failed`, exactly as a courier's bad afternoon is.
+ */
+export type IntentSync = (
+  db: Db,
+  now: number,
+) => Promise<{
+  checked: number;
+  changed: number;
+  captured: number;
+  failed: number;
+  /** Set when the pass could not work out which payments to ask about at all —
+   *  distinct from `checked: 0`, which means it looked and found none. */
+  error?: string;
+}>;
 
 export interface OrdersDeps {
   customer?: CustomerResolver;
@@ -201,6 +268,36 @@ export interface OrdersDeps {
    * was requested and this is absent.
    */
   refund?: RefundIssuer;
+  /**
+   * ASK THE COURIERS WHERE THE PARCELS ARE, on the schedule. See
+   * {@link CourierSync}. Wired at the composition root to
+   * `syncCourierStatuses`.
+   *
+   * ABSENT MEANS THE SWEEP SIMPLY DOES NOT ASK, and `runSweep` reports
+   * `couriers: null` rather than a zeroed summary — a deployment with no
+   * couriers wired is a different thing from one that looked and found nothing
+   * to do, and an operator reading the sweep's answer has to be able to tell
+   * them apart.
+   */
+  syncCouriers?: CourierSync;
+  /**
+   * ASK THE GATEWAYS WHETHER THESE PAYMENTS WENT THROUGH, on the schedule. See
+   * {@link IntentSync}. Wired at the composition root to `syncPaymentIntents`.
+   *
+   * ABSENT MEANS THE SWEEP DOES NOT ASK, and reports `intents: null` — the same
+   * distinction `syncCouriers` draws, and it matters more here: a deployment
+   * holding no gateway keys must not report "we checked, all fine" about money.
+   */
+  syncIntents?: IntentSync;
+  /**
+   * REFRESH THE DAILY EXCHANGE RATES, on the schedule (1160). Wired at the
+   * composition root to `refreshFeedRates` — injected rather than imported for
+   * the same rule as `syncCouriers`. It fetches only when a rate is due (twelve
+   * hours), never throws, and never touches a hand-set rate.
+   *
+   * ABSENT MEANS THE SWEEP DOES NOT REFRESH, and reports `rates: null`.
+   */
+  refreshRates?: (db: Db, now: number) => Promise<unknown>;
 }
 
 export interface ResolvedDeps {
@@ -211,6 +308,12 @@ export interface ResolvedDeps {
   drainPayments: PaymentDrain;
   redemption?: (db: Db) => PointsRedemptionPort;
   refund: RefundIssuer | null;
+  /** `null` when no courier subsystem is wired — see {@link OrdersDeps.syncCouriers}. */
+  syncCouriers: CourierSync | null;
+  /** `null` when no gateway is wired — see {@link OrdersDeps.syncIntents}. */
+  syncIntents: IntentSync | null;
+  /** `null` when not wired — see {@link OrdersDeps.refreshRates}. */
+  refreshRates: ((db: Db, now: number) => Promise<unknown>) | null;
 }
 
 /**
@@ -299,6 +402,9 @@ export function resolveDeps(deps: OrdersDeps = {}): ResolvedDeps {
     drainPayments: merged.drainPayments ?? NO_PAYMENT_DRAIN,
     redemption: merged.redemption,
     refund: merged.refund ?? null,
+    syncCouriers: merged.syncCouriers ?? null,
+    syncIntents: merged.syncIntents ?? null,
+    refreshRates: merged.refreshRates ?? null,
   };
 }
 

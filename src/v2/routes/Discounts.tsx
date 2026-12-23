@@ -17,16 +17,16 @@ import { useToast } from '../ui/Toast';
  * DISCOUNTS — the feature this build adds, and the screen v1 replaced with a
  * "Planned" placeholder.
  *
- * IT WAS A PLACEHOLDER FOR A GOOD REASON AND THAT REASON STILL HOLDS. The
- * server half has been complete for a while — table, CHECKs, CRUD — but
- * `computeTotals` never reads these rows, so a code created here does nothing
- * at checkout. v1 refused to ship a table of codes on the grounds that a table
- * implies the codes are the feature, when the feature is the half nobody built.
+ * CODES DO SOMETHING NOW. The server half has been complete for a while —
+ * table, CHECKs, CRUD — but `priceCart()` validates the cart's code and applies
+ * it at both preview and freeze, so a code created here changes what a shopper
+ * pays, and the order consumer bumps `redeemed_count` when that order commits.
  *
  * v2 SHIPPED THE TABLE WITH A GAP NOTICE ABOVE IT; the owner had the notice
  * removed on 2026-08-31, accepting the storefront gap as their own knowledge
- * rather than a banner. The gap itself still holds until redemption ships —
- * nothing on this screen changes when it does.
+ * rather than a banner. The gap that is left is the automatic discount — money
+ * off with no code to type. The create route has no such method, so the form
+ * offers the choice and refuses to save it.
  *
  * ── WHAT THE UI DELIBERATELY DOES NOT OFFER ────────────────────────────────
  * There is no "Edit" on a row. The server has no route for changing what a code
@@ -61,6 +61,11 @@ function derive(d: Discount, now: number): { label: string; tone: 'ok' | 'warn' 
 
 function valueOf(d: Discount): string {
   if (d.kind === 'percent') return `${((d.percentBps ?? 0) / 100).toFixed(((d.percentBps ?? 0) % 100) === 0 ? 0 : 2)}% off`;
+  if (d.kind === 'free_shipping') {
+    return d.shippingCapMinor === null
+      ? 'Free delivery'
+      : `Up to ${money(d.shippingCapMinor, d.currency ?? 'NGN')} off delivery`;
+  }
   return `${money(d.amountMinor ?? 0, d.currency ?? 'NGN')} off`;
 }
 
@@ -121,7 +126,15 @@ export default function Discounts() {
       primary: true,
       render: (d) => (
         <IdCell
-          thumb={d.kind === 'percent' ? <Percent aria-hidden="true" /> : <Receipt aria-hidden="true" />}
+          thumb={
+            d.kind === 'percent' ? (
+              <Percent aria-hidden="true" />
+            ) : d.kind === 'free_shipping' ? (
+              <Truck aria-hidden="true" />
+            ) : (
+              <Receipt aria-hidden="true" />
+            )
+          }
           title={<span className="mono">{d.code}</span>}
           meta={d.note ?? undefined}
         />
@@ -273,12 +286,11 @@ export default function Discounts() {
  * The modal the reference admin opens before the create form.
  *
  * IT LISTS THE UNSUPPORTED TYPES TOO, disabled and labelled. Showing only the
- * two this backend can do would make the product look like it has decided
- * against per-product discounts and free shipping, when in fact nobody has
- * built them. Disabled rows say which it is, and they are also the roadmap the
- * next session reads.
+ * types this backend can do would make the product look like it has decided
+ * against per-product discounts, when in fact nobody has built one. Disabled
+ * rows say which it is, and they are also the roadmap the next session reads.
  */
-function TypePicker({ onClose, onPick }: { onClose: () => void; onPick: (kind: 'percent' | 'fixed_amount') => void }) {
+function TypePicker({ onClose, onPick }: { onClose: () => void; onPick: (kind: 'percent' | 'fixed_amount' | 'free_shipping') => void }) {
   return (
     <Modal title="Select discount type" onClose={onClose} flush wide>
       <button className="pick" type="button" onClick={() => onPick('percent')}>
@@ -307,6 +319,21 @@ function TypePicker({ onClose, onPick }: { onClose: () => void; onPick: (kind: '
         </span>
       </button>
 
+      <button className="pick" type="button" onClick={() => onPick('free_shipping')}>
+        <span className="pick__icon">
+          <Truck />
+        </span>
+        <span>
+          <span className="pick__title">Free delivery</span>
+          <span className="pick__body">
+            Take the delivery charge off the order — or cap the waiver at an amount.
+          </span>
+        </span>
+        <span className="pick__chev">
+          <ChevronRight />
+        </span>
+      </button>
+
       <button className="pick" type="button" disabled style={{ opacity: 0.5, cursor: 'not-allowed' }}>
         <span className="pick__icon">
           <Package />
@@ -315,18 +342,6 @@ function TypePicker({ onClose, onPick }: { onClose: () => void; onPick: (kind: '
           <span className="pick__title">Amount off specific products</span>
           <span className="pick__body">
             Not built — a code has no product or category scope in the model yet.
-          </span>
-        </span>
-      </button>
-
-      <button className="pick" type="button" disabled style={{ opacity: 0.5, cursor: 'not-allowed' }}>
-        <span className="pick__icon">
-          <Truck />
-        </span>
-        <span>
-          <span className="pick__title">Free shipping</span>
-          <span className="pick__body">
-            Not built — needs the delivery quote to accept a waiver at checkout.
           </span>
         </span>
       </button>

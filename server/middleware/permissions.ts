@@ -54,7 +54,15 @@ const RULES: readonly Rule[] = [
   { prefix: '/api/shop/admin/shipping-options', domain: 'settings' },
   { prefix: '/api/shop/admin/delivery-areas', domain: 'settings' },
   { prefix: '/api/shop/admin/delivery-settings', domain: 'settings' },
+  /* Which courier is switched on, the address we ship from, the box we quote
+   * against (migration 0990) — settings, beside the zones it prices against.
+   * `GET /api/shop/logistics/provider` is deliberately NOT here: it matches no
+   * prefix, so every teammate who packs a parcel can read which courier is on
+   * while only this admin half is owner-and-developer work. */
+  { prefix: '/api/shop/admin/logistics', domain: 'settings' },
   { prefix: '/api/shop/admin/notification-settings', domain: 'settings' },
+  /* Migration 1240. Settings → Mystery box, including building boxes ahead. */
+  { prefix: '/api/shop/admin/mystery-box', domain: 'settings' },
   /*
    * `orders` AND NOT `settings`, unlike the line above it, because these two
    * prefixes answer different questions for different people. The settings say

@@ -1,37 +1,17 @@
 /**
- * Web Push — the buzz that reaches a phone with the admin closed.
+ * Web Push — DEPRECATED. The transport is gone; the storage is not.
  *
- * ═══════════════════ WHY THIS EXISTS AT ALL ═══════════════════
- * Migration 0980 shipped three ways to say "an order came in": an email, a row
- * in the bell, and a notification the admin raises while somebody has it open.
- * The third is only as awake as the page, so the case the owner cares about —
- * an order at eleven at night, laptop shut — was carried by email alone. This
- * closes it: the browser's push service delivers with every tab gone.
+ * The delivery half (`web-push`, VAPID signing, the POST to each push service)
+ * was removed when the admin moved to Cloudflare Workers. Subscriptions keep
+ * being registered and the tables stay, so the settings screen, the bell and the
+ * email path are untouched — and a deployment can turn delivery back on without a
+ * migration. `pushConfigured()` answers `false`, which is the state the client
+ * already handles for a deployment with no VAPID keys.
  *
- * ═══════════════════ THE DEFAULT IMPORT IS LOAD-BEARING ═══════════════════
- * `web-push` IS COMMONJS, and CLAUDE.md §5 records what that costs when it is
- * imported as a namespace: `vite.server.config.ts` builds with `ssr`, which
- * EXTERNALISES node_modules, so Node's own ESM loader resolves this in
- * production while vite-node interops it in vitest. Measured here on 3.6.7,
- * exactly as papaparse behaved:
- *
- *     import * as webpush from 'web-push'   ->  webpush.sendNotification === undefined
- *     import webpush from 'web-push'        ->  works
- *
- * A namespace import is therefore a 500 on every deployment and a green suite,
- * and a NAMED import (`import { sendNotification }`) is worse — the same lexer
- * blindness makes it a link-time SyntaxError under Node. `push-loader.test.ts`
- * runs this file's own import line through `node --input-type=module` so the
- * guard cannot rot.
- *
- * ═══════════════════ IT NEVER THROWS ═══════════════════
- * Every entry point here answers with a count. The caller is the commerce-event
- * consumer, where an exception is a sweep that stops at its first problem
- * forever — the same rule `queueStaffOrderEmail` carries and for the same
- * reason. A push that fails is a notification nobody got, which is exactly what
- * the email is for.
+ * Every entry point here still answers with a count and never throws. The caller
+ * is the commerce-event consumer, where an exception is a sweep that stops at its
+ * first problem forever — the same rule `queueStaffOrderEmail` carries.
  */
-import webpush from 'web-push';
 import { sql } from 'drizzle-orm';
 import { getEnv } from '../../env';
 import { ID, newId } from './ids';
@@ -83,9 +63,9 @@ function vapid(): Vapid | null {
   return { publicKey, privateKey, subject: subject === '' ? 'mailto:support@plaspool.com' : subject };
 }
 
-/** Whether this deployment can push at all. The single gate every caller asks. */
+/** Whether this deployment can push at all. Deprecated: it cannot. */
 export function pushConfigured(): boolean {
-  return vapid() !== null;
+  return false;
 }
 
 /** The key a browser needs to subscribe, or `null` when push is not set up. */
@@ -144,111 +124,18 @@ export async function countPushSubscriptions(db: Db, userId: string): Promise<nu
   return Number(res.rows[0]?.n ?? 0);
 }
 
-interface Row {
-  id: string;
-  endpoint: string;
-  p256dh: string;
-  auth: string;
-}
-
 /**
  * Push one message to every device belonging to any of `userIds`.
  *
- * @returns how many devices actually received it. Zero is an ordinary answer —
- * push is not set up, nobody has subscribed, or every device is gone.
- *
- * DEAD SUBSCRIPTIONS ARE DELETED, NOT RETRIED. A push service answers 404 or
- * 410 for an endpoint that no longer exists — the browser was uninstalled, the
- * permission revoked, the profile wiped — and that is permanent by definition.
- * Leaving those rows would mean every future order paying for a round trip that
- * cannot succeed, growing without bound as devices come and go. Any OTHER
- * status is left alone: a 429 or a 503 is the service having a moment, and
- * deleting a live device over it would silently unsubscribe somebody.
+ * DEPRECATED: the transport is gone, so this delivers to none and reports zero.
+ * The signature stays because `order-push.ts` and the test route call it through
+ * the seam a live deployment would use. Never throws — the caller is a sweep.
  */
 export async function sendPushToUsers(
-  db: Db,
-  userIds: readonly string[],
-  payload: PushPayload,
-  now: number,
+  _db: Db,
+  _userIds: readonly string[],
+  _payload: PushPayload,
+  _now: number,
 ): Promise<number> {
-  try {
-    const config = vapid();
-    if (config === null || userIds.length === 0) return 0;
-
-    const res = await db.execute(sql`
-      SELECT id, endpoint, p256dh, auth
-        FROM shop_push_subscriptions
-       WHERE user_id = ANY(${sql.param(userIds)}::uuid[])`);
-    const rows = res.rows as unknown as Row[];
-    if (rows.length === 0) return 0;
-
-    webpush.setVapidDetails(config.subject, config.publicKey, config.privateKey);
-    const body = JSON.stringify(payload);
-
-    const gone: string[] = [];
-    const delivered: string[] = [];
-
-    /* Sequential rather than Promise.all: a shop has a handful of devices, and
-     * this runs inside a sweep that `vercel.json` caps at maxDuration 30 — one
-     * push service being slow must not multiply into a parallel pile-up that
-     * eats the budget the payments settling actually needs. */
-    for (const row of rows) {
-      try {
-        await webpush.sendNotification(
-          { endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } },
-          body,
-          { TTL: PUSH_TTL_SECONDS },
-        );
-        delivered.push(row.id);
-      } catch (cause) {
-        const status = (cause as { statusCode?: number } | null)?.statusCode;
-        if (status === 404 || status === 410) gone.push(row.id);
-        else {
-          // Name and message only — never the endpoint, which identifies a device.
-          console.error(
-            '[push]',
-            JSON.stringify({
-              name: cause instanceof Error ? cause.name : 'unknown',
-              message: cause instanceof Error ? cause.message : String(cause),
-              status: status ?? null,
-            }),
-          );
-        }
-      }
-    }
-
-    if (gone.length > 0) {
-      await db.execute(
-        sql`DELETE FROM shop_push_subscriptions WHERE id = ANY(${sql.param(gone)}::text[])`,
-      );
-    }
-    if (delivered.length > 0) {
-      await db.execute(sql`
-        UPDATE shop_push_subscriptions SET last_success_at = ${now}
-         WHERE id = ANY(${sql.param(delivered)}::text[])`);
-    }
-
-    return delivered.length;
-  } catch (cause) {
-    /* The outer net. Anything unexpected — a driver error, a malformed row —
-     * is a notification nobody got, never a sweep that dies. */
-    console.error(
-      '[push]',
-      JSON.stringify({
-        name: cause instanceof Error ? cause.name : 'unknown',
-        message: cause instanceof Error ? cause.message : String(cause),
-      }),
-    );
-    return 0;
-  }
+  return 0;
 }
-
-/**
- * How long a push service may hold an undelivered message.
- *
- * Six hours: long enough to survive a phone that is off overnight-ish, short
- * enough that nobody is woken at dawn about an order already packed. A push
- * outliving its own usefulness is worse than one that never arrived, because
- * the reader acts on it.
- */
-const PUSH_TTL_SECONDS = 6 * 60 * 60;

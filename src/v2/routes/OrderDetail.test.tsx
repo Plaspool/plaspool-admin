@@ -231,17 +231,38 @@ function parcel(status: 'pending' | 'shipped' | 'delivered' | 'cancelled') {
 
 function withOrder(
   fulfillments: unknown[] = [],
-  overrides: { addOns?: unknown[]; addOnTotal?: number } = {},
+  overrides: {
+    addOns?: unknown[];
+    addOnTotal?: number;
+    shippingAddress?: unknown;
+    order?: Record<string, unknown>;
+    payment?: unknown;
+  } = {},
 ): void {
+  const start = { ...order, ...overrides.order };
+  const base =
+    overrides.addOnTotal === undefined ? start : { ...start, addOnTotal: overrides.addOnTotal };
   when(ORDER, {
-    order: overrides.addOnTotal === undefined ? order : { ...order, addOnTotal: overrides.addOnTotal },
+    order:
+      overrides.shippingAddress === undefined
+        ? base
+        : { ...base, shippingAddress: overrides.shippingAddress },
     lines: [line],
     fulfillments,
     timeline: [],
     emails: [],
-    payment,
+    payment: overrides.payment === undefined ? payment : overrides.payment,
     ...(overrides.addOns === undefined ? {} : { addOns: overrides.addOns }),
   });
+}
+
+/** The same paid order, its payment taken through Flutterwave. */
+const flutterwavePayment = { ...payment, provider: 'flutterwave' };
+
+async function openRefund(user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> {
+  await user.click(screen.getByRole('button', { name: 'More actions' }));
+  await user.click(await screen.findByRole('menuitem', { name: 'Refund payment…' }));
+  return screen.findByRole('dialog', { name: 'Refund payment' });
 }
 
 function mount() {
@@ -356,10 +377,191 @@ describe('the order detail screen', () => {
     await user.click(within(dialog).getByRole('radio', { name: /Refund in full/ }));
     await user.click(within(dialog).getByRole('button', { name: 'Cancel order' }));
 
+    /* Migration 1200: a paid cancel also says what goes back in stock. Nothing
+       has shipped, so by default every unit does — both of line_1's two. */
     await waitFor(() =>
-      expect(sent(CANCEL, 'POST')).toEqual({ refund: { kind: 'percent', percent: 100 } }),
+      expect(sent(CANCEL, 'POST')).toEqual({
+        refund: { kind: 'percent', percent: 100 },
+        restock: { lines: [{ orderLineId: 'line_1', qty: 2 }], keptOutReason: null },
+      }),
     );
     expect(await screen.findByText('PP-1042-7 cancelled')).toBeTruthy();
+  });
+
+  /*
+   * THE GATEWAY IS THE PAYMENT'S OWN, NEVER ASSUMED. The refund window said
+   * "The money goes back through Paystack" on every order, and production's
+   * first Flutterwave refund (2026-09-15) was refused and shown as `internal`.
+   */
+  it('names the gateway that took the payment, and says the refund goes back through it', async () => {
+    const user = userEvent.setup();
+    withOrder([], { payment: flutterwavePayment });
+    mount();
+    await loaded();
+
+    expect(screen.getByText('Flutterwave')).toBeTruthy();
+
+    const dialog = await openRefund(user);
+    expect(within(dialog).getByText(/^The money goes back through Flutterwave\./)).toBeTruthy();
+    expect(within(dialog).queryByText(/Paystack/)).toBeNull();
+  });
+
+  it('says in words that the gateway refused a refund, instead of showing its error code', async () => {
+    const user = userEvent.setup();
+    withOrder([], { payment: flutterwavePayment });
+    when(
+      REFUNDS,
+      { error: 'refund_failed', provider: 'flutterwave', outcome: 'refused', code: 'invalid_request', requestId: 'req_r' },
+      422,
+    );
+    mount();
+    await loaded();
+
+    const dialog = await openRefund(user);
+    await user.type(within(dialog).getByLabelText('Amount'), '150');
+    await user.click(within(dialog).getByRole('button', { name: 'Refund' }));
+
+    expect(
+      await within(dialog).findByText('Flutterwave refused this refund, so no money was sent.'),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText('refund_failed')).toBeNull();
+    expect(screen.queryByText(/^Refunded/)).toBeNull();
+  });
+
+  /*
+   * A REFUND NOBODY COULD CONFIRM IS HELD (owner's rule, 2026-09-15). The window
+   * closes and the order re-reads, because what happens next lives on the order
+   * page — the held refund, with the two buttons that settle it.
+   */
+  const UNCONFIRMED = {
+    error: 'refund_failed',
+    provider: 'flutterwave',
+    outcome: 'unconfirmed',
+    code: 'provider_unavailable',
+    requestId: 'req_u',
+  };
+  const HELD_MESSAGE = 'Flutterwave didn’t confirm this refund, so the money is held. See the note on this order.';
+
+  it('closes the cancel window and points at the order when its refund was not confirmed', async () => {
+    const user = userEvent.setup();
+    withOrder([], { payment: flutterwavePayment });
+    when(CANCEL, UNCONFIRMED, 422);
+    mount();
+    await loaded();
+
+    await user.click(screen.getByRole('button', { name: 'More actions' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Cancel order…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Cancel PP-1042-7?' });
+    await user.click(within(dialog).getByRole('radio', { name: /Refund in full/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel order' }));
+
+    expect(await screen.findByText(HELD_MESSAGE)).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(reads(ORDER)).toBe(2));
+    expect(screen.queryByText('PP-1042-7 cancelled')).toBeNull();
+  });
+
+  it('closes the refund window and points at the order when the refund was not confirmed', async () => {
+    const user = userEvent.setup();
+    withOrder([], { payment: flutterwavePayment });
+    when(REFUNDS, UNCONFIRMED, 422);
+    mount();
+    await loaded();
+
+    const dialog = await openRefund(user);
+    await user.type(within(dialog).getByLabelText('Amount'), '150');
+    await user.click(within(dialog).getByRole('button', { name: 'Refund' }));
+
+    expect(await screen.findByText(HELD_MESSAGE)).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(reads(ORDER)).toBe(2));
+    expect(screen.queryByText(/^Refunded/)).toBeNull();
+  });
+
+  describe('a refund nobody could confirm', () => {
+    const RESOLVE = '/api/shop/admin/payments/refunds/rfd_held/resolve';
+    const held = {
+      ...flutterwavePayment,
+      refundedTotal: 530000,
+      unconfirmedRefunds: [{ id: 'rfd_held', amount: 530000, currency: 'NGN', createdAt: NOW - 3_600_000 }],
+    };
+
+    it('shows it on the order, and does not offer the held money for another refund', async () => {
+      const user = userEvent.setup();
+      withOrder([], { payment: held });
+      mount();
+      await loaded();
+
+      expect(screen.getByText('Refund not confirmed')).toBeTruthy();
+      // The amount either way ICU renders it (see `amount` at the foot of this file).
+      expect(
+        screen.getByText(/^Flutterwave didn’t confirm the (?:₦|NGN[\s ]?)5,300\.00 refund/),
+      ).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'It went through' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'It didn’t go through' })).toBeTruthy();
+
+      await user.click(screen.getByRole('button', { name: 'More actions' }));
+      expect(screen.queryByRole('menuitem', { name: 'Refund payment…' })).toBeNull();
+    });
+
+    it('marks it sent once the owner confirms, and re-reads the order', async () => {
+      const user = userEvent.setup();
+      withOrder([], { payment: held });
+      when(RESOLVE, { refund: { id: 'rfd_held', status: 'succeeded' } });
+      mount();
+      await loaded();
+
+      await user.click(screen.getByRole('button', { name: 'It went through' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Mark the refund as sent?' });
+      expect(sentNothing(RESOLVE)).toBe(true);
+      await user.click(within(dialog).getByRole('button', { name: 'Mark as sent' }));
+
+      await waitFor(() => expect(sent(RESOLVE, 'POST')).toEqual({ outcome: 'sent' }));
+      expect(await screen.findByText('Refund marked as sent')).toBeTruthy();
+      await waitFor(() => expect(reads(ORDER)).toBe(2));
+    });
+
+    it('marks it not sent once the owner confirms', async () => {
+      const user = userEvent.setup();
+      withOrder([], { payment: held });
+      when(RESOLVE, { refund: { id: 'rfd_held', status: 'failed' } });
+      mount();
+      await loaded();
+
+      await user.click(screen.getByRole('button', { name: 'It didn’t go through' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Mark the refund as not sent?' });
+      await user.click(within(dialog).getByRole('button', { name: 'Mark as not sent' }));
+
+      await waitFor(() => expect(sent(RESOLVE, 'POST')).toEqual({ outcome: 'not_sent' }));
+      expect(await screen.findByText('Refund marked as not sent. The money can be refunded again.')).toBeTruthy();
+    });
+
+    it('asks the owner to wait while the refund may still be on its way', async () => {
+      const user = userEvent.setup();
+      withOrder([], { payment: held });
+      when(RESOLVE, { error: 'refund_still_sending', requestId: 'req_s' }, 409);
+      mount();
+      await loaded();
+
+      await user.click(screen.getByRole('button', { name: 'It didn’t go through' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Mark the refund as not sent?' });
+      await user.click(within(dialog).getByRole('button', { name: 'Mark as not sent' }));
+
+      expect(
+        await within(dialog).findByText('This refund was sent less than a minute ago. Wait a minute, then try again.'),
+      ).toBeTruthy();
+    });
+  });
+
+  it('waits on the gateway that is actually taking the payment', async () => {
+    withOrder([], {
+      order: { status: 'pending', paidAt: null },
+      payment: { ...flutterwavePayment, status: 'requires_payment' },
+    });
+    mount();
+    await loaded();
+
+    expect(screen.getByText(/once Flutterwave confirms/)).toBeTruthy();
   });
 
   it('reads an ABSENT order off a delivered parcel as nothing to settle', async () => {
@@ -626,5 +828,279 @@ describe('add-ons on the order', () => {
 
     expect(screen.queryByText('Add-ons')).toBeNull();
     expect(await screen.findByText('Recycled Spool')).toBeTruthy();
+  });
+});
+
+/**
+ * WHAT THE COURIER WAS TOLD, WHEN IT IS NOT WHAT THE CUSTOMER TYPED.
+ *
+ * The shopper picks a routing city from the courier's own list because Terminal
+ * refuses a city that is not on it. Staff chasing a parcel need to see the zone
+ * it actually went out under — otherwise "we booked it to Gwarinpa" and the
+ * waybill saying Maitama is a mystery nobody can resolve from this screen.
+ *
+ * A QUIET SECOND LINE, NOT A REPLACEMENT. The customer's own city is still the
+ * one printed in its usual place, and the zone only appears when the two
+ * genuinely differ — which on most orders they will not.
+ */
+describe('the courier zone on the address', () => {
+  it('shows the zone as a second line when it is not the city the customer typed', async () => {
+    withOrder([], { shippingAddress: { ...address, routingCity: 'Maitama' } });
+    mount();
+    await loaded();
+
+    // The customer's own city survives, in its usual place.
+    expect(screen.getAllByText(/Gwarinpa/).length).toBeGreaterThan(0);
+    expect(await screen.findByText(/Maitama · courier zone/)).toBeTruthy();
+  });
+
+  it('says nothing when the courier was told the same city', async () => {
+    withOrder([], { shippingAddress: { ...address, routingCity: 'Gwarinpa' } });
+    mount();
+    await loaded();
+
+    expect(screen.queryByText(/courier zone/)).toBeNull();
+  });
+
+  /* Every order placed before migration 1020, which is all of them so far. */
+  it('says nothing for an order that never named a zone', async () => {
+    withOrder();
+    mount();
+    await loaded();
+
+    expect(screen.queryByText(/courier zone/)).toBeNull();
+  });
+});
+
+// ============================================================================
+
+/**
+ * PUTTING STOCK BACK ON CANCEL (migration 1200). Before this the dialog said
+ * "Cancelling puts the stock back" and nothing did. The owner chose a number per
+ * line over an automatic restock: only the person holding the parcel knows
+ * whether a spool can be sold again.
+ */
+describe('putting stock back when cancelling', () => {
+  const openCancel = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(screen.getByRole('button', { name: 'More actions' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Cancel order…' }));
+    return screen.findByRole('dialog', { name: 'Cancel PP-1042-7?' });
+  };
+
+  it('offers every unit that has not shipped, and says so plainly', async () => {
+    const user = userEvent.setup();
+    withOrder();
+    mount();
+    await loaded();
+    const dialog = await openCancel(user);
+
+    expect(within(dialog).queryByText(/puts the stock back/)).toBeNull();
+    const box = within(dialog).getByLabelText('Put back how many of Recycled Spool');
+    expect(box).toHaveProperty('value', '2');
+    expect(box).toHaveProperty('max', '2');
+    expect(within(dialog).queryByLabelText(/Why the rest stays out/)).toBeNull();
+  });
+
+  it('caps a line at the units that never shipped', async () => {
+    const user = userEvent.setup();
+    withOrder([parcel('shipped')]);
+    mount();
+    await loaded();
+    const dialog = await openCancel(user);
+
+    const box = within(dialog).getByLabelText('Put back how many of Recycled Spool');
+    expect(box).toHaveProperty('value', '1');
+    expect(box).toHaveProperty('max', '1');
+    expect(within(dialog).getByText('1 already sent out')).toBeTruthy();
+  });
+
+  it('sends a lowered number with the reason for what stays out', async () => {
+    const user = userEvent.setup();
+    withOrder();
+    when(CANCEL, { order: { ...order, status: 'cancelled', cancelledAt: NOW }, restock: { returned: 1, refused: [] } });
+    mount();
+    await loaded();
+    const dialog = await openCancel(user);
+
+    const box = within(dialog).getByLabelText('Put back how many of Recycled Spool');
+    await user.clear(box);
+    await user.type(box, '1');
+    await user.type(within(dialog).getByLabelText(/Why the rest stays out/), 'Seal broken');
+    await user.click(within(dialog).getByRole('radio', { name: /Refund in full/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel order' }));
+
+    await waitFor(() =>
+      expect(sent(CANCEL, 'POST')).toEqual({
+        refund: { kind: 'percent', percent: 100 },
+        restock: { lines: [{ orderLineId: 'line_1', qty: 1 }], keptOutReason: 'Seal broken' },
+      }),
+    );
+  });
+
+  it('refuses a number above what can go back, before anything reaches the server', async () => {
+    const user = userEvent.setup();
+    withOrder();
+    mount();
+    await loaded();
+    const dialog = await openCancel(user);
+
+    const box = within(dialog).getByLabelText('Put back how many of Recycled Spool');
+    await user.clear(box);
+    await user.type(box, '5');
+    await user.click(within(dialog).getByRole('radio', { name: /Refund in full/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel order' }));
+
+    expect(await within(dialog).findByText('Recycled Spool: a whole number from 0 to 2.')).toBeTruthy();
+    expect(sentNothing(CANCEL)).toBe(true);
+  });
+
+  it('tells staff when the cancel went through but the stock could not be put back', async () => {
+    const user = userEvent.setup();
+    withOrder();
+    when(CANCEL, { order: { ...order, status: 'cancelled', cancelledAt: NOW }, restock: { failed: true } });
+    mount();
+    await loaded();
+    const dialog = await openCancel(user);
+    await user.click(within(dialog).getByRole('radio', { name: /Refund in full/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel order' }));
+
+    expect(
+      await screen.findByText('PP-1042-7 cancelled, but the stock wasn’t put back. Adjust the stock count by hand.'),
+    ).toBeTruthy();
+  });
+
+  it('shows no list for an unpaid order, and sends no restock', async () => {
+    const user = userEvent.setup();
+    when(ORDER, {
+      order: { ...order, status: 'pending', paidAt: null },
+      lines: [line],
+      fulfillments: [],
+      timeline: [],
+      emails: [],
+      payment: null,
+    });
+    when(CANCEL, { order: { ...order, status: 'cancelled', cancelledAt: NOW } });
+    mount();
+    await loaded();
+    const dialog = await openCancel(user);
+
+    expect(within(dialog).queryByLabelText('Put back how many of Recycled Spool')).toBeNull();
+    expect(within(dialog).getByText(/Items set aside for it go back in stock within about 30 minutes/)).toBeTruthy();
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel order' }));
+    await waitFor(() => expect(sent(CANCEL, 'POST')).toEqual({}));
+  });
+});
+
+/**
+ * REFRESH STATUS — asking the gateway when the webhook never arrived.
+ *
+ * WHAT THESE CASES ARE ACTUALLY FOR is the wiring, not the wording: the PATH,
+ * the METHOD and the role gate. The server half of this feature is proved in
+ * `server/shop/payments/sync.test.ts` and through the real composition root in
+ * `server/shop/composition.test.ts`; what no server test can catch is a button
+ * that posts to the wrong URL, which is the failure this harness exists for.
+ */
+describe('refresh status on an unpaid order', () => {
+  const REFRESH = '/api/shop/admin/payments/intents/pi_1/refresh';
+
+  /** The order as it looks when the money has not arrived — no payment row yet. */
+  function unpaid(): void {
+    when(ORDER, {
+      order: { ...order, status: 'pending', paidAt: null },
+      lines: [line],
+      fulfillments: [],
+      timeline: [],
+      emails: [],
+      payment: null,
+    });
+  }
+
+  it('asks the gateway about this intent, and says what came back', async () => {
+    const user = userEvent.setup();
+    unpaid();
+    when(REFRESH, {
+      asked: true,
+      gateway: 'paystack',
+      gatewayStatus: 'captured',
+      status: 'captured',
+      changed: true,
+      anomaly: null,
+    });
+    mount();
+    await loaded();
+
+    await user.click(screen.getByRole('button', { name: 'Refresh status' }));
+
+    /* The path and the method, which is the whole point of stubbing `fetch`
+       rather than the module. */
+    await waitFor(() => expect(sent(REFRESH, 'POST')).toEqual({}));
+    expect(await screen.findByText('Paystack says this was paid. The order is up to date now.')).toBeTruthy();
+  });
+
+  it('says plainly when the money still is not there', async () => {
+    const user = userEvent.setup();
+    unpaid();
+    when(REFRESH, {
+      asked: true,
+      gateway: 'paystack',
+      gatewayStatus: 'requires_payment',
+      status: 'requires_payment',
+      changed: false,
+      anomaly: null,
+    });
+    mount();
+    await loaded();
+
+    await user.click(screen.getByRole('button', { name: 'Refresh status' }));
+
+    /*
+     * "NOTHING CHANGED" IS A RESULT, NOT A NON-EVENT. An operator presses this
+     * because a gateway dashboard disagrees with this screen; being told the
+     * money is genuinely not there is what sends them to look elsewhere instead
+     * of pressing again.
+     */
+    expect(
+      await screen.findByText('Nothing new — Paystack still says it hasn’t been paid.'),
+    ).toBeTruthy();
+  });
+
+  it('never reports a refused capture as success', async () => {
+    const user = userEvent.setup();
+    unpaid();
+    when(REFRESH, {
+      asked: true,
+      gateway: 'paystack',
+      gatewayStatus: 'captured',
+      status: 'requires_payment',
+      changed: false,
+      anomaly: 'amount_short',
+    });
+    mount();
+    await loaded();
+
+    await user.click(screen.getByRole('button', { name: 'Refresh status' }));
+
+    /* Somebody paid the wrong sum. The money is not counted, nothing is applied,
+       and the screen must not imply the order is ready to send. */
+    expect(
+      await screen.findByText(/doesn’t match this order. Nothing was applied/),
+    ).toBeTruthy();
+  });
+
+  it('is not offered to a writer, who the server would 403', async () => {
+    fixture.session.user.role = 'writer';
+    unpaid();
+    mount();
+    await loaded();
+
+    expect(screen.queryByRole('button', { name: 'Refresh status' })).toBeNull();
+  });
+
+  it('is not offered on a paid order, which has nothing to chase', async () => {
+    withOrder();
+    mount();
+    await loaded();
+
+    expect(screen.queryByRole('button', { name: 'Refresh status' })).toBeNull();
   });
 });

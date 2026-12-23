@@ -1,6 +1,4 @@
-import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
-import { drizzle as drizzleNeon } from 'drizzle-orm/neon-http';
-import { neon } from '@neondatabase/serverless';
+import { drizzle as drizzleNodePg } from 'drizzle-orm/node-postgres';
 import { DrizzleQueryError } from 'drizzle-orm';
 import type { Assume } from 'drizzle-orm';
 import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
@@ -34,9 +32,9 @@ interface DbQueryResultHKT extends PgQueryResultHKT {
  * The one definition of "a database handle". Every server function takes
  * `db: Db`; nothing else declares its own.
  *
- * Driver-agnostic on purpose: PGlite in tests, Neon HTTP in production.
- * Deliberately NOT `NodePgDatabase` — that is the node-postgres type and would
- * pull in a `pg` dependency this project does not install.
+ * Driver-agnostic on purpose: PGlite in tests, pg in production.
+ * Stated as the portable `PgDatabase` rather than `NodePgDatabase` so the tests'
+ * PGlite handle satisfies it.
  */
 export type Db = PgDatabase<DbQueryResultHKT, typeof schema>;
 
@@ -45,9 +43,9 @@ export type Db = PgDatabase<DbQueryResultHKT, typeof schema>;
 /**
  * Coerce a driver-supplied `bigint` column to a JS number.
  *
- * PGlite parses int8 into a JS **number**; `@neondatabase/serverless` hands it
+ * PGlite parses int8 into a JS **number**; a wire driver may hand it
  * back as a **string**. Code that reads `row.created_at` directly is therefore
- * correct on PGlite and silently wrong on Neon — arithmetic on a string
+ * correct on one driver and silently wrong on another — arithmetic on a string
  * concatenates, and `expires_at <= now` compares lexicographically.
  *
  * Two halves close that seam and both are load-bearing: every bigint read goes
@@ -275,11 +273,11 @@ export function uniqueViolation(err: unknown): string | null {
  * `select`, `insert`, `update`, `delete`, `query.*` and `transaction` all
  * leaked; only `execute` did not.
  *
- * `transaction` is in the list for completeness even though spec §4.3a forbids
- * it on the hot path (the Neon HTTP driver rejects it unconditionally): it
- * works on PGlite, so an unguarded one would leak in tests. It is handled
- * separately below because the handle to scrub arrives as a callback argument
- * rather than as a return value.
+ * `transaction` is in the list for completeness even though the write path
+ * avoids it by design (spec §4.3a — writes are single guarded CTE statements):
+ * it works on PGlite and on postgres-js, so an unguarded one would leak in
+ * tests. It is handled separately below because the handle to scrub arrives as
+ * a callback argument rather than as a return value.
  */
 const GUARDED_METHODS: ReadonlySet<string> = new Set([
   'execute',
@@ -425,12 +423,35 @@ export function guardDb(db: Db): Db {
   });
 }
 
-let cached: Db | null = null;
-
-export function getDb(): Db {
-  if (cached) return cached;
-  cached = guardDb(drizzleNeon(neon(getEnv().DATABASE_URL), { schema }) as unknown as Db);
-  return cached;
+/**
+ * Drizzle builds the `pg` pool internally, which is what we want: a `pg.Client`
+ * only submits a query once it has seen `ReadyForQuery`, and it reaches that
+ * state solely through an explicit `await connect()`. A client built per request
+ * and never connected would park every query in its queue and hang the request.
+ * The pool connects lazily, and Hyperdrive keeps the pooled origin connection,
+ * so a fresh handle per invocation costs no handshake.
+ */
+function build(connectionString: string): Db {
+  return guardDb(
+    drizzleNodePg({
+      connection: { connectionString, application_name: 'plaspool-admin' },
+      schema,
+    }) as unknown as Db,
+  );
 }
 
-export { drizzlePglite };
+/**
+ * The Worker's handle: one per request, built from the bound Hyperdrive
+ * connection string. A client held across requests is a hard error.
+ */
+export function createDb(connectionString: string): Db {
+  return build(connectionString);
+}
+
+let cached: Db | null = null;
+
+/** The Node process's handle — `server/dev.ts` and the CLI entrypoints. */
+export function getDb(): Db {
+  if (cached) return cached;
+  return (cached = build(getEnv().DATABASE_URL));
+}

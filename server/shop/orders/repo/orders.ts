@@ -11,8 +11,13 @@ import { encodeCursor, pageLimit, requireCursor } from '../../../repo/cursor';
 import { ID, newId } from '../ids';
 import { formatOrderNumber } from '../order-number';
 import type { CheckoutCompletedInput } from '../inbound';
-import type { OrderCancelReason, OrderLineRef } from '../../../../shared/commerce/events';
+import type {
+  OrderCancelReason,
+  OrderLineRef,
+  PaymentCharge,
+} from '../../../../shared/commerce/events';
 import type { AddOnBasis } from '../../../../shared/commerce/add-ons';
+import { eraScope, type Era } from '../../era';
 import type { Post } from '../../../../shared/types';
 import { mintGuestToken } from '../tokens';
 import type { AccessLink } from '../mailer';
@@ -60,17 +65,20 @@ export type OrderStatus =
   | 'partially_refunded';
 
 export type OrderTimelineType =
-  | 'placed'
-  | 'payment_authorized'
-  | 'payment_failed'
-  | 'paid'
-  | 'fulfillment_created'
-  | 'shipped'
-  | 'delivered'
-  | 'fulfillment_cancelled'
-  | 'cancelled'
-  | 'refunded'
-  | 'refund_failed';
+  | 'placed' | 'payment_authorized' | 'payment_failed' | 'paid'
+  | 'fulfillment_created' | 'shipped' | 'delivered' | 'fulfillment_cancelled'
+  | 'cancelled' | 'refunded' | 'refund_failed'
+  | 'courier_booked' | 'courier_update' | 'courier_cancelled'
+  /** A manual order was edited (migration 1110). */
+  | 'edited';
+
+/**
+ * Where an order came from (migration 1110): the online checkout, or recorded
+ * by hand in the admin for a sale made elsewhere. Harmless on a customer's
+ * view; the manual order's payment details are NOT on `Order` for exactly
+ * that reason — see `ManualDetails`.
+ */
+export type OrderSource = 'online' | 'manual';
 
 export interface Order {
   id: string;
@@ -86,6 +94,8 @@ export interface Order {
   /** Σ add-on amounts, frozen. 0 for every order placed before add-ons. */
   addOnTotal: number;
   refundedTotal: number;
+  /** Delivery a code waived, POSITIVE, frozen. 0 for every order no code waived. */
+  shippingWaived: number;
   status: OrderStatus;
   shippingAddress: Record<string, unknown>;
   billingAddress: Record<string, unknown>;
@@ -109,7 +119,20 @@ export interface Order {
   checkoutId: string;
   /** Payments' intent id, for `PaymentPort` display only. Null until a payment event. */
   paymentIntentId: string | null;
+  source: OrderSource;
+  /**
+   * WHAT THE CUSTOMER WAS ACTUALLY CHARGED (migration 1140), beside the naira
+   * totals above — which stay the order's authoritative figures. Copied from
+   * `payment.captured` in the same statement as the paid transition. `null`
+   * for an order not yet paid, and for every order whose capture predates
+   * 1140. For a naira payment it is present with `currency` equal to the
+   * order's and `breakdown` null.
+   */
+  charge: OrderCharge | null;
 }
+
+/** `Order.charge`. `amount` is in minor units OF `currency`, per its exponent. */
+export type OrderCharge = PaymentCharge;
 
 export interface OrderLine {
   id: string;
@@ -189,6 +212,7 @@ const ORDER_COLUMNS = [
   'grand_total',
   'add_on_total',
   'refunded_total',
+  'shipping_waived',
   'status',
   'shipping_address',
   'billing_address',
@@ -199,6 +223,10 @@ const ORDER_COLUMNS = [
   'revision',
   'checkout_id',
   'payment_intent_id',
+  'source',
+  'charge_currency',
+  'charge_amount_minor',
+  'charge',
 ];
 
 const orderColumns = (alias: string) =>
@@ -217,6 +245,7 @@ function rowToOrder(row: Record<string, unknown>): Order {
     grandTotal: Number(row.grand_total),
     addOnTotal: Number(row.add_on_total),
     refundedTotal: Number(row.refunded_total),
+    shippingWaived: Number(row.shipping_waived),
     status: row.status as OrderStatus,
     shippingAddress: row.shipping_address as Record<string, unknown>,
     billingAddress: row.billing_address as Record<string, unknown>,
@@ -228,6 +257,44 @@ function rowToOrder(row: Record<string, unknown>): Order {
     revision: Number(row.revision),
     checkoutId: String(row.checkout_id),
     paymentIntentId: row.payment_intent_id == null ? null : String(row.payment_intent_id),
+    source: row.source === 'manual' ? 'manual' : 'online',
+    charge: rowToCharge(row),
+  };
+}
+
+/**
+ * The charge columns as one object, or `null`.
+ *
+ * DEFENSIVE ON THE JSONB, because it is copied rather than recomputed: a key
+ * missing from it (or a driver handing jsonb back as text) degrades to `null`
+ * for that field instead of making the order unreadable. The currency and
+ * amount columns are the pair a CHECK keeps both-null or both-set, so they
+ * alone decide whether there is a charge.
+ */
+function rowToCharge(row: Record<string, unknown>): OrderCharge | null {
+  if (row.charge_currency == null || row.charge_amount_minor == null) return null;
+  let extra: Record<string, unknown> = {};
+  const raw = row.charge;
+  if (raw != null) {
+    try {
+      const value: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+        extra = value as Record<string, unknown>;
+      }
+    } catch {
+      extra = {};
+    }
+  }
+  const breakdown = extra.breakdown;
+  return {
+    amount: Number(row.charge_amount_minor),
+    currency: String(row.charge_currency),
+    ratesRevision: typeof extra.ratesRevision === 'number' ? extra.ratesRevision : null,
+    country: typeof extra.country === 'string' ? extra.country : null,
+    breakdown:
+      breakdown !== null && typeof breakdown === 'object' && !Array.isArray(breakdown)
+        ? (breakdown as Record<string, unknown>)
+        : null,
   };
 }
 
@@ -309,13 +376,20 @@ export interface OrderRead {
  * order that arrived in pieces.
  * ═══════════════════════════════════════════════════════════════════════════
  */
+/*
+ * A MANUAL ORDER HAS NO PARCELS (migration 1110): it records a sale already
+ * handed over, so it is delivered when it was sold. Without this every manual
+ * order would sit in the board's Sent-out lane for ever, the exact failure the
+ * paragraph above describes.
+ */
 const DELIVERED_AT = sql`
+  CASE WHEN o.source = 'manual' THEN o.fulfilled_at ELSE
   (SELECT MAX(f.delivered_at)
      FROM shop_fulfillments f
     WHERE f.order_id = o.id AND f.status <> 'cancelled'
    HAVING count(*) > 0
       AND count(*) FILTER (WHERE f.status = 'delivered') = count(*)
-  ) AS delivered_at`;
+  ) END AS delivered_at`;
 
 const LINE_AGG = sql`
   COALESCE((
@@ -463,6 +537,8 @@ export interface OrderPage {
 
 interface ListQuery {
   status?: OrderStatus;
+  /** `'manual'` for sales recorded by hand, `'online'` for checkout orders. */
+  source?: OrderSource;
   cursor?: string;
   limit?: number;
 }
@@ -471,6 +547,7 @@ async function listOrders(db: Db, scope: SQL, q: ListQuery): Promise<OrderPage> 
   const size = pageLimit(q.limit);
   const where: SQL[] = [scope];
   if (q.status !== undefined) where.push(sql`o.status = ${q.status}`);
+  if (q.source !== undefined) where.push(sql`o.source = ${q.source}`);
 
   if (q.cursor !== undefined) {
     const cursor = requireCursor(q.cursor, SORT_KEY);
@@ -614,9 +691,21 @@ export async function listCustomerShippingAddresses(
   }));
 }
 
-/** Admin: every order. Behind `requireAuth()` at the route. */
-export function listAllOrders(db: Db, q: ListQuery): Promise<OrderPage> {
-  return listOrders(db, sql`true`, q);
+/**
+ * Admin: every order in ONE era. Behind `requireAuth()` at the route.
+ *
+ * `era` is REQUIRED rather than defaulted. This is the function an operator's
+ * order list calls, and the difference between the two eras here is the
+ * difference between "the shop has sold 400 units" and "the shop has sold 3" —
+ * a caller that silently inherits a default would report the archive as if it
+ * were the live store, which is the one thing this split exists to prevent.
+ *
+ * Scoped on `placed_at`, not `paid_at`: the era is when the order happened, and
+ * an unpaid order placed before launch belongs to the pre-launch book even if it
+ * is settled afterwards.
+ */
+export function listAllOrders(db: Db, q: ListQuery, era: Era): Promise<OrderPage> {
+  return listOrders(db, eraScope('o.placed_at', era), q);
 }
 
 // -------------------------------------------------------------------- create
@@ -770,7 +859,7 @@ export async function createOrderFromCheckout(
             status, shipping_address, billing_address, placed_at,
             revision, source_event_id, checkout_id,
             redemption_points, redemption_email,
-            discount_code, discount_amount_minor)
+            discount_code, discount_amount_minor, shipping_waived)
           VALUES (
             ${orderId}, ${orderNumber}, ${input.customerId}, ${input.email}, ${input.currency},
             ${input.subtotal}, ${input.shippingTotal}, ${input.taxTotal}, ${input.grandTotal}, ${input.addOnTotal},
@@ -786,12 +875,13 @@ export async function createOrderFromCheckout(
                (Bare column names: a backtick here would end the sql template
                and the error would name neither SQL nor the backtick.) */
             ${input.discount?.code ?? null}::text,
-            ${input.discount?.amountMinor ?? null}::integer)
+            ${input.discount?.amountMinor ?? null}::integer,
+            ${Math.max(0, input.discount?.shippingWaivedMinor ?? 0)}::integer)
           RETURNING ${sql.raw(ORDER_COLUMNS.join(', '))}
         ), ins_lines AS (
           INSERT INTO shop_order_lines (id, order_id, line_no, variant_id, sku, title,
                                         option_values, qty, unit_amount, line_total,
-                                        image_id)
+                                        image_id, unit_cost_minor, category_name)
           SELECT l.id, ord.id, l.line_no, l.variant_id, l.sku, l.title,
                  l.option_values, l.qty, l.unit_amount, l.line_total,
                  /*
@@ -804,11 +894,17 @@ export async function createOrderFromCheckout(
                   * a paid item from the order, which is the worst possible
                   * failure for the least important column on the row.
                   */
-                 v.image_id
+                 v.image_id,
+                 /* What one unit cost us, frozen here for the same reason
+                    (migration 1300): profit must not move when a cost is
+                    corrected later. */
+                 v.cost_minor,
+                 NULLIF(p.category, '')
             FROM ord, jsonb_to_recordset(${jsonb(lines)}) AS l(
                    id text, line_no integer, variant_id text, sku text, title text,
                    option_values jsonb, qty integer, unit_amount integer, line_total integer)
             LEFT JOIN shop_variants v ON v.id = l.variant_id
+            LEFT JOIN shop_products p ON p.id = v.product_id
           RETURNING id, line_no, variant_id, sku, title, option_values, qty,
                     unit_amount, line_total, fulfilled_qty, image_id
         ), ins_add_ons AS (
@@ -1156,16 +1252,40 @@ function withRefundedAmount(amount: number | undefined): SQL {
 
 // ------------------------------------------------------------ the transitions
 
+/**
+ * What was charged (migration 1140), written IN THE PAID TRANSITION'S OWN SET
+ * LIST — the same statement, so an order can never be paid without it or carry
+ * it without being paid. Absent appends nothing: a pre-1140 capture writes
+ * exactly the statement it always did.
+ *
+ * IDEMPOTENT BECAUSE THE TRANSITION IS. `pay` is guarded on `status =
+ * 'pending'`, so a redelivered capture is refused before it can write a second
+ * charge — there is no path that overwrites one.
+ *
+ * The naira totals are not touched. They stay the order's authoritative
+ * figures; this only records what the gateway was asked for.
+ */
+function withCharge(charge: PaymentCharge | null): SQL {
+  if (charge === null) return sql``;
+  return sql`, charge_currency = ${charge.currency}, charge_amount_minor = ${charge.amount},
+    charge = ${jsonb({
+      ratesRevision: charge.ratesRevision,
+      country: charge.country,
+      breakdown: charge.breakdown,
+    })}`;
+}
+
 const MARK_PAID: Transition<{
   link: AccessLink | null;
   intentId: string | null;
   templates: TemplateSet;
+  charge: PaymentCharge | null;
 }> = {
   name: 'pay',
   holds: (o) => o.status === 'pending',
   guard: sql`status = 'pending'`,
   set: (_read, arg, now) =>
-    sql`status = 'paid', paid_at = ${now}${rememberIntent(arg.intentId)}`,
+    sql`status = 'paid', paid_at = ${now}${rememberIntent(arg.intentId)}${withCharge(arg.charge)}`,
   effects: (read, arg, now) => ({
     timeline: { type: 'paid', message: 'Payment received', actorId: null },
     /*
@@ -1195,7 +1315,13 @@ const MARK_PAID: Transition<{
       /* `renderConfirmation` addresses it from the ORDER's email snapshot, not from
        * anything a request supplied — the address a confirmation goes to is the one
        * the customer bought with. */
-      ...renderConfirmation(mailView(read), arg.link, arg.templates),
+      /* The charge comes from the EVENT, not `read`: `read` is the order as it
+       * was before this statement, and the columns are written by it. */
+      ...renderConfirmation(
+        { ...mailView(read), charge: arg.charge },
+        arg.link,
+        arg.templates,
+      ),
     },
   }),
 };
@@ -1377,8 +1503,10 @@ export const markOrderPaid = (
   claim: EventClaim | null,
   intentId: string | null = null,
   templates: TemplateSet = BUILT_IN,
+  /** What was charged, from `payment.captured` (1140). `null` for a pre-1140 capture. */
+  charge: PaymentCharge | null = null,
 ): Promise<Order> =>
-  transition(db, orderId, MARK_PAID, { link, intentId, templates }, now, claim);
+  transition(db, orderId, MARK_PAID, { link, intentId, templates, charge }, now, claim);
 
 export const cancelOrder = (
   db: Db,

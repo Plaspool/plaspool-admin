@@ -1,7 +1,9 @@
 import { randomBytes, randomInt } from 'node:crypto';
 import { sql } from 'drizzle-orm';
+import { uniqueViolation } from '../../db/client';
 import type { Db } from '../../db/client';
 import { SLUG_ATTEMPTS } from '../../domain/slug';
+import { writeEraBounds } from '../era';
 
 /**
  * The four-rung slug ladder, over `shop_products`.
@@ -64,6 +66,31 @@ function randomSuffix(base: string): string {
   return `${base}-${randomBytes(4).toString('hex')}`;
 }
 
+/**
+ * Whether a driver error is the slug uniqueness ladder losing a race.
+ *
+ * Named here rather than left inside `products.ts` because the answer is a
+ * property of the DATABASE, not of the write path: `shop_products.slug` is
+ * unique per launch era (migration 1340), so Postgres reports one of two index
+ * names, and a mapper that knows only one of them turns every concurrent
+ * same-title create into an unhandled 23505 and a 500. `era.test.ts` asks a real
+ * database what it calls the constraint rather than trusting this list.
+ *
+ * The pre-1340 name stays in the list on purpose. A database that has not been
+ * migrated yet still reports it, and a writer must retry against whatever the
+ * live schema actually says rather than against what the code expects.
+ */
+const SLUG_CONSTRAINTS: readonly string[] = [
+  'shop_products_prelaunch_slug_uq',
+  'shop_products_launch_slug_uq',
+  'shop_products_slug_unique',
+];
+
+export function isProductSlugCollision(err: unknown): boolean {
+  const constraint = uniqueViolation(err);
+  return constraint !== null && SLUG_CONSTRAINTS.includes(constraint);
+}
+
 export async function uniqueProductSlug(
   db: Db,
   base: string,
@@ -77,18 +104,28 @@ export async function uniqueProductSlug(
 
   /*
    * ONE query, not one per candidate. Every candidate is an HTTP round trip to
-   * Neon, so the literal port would cost up to 198 of them on the one path that
-   * runs while an admin waits — first save with a title, first publish.
+   * the database, so the literal port would cost up to 198 of them on the one
+   * path that runs while an admin waits — first save with a title, first publish.
    *
    * `starts_with(slug, base || '-')` rather than `LIKE base || '%'`: LIKE would
    * count `tee-shirt` as a clash for `tee`, and its `_`/`%` would be pattern
    * metacharacters. `slugify` only emits `[a-z0-9-]`, but a predicate that is
    * only safe because of what its caller happens to pass is one refactor from
    * being wrong.
+   *
+   * CONFINED TO THE ERA THIS ROW IS BEING WRITTEN IN, and that has to agree with
+   * the partial unique index to the millisecond or the ladder misleads: it would
+   * hand back a slug the index then refuses, and the write falls to the random
+   * suffix rung — an ugly URL nobody chose, arriving on the one path where an
+   * admin is watching. The era comes from the clock rather than from a parameter
+   * because the era of a row IS its timestamp, and the request header says what a
+   * person is READING, which is a different question.
    */
+  const bounds = writeEraBounds();
   const res = await db.execute(sql`
     SELECT id, slug FROM shop_products
-     WHERE slug = ${base} OR starts_with(slug, ${`${base}-`})`);
+     WHERE (slug = ${base} OR starts_with(slug, ${`${base}-`}))
+       AND created_at >= ${bounds.from} AND created_at < ${bounds.to}`);
 
   const owners = new Map<string, string>();
   for (const row of res.rows) owners.set(String(row.slug), String(row.id));

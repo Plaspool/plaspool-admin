@@ -118,7 +118,7 @@ export const brand: Brand = {
   tagline: 'Ecommerce platform',
   description:
     'Everything the shop needs in one place: products and orders, rewards, returns and campaigns, and the blog that brings people to them.',
-  url: 'https://blog-admin-app-gold.vercel.app',
+  url: 'https://admin.plaspool.com',
   social: {},
 
   assets: {

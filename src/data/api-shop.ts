@@ -16,7 +16,8 @@
  * operator they have four of something they sold this morning. Every read here
  * is a plain fetch into component state.
  */
-import { apiFetch, type RequestOptions } from './api';
+import type { BoxPage } from '../../shared/commerce/mystery-box';
+import { apiFetch, API_BASE, type RequestOptions } from './api';
 import type { AnalyticsMoney } from './api-shop-analytics';
 import { UNRENDERABLE } from './when';
 import type { AddOnBasis, AddOnRule, AddOnStatus } from '../../shared/commerce/add-ons';
@@ -388,6 +389,8 @@ export interface ShopProduct {
   overviewFallback: string;
   /** Whether the quantity ladder applies to this product (migration 0600). */
   bulkDiscountEnabled: boolean;
+  /** Migration 1220. `null` is an ordinary product; `'pack'` a mystery box staff fill by hand. */
+  boxMode: ShopBoxMode | null;
   authorId: string;
   /** The CAS token. Every save carries the revision it derived from. */
   revision: number;
@@ -455,7 +458,19 @@ export interface ShopVariantBase {
   sku: string;
   optionValues: Record<string, string>;
   position: number;
+  /** Grams. What the shop SHOWS — the spool size on the storefront. */
   weightGrams: number | null;
+  /**
+   * Grams. What DELIVERY is priced on (migration 1180). `null` means "use
+   * `weightGrams`", and the edit modal shows that as an empty box rather than
+   * pre-filling the displayed weight — a pre-fill would save an override the
+   * moment anybody touched anything else on the variant.
+   */
+  shippingWeightGrams: number | null;
+  /** Migration 1220. The tag a mystery box variant draws from; `null` on an ordinary variant. */
+  boxPoolTag: string | null;
+  /** Migration 1220. Items in one box; `null` exactly when `boxPoolTag` is. */
+  boxItemCount: number | null;
   status: VariantStatus;
   createdAt: number;
   updatedAt: number;
@@ -626,7 +641,16 @@ export interface ShopOrder {
   revision: number;
   checkoutId: string;
   paymentIntentId: string | null;
+  /**
+   * Where the order came from: the online checkout, or a sale somebody
+   * recorded by hand (a payment link, a transfer, cash). OPTIONAL on purpose —
+   * a response from before manual orders shipped has no key, and absent reads
+   * as `'online'`, which is what every such order was.
+   */
+  source?: OrderSource;
 }
+
+export type OrderSource = 'online' | 'manual';
 
 export interface ShopOrderLine {
   id: string;
@@ -644,6 +668,11 @@ export interface ShopOrderLine {
 
 export type FulfillmentStatus = 'pending' | 'shipped' | 'delivered' | 'cancelled';
 
+export type CourierProviderId = 'manual' | 'fez' | 'terminal';
+export type CourierState =
+  | 'draft' | 'booked' | 'picked_up' | 'in_transit' | 'delivered'
+  | 'returned' | 'cancelled' | 'failed' | 'unknown';
+
 export interface ShopFulfillment {
   id: string;
   orderId: string;
@@ -655,6 +684,186 @@ export interface ShopFulfillment {
   createdAt: number;
   revision: number;
   lines: { id: string; orderLineId: string; qty: number }[];
+  /** Courier booking (migration 0980) — all absent on responses from before couriers shipped; read as null. */
+  provider?: Exclude<CourierProviderId, 'manual'> | null;
+  providerRef?: string | null;
+  providerStatus?: string | null;
+  courierState?: CourierState | null;
+  trackingUrl?: string | null;
+  labelUrl?: string | null;
+  providerCostMinor?: number | null;
+  providerSyncedAt?: number | null;
+  providerLastError?: string | null;
+}
+
+/**
+ * The delivery-courier surface (`server/shop/logistics/*`, migration 0980).
+ *
+ * `GET /shop/logistics/provider` is NOT under `BASE` — every signed-in role may
+ * ask which courier is switched on (the route is `requireAuth()` only, so the
+ * teammate packing a parcel gets an answer). Everything else here sits under
+ * `/shop/admin/logistics/*` (the `settings` permission) or
+ * `/shop/admin/fulfillments/:id/courier/*` (booking a parcel, gated `orders`).
+ */
+export interface ShopCourierProvider { provider: CourierProviderId; label: string }
+
+export interface ShopShipFrom {
+  name: string; phone: string; email?: string; line1: string; line2?: string;
+  city: string; region: string; postalCode: string; countryCode: 'NG';
+}
+export interface ShopCourierPackaging { name: string; lengthCm: number; widthCm: number; heightCm: number; weightKg: number }
+export interface ShopCourierProviderStatus {
+  /** A parcel can be BOOKED with this courier: the credentials it books with are on the server. */
+  configured: boolean;
+  /**
+   * This courier's callbacks can be VERIFIED here — a different question, and
+   * for Fez a different credential (`FEZ_SECRET_KEY`, absent from
+   * `configured`). `configured && !webhookReady` is a shop that can send
+   * parcels and can never hear what happened to them.
+   */
+  webhookReady: boolean;
+  environment: 'sandbox' | 'live';
+  webhookUrl: string;
+}
+export interface ShopCourierWebhookRow {
+  id: string; provider: 'fez' | 'terminal'; providerRef: string | null; rawStatus: string | null;
+  verified: boolean; applied: 'applied' | 'ignored' | 'unmatched' | 'rejected'; receivedAt: number;
+}
+export interface ShopCourierSettings {
+  provider: CourierProviderId;
+  shipFrom: ShopShipFrom | null;
+  packaging: ShopCourierPackaging;
+  revision: number;
+  /** Rides along on every settings read (`settingsView` in the courier routes); tolerated, not yet shown. */
+  updatedAt: number;
+  providers: { fez: ShopCourierProviderStatus; terminal: ShopCourierProviderStatus };
+  variantsMissingWeight: number;
+  variantsTotal: number;
+  recentWebhooks: ShopCourierWebhookRow[];
+}
+export interface ShopCourierSettingsPatch {
+  expectedRevision: number;
+  provider?: CourierProviderId;
+  shipFrom?: ShopShipFrom | null;
+  packaging?: ShopCourierPackaging;
+}
+/**
+ * What `POST /shop/admin/logistics/places/refresh` answers — the courier's own
+ * lists of states and the places inside them, re-fetched and cached.
+ *
+ * `cities` IS EVERY PLACE ACROSS EVERY STATE, not the number of states that
+ * have any, and it is `0` for a courier that checks no place names at all
+ * (Fez). Zero and "none acceptable" are not the same claim, which is why the
+ * screen says the two differently.
+ */
+export interface ShopCourierPlaces {
+  country: string;
+  provider: CourierProviderId;
+  regions: number;
+  cities: number;
+  updatedAt: number;
+}
+
+/**
+ * What `POST /shop/admin/logistics/exports/refresh` answers - where the courier
+ * carries to outside Nigeria, re-fetched and cached (migration 1080).
+ *
+ * `maxKg` IS THE NUMBER THAT DECIDES WHETHER THIS IS A REAL CHANNEL. It is the
+ * heaviest ceiling any bracket the courier publishes carries, and `null` when
+ * none publishes one. A courier topping out at 2 kg can send one spool abroad
+ * and no more, which the screen has to say out loud rather than leave an owner
+ * to discover one refused checkout at a time.
+ *
+ * `unmapped` NAMES THE COURIER PUBLISHED THAT WE COULD NOT TURN INTO A COUNTRY.
+ * Those rows are cached and offered to nobody, so an operator seeing a country
+ * that never appears has somewhere to look instead of a mystery.
+ */
+export interface ShopCourierExports {
+  provider: CourierProviderId;
+  destinations: number;
+  weights: number;
+  unmapped: string[];
+  maxKg: number | null;
+  updatedAt: number;
+}
+
+export interface ShopCourierOption {
+  id: string; carrier: string; label: string; amountMinor: number; currency: 'NGN'; eta?: string; pickupEta?: string;
+}
+export interface ShopCourierMissingWeight { orderLineId: string; variantId: string; sku: string; title: string }
+export interface ShopCourierQuote {
+  provider: 'fez' | 'terminal';
+  providerLabel: string;
+  weightKg: number;
+  quoteRef: string | null;
+  note: string | null;
+  options: ShopCourierOption[];
+  missingWeights: ShopCourierMissingWeight[];
+}
+
+/**
+ * What `POST …/courier/refresh` answers (`server/shop/logistics/routes.ts`).
+ * `changed` and `transitioned` ride along with the parcel on purpose — the
+ * screen can say "nothing new" instead of repainting an identical row and
+ * leaving the operator to wonder whether the button did anything.
+ */
+export interface ShopCourierRefresh {
+  fulfillment: ShopFulfillment;
+  changed: boolean;
+  transitioned: 'shipped' | 'delivered' | null;
+}
+
+/**
+ * ═══════════════════════════════════════════════════════════════════════════
+ * COURIER DIAGNOSTICS — `POST /shop/admin/logistics/diagnostics`.
+ *
+ * The four questions that used to need a throwaway script: are the credentials
+ * good, will this courier price this address, can this admin hear a callback,
+ * and will the courier actually send one.
+ *
+ * A DISCRIMINATED UNION because the four checks take four different bodies and
+ * the server's Zod schema is `.strict()` — an extra key is a permanent 400, so
+ * a single wide optional-everything shape would let a caller assemble one that
+ * can never succeed and only find out at runtime.
+ *
+ * `provider_simulate` is `terminal` ALONE, mirroring `z.literal('terminal')` on
+ * the server: Fez has no simulator, so asking for one is a malformed request
+ * rather than an unlucky one, and the type says so before the request is made.
+ * ═══════════════════════════════════════════════════════════════════════════
+ */
+export type ShopCourierDiagnosticRequest =
+  | { check: 'connection'; provider: 'fez' | 'terminal' }
+  | {
+      check: 'quote';
+      provider: 'fez' | 'terminal';
+      /** A made-up destination. No name and no phone: this check is about an ADDRESS —
+       *  the recipient is synthesised on the server from the shop's own ship-from. */
+      to: { line1: string; city: string; region: string; postalCode?: string };
+      /** Defaults to 1000 g on the server. */
+      weightGrams?: number;
+      }
+  | { check: 'webhook_self_test'; provider: 'fez' | 'terminal' }
+  | { check: 'provider_simulate'; provider: 'terminal'; shipmentId: string };
+
+/**
+ * One envelope for all four checks, and **`ok: false` arrives with a 200**.
+ *
+ * A courier refusing is what the operator pressed the button to find out, so it
+ * is an answer rather than a failure: `summary` then carries the courier's own
+ * words VERBATIM (paraphrasing "Invalid city, please select a city from the
+ * list of cities" throws away the finding) and `detail.accepted` carries the
+ * names it said it would take.
+ *
+ * `detail` IS DELIBERATELY UNTYPED. It is a different shape per check and per
+ * courier, every field of it is optional in practice, and the screen reads it
+ * defensively — a strict shape here would make an unfamiliar-but-useful answer
+ * a client crash instead of a rendered finding.
+ */
+export interface ShopCourierDiagnosticResult {
+  check: ShopCourierDiagnosticRequest['check'];
+  ok: boolean;
+  summary: string;
+  detail?: Record<string, unknown>;
 }
 
 export interface ShopTimelineEntry {
@@ -663,6 +872,8 @@ export interface ShopTimelineEntry {
   message: string;
   occurredAt: number;
   actorId: string | null;
+  /** The staff member's name, on the admin view only. */
+  actorName?: string | null;
 }
 
 /**
@@ -705,11 +916,49 @@ export type OutboxBucket = 'attention' | 'queued' | 'sent' | 'dismissed';
  * the event drain answers applied/ignored/parked, not processed.
  */
 export interface SweepRun {
+  /**
+   * What asking the GATEWAYS found — payments whose webhook never arrived.
+   *
+   * `null` when no gateway is wired on this deployment, which is not the same
+   * fact as "we asked and everything was fine" and must not read as it. Optional
+   * as well as nullable, so a response from a deployment older than this field
+   * reads as "we do not know" rather than as zero.
+   */
+  intents?: {
+    checked: number;
+    changed: number;
+    captured: number;
+    failed: number;
+    /** Set when the pass could not work out which payments to ask about. */
+    error?: string;
+  } | null;
   payments: { count: number };
   events: { applied: number; ignored: number; parked: number; passes: number };
   emails: { sent: number; failed: number; skipped: number };
+  /** What asking the COURIERS found. `null` when none is wired. */
+  couriers?: { checked: number; changed: number; transitioned: number; failed: number } | null;
   seeded: number;
   passes: number;
+}
+
+/**
+ * What asking one gateway about one payment found.
+ *
+ * `asked: false` is the honest answer for an intent that never reached a gateway
+ * and so has no reference to ask about — `gatewayStatus` is null there, and it is
+ * not an error.
+ */
+export interface ShopPaymentRefresh {
+  asked: boolean;
+  gateway: PaymentProviderName;
+  /** What the gateway says, or null when there was nothing to ask about. */
+  gatewayStatus: PaymentStatus | null;
+  /** The intent's status after applying whatever came back. */
+  status: PaymentStatus;
+  /** True when the payment actually moved. */
+  changed: boolean;
+  /** Set when a capture was refused for the wrong amount or currency. */
+  anomaly: string | null;
 }
 
 /** An intent joined with the order number the list screen links through. */
@@ -734,10 +983,19 @@ export type PaymentStatus =
 export interface ShopPayment {
   intentId: string;
   checkoutId: string;
+  /** The gateway that took this payment. A refund always goes back through it. */
+  provider: PaymentProviderName;
   status: PaymentStatus;
   amount: number;
   currency: string;
   refundedTotal: number;
+  /**
+   * Refunds held because the gateway's answer was unknown, until the owner
+   * says whether they went through (owner's rule, 2026-09-15). Their amounts
+   * are inside `refundedTotal`. Optional so a fixture or an older response
+   * without it reads as none.
+   */
+  unconfirmedRefunds?: ShopUnconfirmedRefund[];
   createdAt: number;
   updatedAt: number;
 }
@@ -789,6 +1047,177 @@ export interface ShopOrderAddOn {
   currency: string;
 }
 
+/** What goes back in stock when a paid order is cancelled (migration 1200). */
+export interface ShopRestockChoice {
+  lines: { orderLineId: string; qty: number }[];
+  /** Why the rest stays out. Optional; `null` or blank stores nothing. */
+  keptOutReason: string | null;
+  /** Migration 1220. Items packed in this order's mystery boxes that go back on the shelf. */
+  boxItemIds?: string[];
+}
+
+/** The server's answer: units put back and lines refused, or that it failed after the cancel. */
+export type ShopRestockResult =
+  | { returned: number; refused: string[]; boxItemsReturned?: number }
+  | { failed: true };
+
+// ----------------------------------------------------------- mystery boxes
+
+/** How the mystery box's contents get decided (migrations 1220, 1240). */
+export type ShopBoxMode = 'pack' | 'built' | 'auto';
+
+/** What happens when a paid box can't be filled (migration 1240). */
+export type ShopBoxShortfall = 'hold' | 'backup' | 'cancel_refund';
+
+/** One variant on a mystery box tick list, as Settings shows it. */
+export interface ShopMysteryBoxItem {
+  variantId: string;
+  list: 'main' | 'backup';
+  productId: string;
+  productTitle: string;
+  sku: string;
+  optionValues: Record<string, string>;
+  colorHex: string | null;
+  imageId: string | null;
+  available: number;
+  /** False when the product or variant can't currently be used. */
+  usable: boolean;
+}
+
+export interface ShopBoxFillItem {
+  id: string;
+  position: number;
+  variantId: string;
+  sku: string;
+  title: string;
+  optionValues: Record<string, string>;
+  imageId: string | null;
+  returnedToStockAt: number | null;
+}
+
+/** One filled box on an order line. */
+export interface ShopBoxFill {
+  id: string;
+  orderLineId: string;
+  boxNo: number;
+  source: 'hand' | 'built' | 'auto' | 'backup';
+  /** The parcel it went out in; `null` until it is in one. */
+  fulfillmentId: string | null;
+  filledBy: string | null;
+  filledAt: number;
+  items: ShopBoxFillItem[];
+}
+
+/** A box built ahead and still on the shelf. */
+export interface ShopBuiltBox {
+  id: string;
+  sizeVariantId: string;
+  filledAt: number;
+  items: ShopBoxFillItem[];
+}
+
+/** The mystery box's own product, edited only on Settings → Mystery box. */
+/** One size of the mystery box ("5kg"): a variant of the box's product. */
+export interface ShopMysteryBoxSize {
+  variantId: string;
+  /** Null when the only size has no name. */
+  size: string | null;
+  itemCount: number | null;
+  priceMinor: number | null;
+  /** Grams, shown on the shop. */
+  weightGrams: number | null;
+  /** Grams, what delivery is priced on; null means `weightGrams`. */
+  shippingWeightGrams: number | null;
+  imageId: string | null;
+  /** How many more boxes of this size can be bought right now. */
+  canBuy: number;
+  /** Packed ahead and on the shelf. */
+  ready: number;
+  /** Paid and waiting to be packed, plus held in a checkout. Locks the item count. */
+  owed: number;
+  soldLast24Hours: number;
+  /** Bought before: removing it retires it instead of deleting it. */
+  everOrdered: boolean;
+}
+
+export interface ShopMysteryBoxProduct {
+  productId: string;
+  slug: string | null;
+  status: string;
+  name: string;
+  description: unknown;
+  /** The owner's overview; null means the shop derives it from the description. */
+  overview: string | null;
+  /** What the shop shows while `overview` is null. */
+  overviewFallback: string;
+  coverImageId: string | null;
+  imageIds: string[];
+  currency: string;
+  /** In the owner's order. */
+  sizes: ShopMysteryBoxSize[];
+}
+
+/** Settings → Mystery box, as the server holds it. */
+export interface ShopMysteryBox {
+  settings: {
+    enabled: boolean;
+    mode: ShopBoxMode;
+    shortfall: ShopBoxShortfall;
+    revision: number;
+    updatedAt: number;
+    /** Migration 1260: "How it works" and the cues. */
+    page: BoxPage;
+    /** When the box was last switched on; null while it is off. */
+    onSaleSince: number | null;
+  };
+  /** Null until the screen is first saved. */
+  box: ShopMysteryBoxProduct | null;
+  /** What the shop shows while the box has no pictures or description of its own. */
+  fallback: { imageIds: string[]; line: string; productTitles: string[] };
+  items: ShopMysteryBoxItem[];
+  built: ShopBuiltBox[];
+}
+
+export interface ShopMysteryBoxSave {
+  expectedRevision: number;
+  enabled: boolean;
+  mode: ShopBoxMode;
+  shortfall: ShopBoxShortfall;
+  name: string;
+  description: unknown | null;
+  /** Blank lets the shop derive the overview from the description. */
+  overview: string;
+  page: BoxPage;
+  coverImageId: string | null;
+  imageIds: string[];
+  /** In the order they show on the shop. */
+  sizes: {
+    /** Null for a new size. */
+    variantId: string | null;
+    size: string;
+    itemCount: number | null;
+    priceMinor: number | null;
+    weightGrams: number | null;
+    shippingWeightGrams: number | null;
+    imageId: string | null;
+  }[];
+  main: string[];
+  backup: string[];
+}
+
+/** An order line that is a mystery box, filled or not. */
+export interface ShopBoxLine {
+  orderLineId: string;
+  itemCount: number | null;
+}
+
+/** The 409 body when the database refused a fill as a whole. */
+export interface ShopBoxRefusal {
+  error: 'box_refused';
+  reason: 'box_short' | 'box_changed' | 'box_in_parcel';
+  short: string[];
+}
+
 export interface ShopOrderDetail {
   order: ShopOrder;
   lines: ShopOrderLine[];
@@ -799,6 +1228,136 @@ export interface ShopOrderDetail {
   payment: ShopPayment | null;
   /** Absent on a response from before add-ons shipped. */
   addOns?: ShopOrderAddOn[];
+  /**
+   * How a MANUAL order was paid and who bought it. `null` for an online order,
+   * and absent on a response from before manual orders shipped — both read
+   * the same way: there is nothing to show.
+   */
+  manual?: ShopManualOrderInfo | null;
+  /** What a cancelled order put back (migration 1200). Staff only; absent on older responses. */
+  restock?: {
+    lines: { orderLineId: string; returnedQty: number }[];
+    keptOutReason: string | null;
+  };
+  /** Migration 1220. Which lines are mystery boxes. Absent on older responses. */
+  boxLines?: ShopBoxLine[];
+  /** Migration 1220. What is packed in the filled boxes. Absent on older responses. */
+  boxFills?: ShopBoxFill[];
+  /** Migration 1240. When the shop couldn't fill this order's box by itself. */
+  boxShortAt?: number | null;
+}
+
+// ------------------------------------------------------------ manual orders
+
+/** How a sale recorded by hand was paid. Wire values — the labels live in
+ *  `src/v2/routes/manual-order-copy.ts`. */
+export type ManualPaymentMethod =
+  | 'flutterwave_link'
+  | 'paystack_link'
+  | 'bank_transfer'
+  | 'cash'
+  | 'pos'
+  | 'other';
+
+/** Where a sale recorded by hand came from. */
+export type ManualSalesChannel = 'walk_in' | 'whatsapp' | 'instagram' | 'phone' | 'website' | 'other';
+
+export interface ManualCustomer {
+  name: string | null;
+  email: string | null;
+  phone: string | null;
+}
+
+/** The `manual` block of `GET /admin/orders/:id`. Every text field is nullable:
+ *  most of the form is optional, and a blank box is stored as nothing. */
+export interface ShopManualOrderInfo {
+  /** Nullable at the column, though every write sets it. */
+  paymentMethod: ManualPaymentMethod | null;
+  paymentReference: string | null;
+  salesChannel: ManualSalesChannel | null;
+  note: string | null;
+  /** Whether the items were taken out of stock when it was recorded. */
+  stockTaken: boolean;
+  customer: ManualCustomer | null;
+}
+
+/**
+ * The body of `POST /admin/orders/manual` (and, plus `baseRevision`, of
+ * `PUT /admin/orders/:id/manual`). Money is MINOR units throughout.
+ *
+ * Every optional member is OMITTED rather than sent empty when the box was
+ * left blank — `JSON.stringify` drops `undefined`, so a field nobody filled
+ * never travels. An edit is a PUT, so what is absent there is cleared.
+ */
+export interface ManualOrderInput {
+  /** `YYYY-MM-DD`, not in the future. */
+  soldAt: string;
+  lines: { variantId: string; qty: number; unitAmount?: number }[];
+  paymentMethod: ManualPaymentMethod;
+  paymentReference?: string;
+  takeFromStock?: boolean;
+  advanced?: {
+    customer?: { name?: string; email?: string; phone?: string };
+    salesChannel?: ManualSalesChannel;
+    address?: { line1?: string; city?: string; region?: string; countryCode?: string };
+    shippingAmount?: number;
+    discountAmount?: number;
+    taxAmount?: number;
+    note?: string;
+  };
+}
+
+/** Lines the server could not take out of stock. The order is saved anyway. */
+export interface ManualOrderStock {
+  failed: { variantId: string; sku: string; reason: string }[];
+}
+
+/** What a manual create or edit answers with: the detail body, plus stock. */
+export interface ShopManualOrderResult extends ShopOrderDetail {
+  stock?: ManualOrderStock;
+}
+
+/**
+ * One saved state of a manual order, from `GET /admin/orders/:id/revisions`.
+ * Every member is optional because this is jsonb copied at the time of the
+ * save and never recomputed — an older snapshot may lack a field a newer
+ * server writes, and a strict read would make the whole history unreadable.
+ */
+export interface ManualOrderSnapshot {
+  /** Epoch ms. */
+  soldAt?: number;
+  lines?: {
+    variantId: string;
+    sku?: string;
+    title?: string;
+    optionValues?: Record<string, string>;
+    qty: number;
+    unitAmount: number;
+    lineTotal?: number;
+  }[];
+  paymentMethod?: ManualPaymentMethod | string;
+  paymentReference?: string | null;
+  salesChannel?: ManualSalesChannel | string | null;
+  customer?: Partial<ManualCustomer> | null;
+  address?: Record<string, unknown> | null;
+  shippingAmount?: number;
+  discountAmount?: number;
+  taxAmount?: number;
+  subtotal?: number;
+  grandTotal?: number;
+  note?: string | null;
+  takeFromStock?: boolean;
+  status?: string;
+  /** Only on a `voided` entry: the reason typed in the confirm, if any. */
+  voidReason?: string | null;
+}
+
+export interface ManualOrderRevision {
+  revision: number;
+  kind: 'created' | 'edited' | 'voided';
+  editedAt: number;
+  editedBy: { id: string; name: string | null } | null;
+  snapshot: ManualOrderSnapshot;
 }
 
 /**
@@ -1206,6 +1765,14 @@ export interface ShopRefund {
   createdAt: number;
 }
 
+/** A refund nobody could confirm, held against its payment (`ShopPayment.unconfirmedRefunds`). */
+export interface ShopUnconfirmedRefund {
+  id: string;
+  amount: number;
+  currency: string;
+  createdAt: number;
+}
+
 /**
  * What `POST /admin/orders/:id/cancel` refunds before it cancels, for a PAID
  * order (`server/shop/orders/routes.ts`, task-d3). REQUIRED by the server on a
@@ -1222,6 +1789,57 @@ export type CancelRefundChoice =
   | { kind: 'percent'; percent: 100 | 75 }
   | { kind: 'amount'; amount: number }
   | { kind: 'none' };
+
+/**
+ * The two gateways a payment can route through (`server/shop/payments/schema.ts`'s
+ * `PROVIDER_NAMES`, copied rather than imported — see this file's header for why).
+ */
+export type PaymentProviderName = 'paystack' | 'flutterwave';
+
+/** One gateway's row of `GET`/`PATCH /shop/admin/payments/settings`. */
+export interface PaymentGatewaySettings {
+  /** Whether THIS DEPLOYMENT has the gateway's key(s). A boolean — never the key. */
+  hasKey: boolean;
+  /** Switched on for this account — `shop_payment_settings`' own column. */
+  currencies: string[];
+  /**
+   * The adapter's ceiling: every currency its API can charge at all, whether or
+   * not this account has switched it on. Bounds what the card may OFFER, so
+   * nobody can switch on a currency the gateway cannot actually take.
+   */
+  canCharge: string[];
+}
+
+/**
+ * `GET`/`PATCH /shop/admin/payments/settings`'s response — THE SAME SHAPE
+ * both ways, so the settings card re-renders from a PATCH response rather
+ * than guessing what it just saved.
+ */
+export interface PaymentSettings {
+  activeProvider: PaymentProviderName;
+  /** `null` means "same as `activeProvider`". */
+  internationalProvider: PaymentProviderName | null;
+  revision: number;
+  gateways: Record<PaymentProviderName, PaymentGatewaySettings>;
+}
+
+/**
+ * The PATCH body. `revision` is REQUIRED and named exactly that — unlike every
+ * other settings patch in this file, the server's own field is `revision`, not
+ * `expectedRevision`.
+ *
+ * ⚠ A KEY-PRESENCE CONTRACT. The server tells "leave alone" from "clear" by
+ * whether `internationalProvider` is PRESENT on the body, so
+ * `{ internationalProvider: undefined }` is not the same as omitting the key —
+ * build this object with only the keys actually meant, never by spreading a
+ * partial object that might carry an `undefined` value under a real key.
+ */
+export interface PaymentSettingsPatch {
+  activeProvider?: PaymentProviderName;
+  internationalProvider?: PaymentProviderName | null;
+  currencies?: Partial<Record<PaymentProviderName, string[]>>;
+  revision: number;
+}
 
 // ============================================================================
 // ROUTES
@@ -1286,6 +1904,27 @@ export const shopApi = {
    */
   async sweepNow(): Promise<SweepRun> {
     return shopFetch<SweepRun>(`${BASE}/sweep`, { method: 'POST', body: {} });
+  },
+
+  /**
+   * Ask the gateway whether ONE payment went through, and apply what it says.
+   *
+   * THE CASE THIS IS FOR: the gateway's dashboard shows a payment and this admin
+   * does not. That happens when the webhook never arrived — a deploy mid-flight,
+   * a cold start, a URL nobody registered — and it is invisible from here,
+   * because nothing is stuck: there is no failed event to retry and no order to
+   * look wrong. Draining events cannot find it either; only asking can.
+   *
+   * `requireAdmin()` on the server, so the button that calls this is gated on the
+   * same tier (`isAdminRole`) rather than left to 403.
+   */
+  async refreshPaymentStatus(intentId: string): Promise<ShopPaymentRefresh> {
+    return shopFetch<ShopPaymentRefresh>(`${BASE}/payments/intents/${seg(intentId)}/refresh`, {
+      method: 'POST',
+      body: {},
+      id: intentId,
+      subject: 'Payment',
+    });
   },
 
   // ------------------------------------------------------------------ push
@@ -1556,6 +2195,8 @@ export const shopApi = {
       optionValues?: Record<string, string>;
       position?: number;
       weightGrams?: number | null;
+      /** Absent or `null` means "price delivery on `weightGrams`". */
+      shippingWeightGrams?: number | null;
       onHand?: number;
       backorderable?: boolean;
       imageId?: string | null;
@@ -1581,6 +2222,8 @@ export const shopApi = {
       optionValues?: Record<string, string>;
       position?: number;
       weightGrams?: number | null;
+      /** `null` CLEARS the override, so delivery rejoins `weightGrams`. */
+      shippingWeightGrams?: number | null;
       status?: VariantStatus;
       /** `null` clears the colour photograph; a committed image id sets it. */
       imageId?: string | null;
@@ -1843,6 +2486,84 @@ export const shopApi = {
     });
   },
 
+  // ------------------------------------------------------------ delivery courier
+  /** Which courier is switched on. Any signed-in role may ask; the order screen needs it. */
+  async getCourierProvider(signal?: AbortSignal): Promise<ShopCourierProvider> {
+    /* NOT under /shop/admin: every signed-in role may ask which courier is on. */
+    return shopFetch<ShopCourierProvider>('/shop/logistics/provider', { signal });
+  },
+
+  async getCourierSettings(signal?: AbortSignal): Promise<ShopCourierSettings> {
+    return shopFetch<ShopCourierSettings>(`${BASE}/logistics/settings`, { signal });
+  },
+
+  /** CAS on `expectedRevision`, like every settings PATCH here. A stale revision
+   *  answers 409 `stale_write` (not `conflict`, despite the name) — the caller
+   *  should treat the two alike. */
+  async saveCourierSettings(patch: ShopCourierSettingsPatch): Promise<ShopCourierSettings> {
+    return shopFetch<ShopCourierSettings>(`${BASE}/logistics/settings`, {
+      method: 'PATCH',
+      body: patch,
+      subject: 'Delivery courier',
+    });
+  },
+
+  async registerCourierWebhook(provider: 'fez' | 'terminal'): Promise<void> {
+    await shopFetch<{ ok: boolean }>(`${BASE}/logistics/webhooks/register`, {
+      method: 'POST',
+      body: { provider },
+      subject: 'Delivery courier',
+    });
+  },
+
+  /**
+   * Run ONE courier check. A courier's refusal comes back as a 200 with
+   * `ok: false` and is a normal return here, not a throw — only a request that
+   * cannot be run at all raises: 400 `bad_request`, 409
+   * `provider_not_configured`, 409 `ship_from_incomplete` (which carries
+   * `missing`).
+   *
+   * Books nothing and spends nothing. The one thing it can write is Terminal's
+   * cached packaging id, which Terminal mints during a quote whether we asked
+   * or not.
+   */
+  async runCourierDiagnostic(
+    body: ShopCourierDiagnosticRequest,
+  ): Promise<ShopCourierDiagnosticResult> {
+    return shopFetch<ShopCourierDiagnosticResult>(`${BASE}/logistics/diagnostics`, {
+      method: 'POST',
+      body,
+      subject: 'Delivery courier',
+    });
+  },
+
+  /**
+   * Ask the ACTIVE courier which places it will accept, and cache the answer.
+   *
+   * DOZENS OF CALLS AT A COURIER — one for the states and one per state — so it
+   * is an operator pressing a button and never anything on a request path.
+   * `country` is omitted for the shop's own, which is the only one today.
+   *
+   * Throws 409 `provider_not_configured` (ships by hand, or no credentials
+   * here) and 409 `places_unsupported` (that courier publishes no list —
+   * nothing is broken, and retrying cannot change it).
+   */
+  async refreshCourierExports(): Promise<ShopCourierExports> {
+    /* NO BODY: a courier publishes its whole export catalogue in one call, so
+       there is no country to ask about - unlike places, which is per country. */
+    return shopFetch<ShopCourierExports>(`${BASE}/logistics/exports/refresh`, {
+      method: 'POST',
+    });
+  },
+
+  async refreshCourierPlaces(country?: string): Promise<ShopCourierPlaces> {
+    return shopFetch<ShopCourierPlaces>(`${BASE}/logistics/places/refresh`, {
+      method: 'POST',
+      body: country ? { country } : {},
+      subject: 'Delivery courier',
+    });
+  },
+
   /**
    * PER-DISTRICT DELIVERY (migration 0300). Only the shop's OPINION about a
    * district — the districts themselves come from `marketingApi.listAreas`, and
@@ -1957,6 +2678,59 @@ export const shopApi = {
    * reused rather than re-invented. Same no-params, `.strict()` rule as
    * categories.
    */
+  /** Settings → Mystery box (migration 1240). */
+  async getMysteryBox(signal?: AbortSignal): Promise<ShopMysteryBox> {
+    const res = await shopFetch<{ mysteryBox: ShopMysteryBox }>(`${BASE}/mystery-box`, { signal });
+    return res.mysteryBox;
+  },
+
+  /** Save the whole Mystery box screen. A 409 means someone else saved it first. */
+  async saveMysteryBox(body: ShopMysteryBoxSave): Promise<ShopMysteryBox> {
+    const res = await shopFetch<{ mysteryBox: ShopMysteryBox }>(`${BASE}/mystery-box`, {
+      method: 'PUT',
+      body,
+      subject: 'Mystery box',
+    });
+    return res.mysteryBox;
+  },
+
+  /** Pack a box ahead of any sale, for one size. Its items leave stock now. */
+  async buildMysteryBox(sizeVariantId: string, variantIds: string[]): Promise<ShopMysteryBox> {
+    const res = await shopFetch<{ mysteryBox: ShopMysteryBox }>(`${BASE}/mystery-box/built`, {
+      method: 'POST',
+      body: { sizeVariantId, variantIds },
+      subject: 'Mystery box',
+    });
+    return res.mysteryBox;
+  },
+
+  /** Unpack a built box that hasn't sold; its items go back in stock. */
+  async breakUpMysteryBox(id: string): Promise<ShopMysteryBox> {
+    const res = await shopFetch<{ mysteryBox: ShopMysteryBox }>(
+      `${BASE}/mystery-box/built/${seg(id)}/break-up`,
+      { method: 'POST', body: {}, id, subject: 'Mystery box' },
+    );
+    return res.mysteryBox;
+  },
+
+  /**
+   * Fill one mystery box, or change what is in it (migration 1220). A 409
+   * `box_refused` means nothing was saved: an item ran out, somebody else
+   * changed the box, or it is already in a parcel.
+   */
+  async saveBoxFill(
+    orderId: string,
+    lineId: string,
+    boxNo: number,
+    body: { variantIds: string[]; expectedFilledAt: number | null },
+  ): Promise<ShopBoxFill> {
+    const res = await shopFetch<{ fill: ShopBoxFill }>(
+      `${BASE}/orders/${seg(orderId)}/lines/${seg(lineId)}/boxes/${boxNo}`,
+      { method: 'PUT', body, id: orderId, subject: 'Order' },
+    );
+    return res.fill;
+  },
+
   async listTags(signal?: AbortSignal): Promise<ShopTag[]> {
     const res = await shopFetch<{ items: ShopTag[] }>(`${BASE}/tags`, { signal });
     return res.items ?? [];
@@ -1970,7 +2744,14 @@ export const shopApi = {
    * refused before a query runs — which is why the box says "exact".
    */
   async listOrders(
-    query: { status?: OrderStatus; search?: string; cursor?: string; limit?: number } = {},
+    query: {
+      status?: OrderStatus;
+      search?: string;
+      /** Where it came from: the checkout, or recorded by hand. */
+      source?: OrderSource;
+      cursor?: string;
+      limit?: number;
+    } = {},
     signal?: AbortSignal,
   ): Promise<Page<ShopOrderRow>> {
     return shopFetch<Page<ShopOrderRow>>(`${BASE}/orders`, { query: { ...query }, signal });
@@ -1991,6 +2772,56 @@ export const shopApi = {
       subject: 'Order',
       signal,
     });
+  },
+
+  /**
+   * Record a sale made outside the online checkout. 201, answering with the
+   * detail body plus `stock.failed` — lines that could not be taken out of
+   * stock. Those are a warning, not a failure: the order is saved either way.
+   */
+  async createManualOrder(body: ManualOrderInput): Promise<ShopManualOrderResult> {
+    return shopFetch<ShopManualOrderResult>(`${BASE}/orders/manual`, {
+      method: 'POST',
+      body,
+      subject: 'Order',
+    });
+  },
+
+  /**
+   * Replace a manual order's details. A PUT: the body is the WHOLE order
+   * again, so an optional field left out is cleared. 409 when `baseRevision`
+   * is stale — somebody else saved it first.
+   */
+  async updateManualOrder(
+    id: string,
+    body: ManualOrderInput & { baseRevision: number },
+  ): Promise<ShopManualOrderResult> {
+    return shopFetch<ShopManualOrderResult>(`${BASE}/orders/${seg(id)}/manual`, {
+      method: 'PUT',
+      body,
+      id,
+      subject: 'Order',
+    });
+  },
+
+  /** Void a manual order: it stops counting as a sale, and stock taken for
+   *  it goes back. `reason` is omitted, not sent empty, when none was given. */
+  async voidOrder(id: string, baseRevision: number, reason?: string): Promise<ShopOrderDetail> {
+    return shopFetch<ShopOrderDetail>(`${BASE}/orders/${seg(id)}/void`, {
+      method: 'POST',
+      body: reason ? { baseRevision, reason } : { baseRevision },
+      id,
+      subject: 'Order',
+    });
+  },
+
+  /** Every saved state of a manual order, newest first. */
+  async listOrderRevisions(id: string, signal?: AbortSignal): Promise<ManualOrderRevision[]> {
+    const res = await shopFetch<{ items: ManualOrderRevision[] }>(
+      `${BASE}/orders/${seg(id)}/revisions`,
+      { id, subject: 'Order', signal },
+    );
+    return Array.isArray(res?.items) ? res.items : [];
   },
 
   /** 201. `lines` names order lines and quantities — a partial shipment is normal. */
@@ -2070,6 +2901,73 @@ export const shopApi = {
   },
 
   /**
+   * Asks the active courier for a price. 422 `weights_missing` carries the
+   * lines to fix; 422 `provider_rejected` carries `accepted` — the place names
+   * the courier said it WOULD take — when it named any.
+   *
+   * `routingCity` IS A DELIVERY ZONE FOR THIS REQUEST ONLY. It is what the
+   * courier is told to deliver to, in place of the city on the order, and it is
+   * stored nowhere: the customer's address is never rewritten. Omitted (rather
+   * than sent as null) so an ordinary quote is still the empty body the route
+   * has always taken.
+   */
+  async quoteCourier(fulfillmentId: string, routingCity?: string): Promise<ShopCourierQuote> {
+    return shopFetch<ShopCourierQuote>(`${BASE}/fulfillments/${seg(fulfillmentId)}/courier/quote`, {
+      method: 'POST',
+      body: routingCity ? { routingCity } : {},
+      id: fulfillmentId,
+      subject: 'Parcel',
+    });
+  },
+
+  /** `routingCity` must be the zone the quote was asked with — see `quoteCourier`. */
+  async bookCourier(
+    fulfillmentId: string,
+    body: { optionId: string; quoteRef: string | null; routingCity?: string },
+  ): Promise<ShopFulfillment> {
+    const res = await shopFetch<{ fulfillment: ShopFulfillment }>(
+      `${BASE}/fulfillments/${seg(fulfillmentId)}/courier/book`,
+      { method: 'POST', body, id: fulfillmentId, subject: 'Parcel' },
+    );
+    return res.fulfillment;
+  },
+
+  /** Returns the whole answer, not just the parcel — `changed` and
+   *  `transitioned` are what let the caller say whether anything moved. */
+  async refreshCourier(fulfillmentId: string): Promise<ShopCourierRefresh> {
+    return shopFetch<ShopCourierRefresh>(
+      `${BASE}/fulfillments/${seg(fulfillmentId)}/courier/refresh`,
+      { method: 'POST', body: {}, id: fulfillmentId, subject: 'Parcel' },
+    );
+  },
+
+  async cancelCourier(fulfillmentId: string, reason?: string): Promise<ShopFulfillment> {
+    const res = await shopFetch<{ fulfillment: ShopFulfillment }>(
+      `${BASE}/fulfillments/${seg(fulfillmentId)}/courier/cancel`,
+      { method: 'POST', body: reason ? { reason } : {}, id: fulfillmentId, subject: 'Parcel' },
+    );
+    return res.fulfillment;
+  },
+
+  /**
+   * A URL, not a request — the only thing in this file that is.
+   *
+   * `label.pdf` is the shipping label for the box and `slip.pdf` the packing slip
+   * that rides inside it (`server/shop/logistics/label.ts`). Both are handed to an
+   * `<a target="_blank">` so the browser's own PDF viewer opens them on the
+   * session cookie, which is also what makes them re-printable from a bookmark or a
+   * colleague's message.
+   *
+   * NOT `shopFetch`, deliberately: reading a binary body through it would mean
+   * `URL.createObjectURL` and then `window.open` from an async continuation, which
+   * is the call a popup blocker swallows the first time the operator's browser
+   * decides the click has gone stale.
+   */
+  parcelPdfUrl(fulfillmentId: string, kind: 'label' | 'slip'): string {
+    return `${API_BASE}${BASE}/fulfillments/${seg(fulfillmentId)}/${kind}.pdf`;
+  },
+
+  /**
    * OWNER-ONLY. Cancelling releases stock and stops the order ever shipping.
    *
    * `refund` IS REQUIRED FOR A PAID ORDER (task-d3) — the server 400s a paid
@@ -2079,13 +2977,26 @@ export const shopApi = {
    * captured, so there is nothing to choose an amount of.
    */
   async cancelOrder(id: string, refund?: CancelRefundChoice): Promise<ShopOrder> {
-    const res = await shopFetch<{ order: ShopOrder }>(`${BASE}/orders/${seg(id)}/cancel`, {
-      method: 'POST',
-      body: refund === undefined ? {} : { refund },
-      id,
-      subject: 'Order',
-    });
-    return res.order;
+    return (await shopApi.cancelAndRestock(id, refund)).order;
+  },
+
+  /**
+   * `cancelOrder`, plus what goes back in stock (migration 1200). `restock` is
+   * for a PAID order only — the server 400s it on an unpaid one, whose units
+   * were only set aside. The answer's `restock` is absent when none was sent.
+   */
+  async cancelAndRestock(
+    id: string,
+    refund?: CancelRefundChoice,
+    restock?: ShopRestockChoice,
+  ): Promise<{ order: ShopOrder; restock?: ShopRestockResult }> {
+    const body: Record<string, unknown> = {};
+    if (refund !== undefined) body.refund = refund;
+    if (restock !== undefined) body.restock = restock;
+    return shopFetch<{ order: ShopOrder; restock?: ShopRestockResult }>(
+      `${BASE}/orders/${seg(id)}/cancel`,
+      { method: 'POST', body, id, subject: 'Order' },
+    );
   },
 
   /**
@@ -2107,6 +3018,49 @@ export const shopApi = {
       { method: 'POST', body, id: intentId, subject: 'Payment' },
     );
     return res.refund;
+  },
+
+  /**
+   * Settle a refund nobody could confirm (owner's rule, 2026-09-15): `sent`
+   * when the owner found it in the gateway's dashboard, `not_sent` when it is
+   * not there. Same gate as `refundPayment`. 409 `refund_still_sending` inside
+   * the minute its gateway call could still be running, and
+   * `refund_not_unconfirmed` once something else has settled it.
+   */
+  async resolveRefund(refundId: string, outcome: 'sent' | 'not_sent'): Promise<ShopRefund> {
+    const res = await shopFetch<{ refund: ShopRefund }>(
+      `${BASE}/payments/refunds/${seg(refundId)}/resolve`,
+      { method: 'POST', body: { outcome }, id: refundId, subject: 'Refund' },
+    );
+    return res.refund;
+  },
+
+  // ------------------------------------------------------ payment settings
+  /**
+   * Which gateway takes a charge, and which currencies each one is switched
+   * on for. Owner/developer only (`payments` domain). The response is the
+   * FLAT shape, not wrapped in `{ settings }` — `routes.ts`'s
+   * `paymentSettingsResponse` answers it directly, and `PATCH` answers the
+   * identical shape.
+   */
+  async getPaymentSettings(signal?: AbortSignal): Promise<PaymentSettings> {
+    return shopFetch<PaymentSettings>(`${BASE}/payments/settings`, {
+      subject: 'Payment settings',
+      signal,
+    });
+  },
+
+  /**
+   * CAS on `revision`. A lost race is a 409 `stale_write`, which `api.ts` maps
+   * to `StaleWriteError` — the card re-reads off that rather than retrying,
+   * the same rule every other settings screen in this file follows.
+   */
+  async savePaymentSettings(patch: PaymentSettingsPatch): Promise<PaymentSettings> {
+    return shopFetch<PaymentSettings>(`${BASE}/payments/settings`, {
+      method: 'PATCH',
+      body: patch,
+      subject: 'Payment settings',
+    });
   },
 
   // -------------------------------------------------------------- customers

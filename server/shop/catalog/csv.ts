@@ -21,6 +21,7 @@ import { docToHtml, htmlToDoc } from '../../../shared/doc-html';
 import { adminOrigin } from '../../admin-url';
 import type { AuthUser, DocNode } from '../../../shared/types';
 import { SHOP_CURRENCY } from '../currency';
+import { writeEraBounds } from '../era';
 import { listProducts } from './query';
 import {
   DuplicateOptionsError,
@@ -173,6 +174,10 @@ export const CSV_COLUMNS = [
   'Variant Weight Grams',
   'Variant Position',
   'Variant Status',
+  /* Migration 1180. ON THE END for the reason above — a file exported before
+     this column existed is one cell short here, which reads as "leave alone"
+     and leaves the override exactly as the shop already had it. */
+  'Variant Shipping Weight Grams',
 ] as const;
 
 /** Download links die after this. Enforced at read time — nothing sweeps. */
@@ -333,6 +338,11 @@ function variantExtraCells(variant: VariantWithPrice): string[] {
     variant.weightGrams == null ? '' : String(variant.weightGrams),
     String(variant.position),
     variant.status,
+    /* The RAW override, not the resolved weight (migration 1180). Exporting
+       the resolved one would turn "no override" into an override on the next
+       import, and every variant would end up pinned to whatever it displayed
+       the day the file was written. */
+    variant.shippingWeightGrams == null ? '' : String(variant.shippingWeightGrams),
   ];
 }
 
@@ -340,8 +350,8 @@ function variantExtraCells(variant: VariantWithPrice): string[] {
  *  through `Variant Backorderable`. */
 const NO_VARIANT_CELLS = ['', '', '', '', '', '', ''];
 
-/** The five appended variant cells, empty for a variantless product. */
-const NO_VARIANT_EXTRA_CELLS = ['', '', '', '', ''];
+/** The six appended variant cells, empty for a variantless product. */
+const NO_VARIANT_EXTRA_CELLS = ['', '', '', '', '', ''];
 
 /**
  * The whole catalogue as CSV, built by walking the existing list query with
@@ -477,6 +487,10 @@ interface CsvVariantInput {
   colorHex: string;
   /** null = empty cell, which CLEARS the weight (export writes '' for NULL). */
   weightGrams: number | null;
+  /** null = empty cell, which CLEARS the override so delivery rejoins the
+   *  displayed weight (migration 1180). The export writes '' for a stored
+   *  NULL, which is what keeps the round trip stable. */
+  shippingWeightGrams: number | null;
   /** null = no cell; a variant's order is otherwise left where it is. */
   position: number | null;
   /** '' = no cell. `discontinued` retires a variant without deleting it. */
@@ -663,7 +677,11 @@ function parseImportRows(csv: string): {
 
     /** A non-negative integer cell, or a complaint naming it. */
     const readCount = (
-      name: 'Variant Stock' | 'Variant Weight Grams' | 'Variant Position',
+      name:
+        | 'Variant Stock'
+        | 'Variant Weight Grams'
+        | 'Variant Shipping Weight Grams'
+        | 'Variant Position',
       max: number,
     ): number | null => {
       const value = cell(raw, name);
@@ -676,6 +694,7 @@ function parseImportRows(csv: string): {
       return parsed;
     };
     const weightGrams = readCount('Variant Weight Grams', 10_000_000);
+    const shippingWeightGrams = readCount('Variant Shipping Weight Grams', 10_000_000);
     const position = readCount('Variant Position', 100_000);
 
     const variantStatusRaw = cell(raw, 'Variant Status').toLowerCase();
@@ -735,6 +754,7 @@ function parseImportRows(csv: string): {
               imageId: cell(raw, 'Variant Image'),
               colorHex,
               weightGrams,
+              shippingWeightGrams,
               position,
               status: variantStatusRaw as CsvVariantInput['status'],
             },
@@ -801,8 +821,12 @@ function groupRows(rows: ImportRow[], invalid: CsvProblem[]): ImportGroup[] {
  * SKU. The result was a nameless duplicate that could never hold a variant,
  * and the only hint was one line in `invalid`.
  *
- * `shop_products_slug_unique` is across the WHOLE table, trash included, so a
- * handle names at most one product and this answer is never ambiguous.
+ * `shop_products.slug` is unique PER LAUNCH ERA (migration 1340) and the trash
+ * sits inside an era, so within the era an import writes to, a handle names at
+ * most one product and this answer is never ambiguous. The era is the one the
+ * clock is in — the same answer `uniqueProductSlug` gives — because an import
+ * cannot update a row whose handle it would be refused for creating, so reporting
+ * the other era's match here would promise a write that the ladder then denies.
  * ═══════════════════════════════════════════════════════════════════════════
  */
 type SlugState = 'live' | 'trashed';
@@ -810,9 +834,11 @@ type SlugState = 'live' | 'trashed';
 async function slugStates(db: Db, slugs: string[]): Promise<Map<string, SlugState>> {
   const states = new Map<string, SlugState>();
   if (slugs.length === 0) return states;
+  const era = writeEraBounds();
   const res = await db.execute(sql`
     SELECT slug, deleted_at FROM shop_products
-     WHERE slug = ANY(${sql.param(slugs)}::text[])`);
+     WHERE slug = ANY(${sql.param(slugs)}::text[])
+       AND created_at >= ${era.from} AND created_at < ${era.to}`);
   for (const row of res.rows) {
     if (row.slug == null) continue;
     states.set(String(row.slug), row.deleted_at == null ? 'live' : 'trashed');
@@ -824,8 +850,11 @@ async function productBySlug(
   db: Db,
   slug: string,
 ): Promise<{ id: string; status: string; trashed: boolean } | null> {
+  const era = writeEraBounds();
   const res = await db.execute(sql`
-    SELECT id, status, deleted_at FROM shop_products WHERE slug = ${slug}`);
+    SELECT id, status, deleted_at FROM shop_products
+     WHERE slug = ${slug}
+       AND created_at >= ${era.from} AND created_at < ${era.to}`);
   const row = res.rows[0];
   if (!row) return null;
   return {
@@ -877,6 +906,7 @@ async function applyVariantCreate(
       imageId: input.imageId || null,
       colorHex: input.colorHex || null,
       weightGrams: input.weightGrams,
+      shippingWeightGrams: input.shippingWeightGrams,
       // Omitted rather than passed as null: `createVariant` appends to the end
       // of the product when it is absent, and a file that carries no position
       // column must not pile every new variant onto index 0.
@@ -1064,6 +1094,9 @@ async function applyUpdate(
       if (present.has('Variant Image')) variantPatch.imageId = input.imageId || null;
       if (present.has('Variant Color Hex')) variantPatch.colorHex = input.colorHex || null;
       if (present.has('Variant Weight Grams')) variantPatch.weightGrams = input.weightGrams;
+      if (present.has('Variant Shipping Weight Grams')) {
+        variantPatch.shippingWeightGrams = input.shippingWeightGrams;
+      }
       if (input.position !== null) variantPatch.position = input.position;
       if (input.status !== '') variantPatch.status = input.status;
       if (input.backorderable !== null) variantPatch.backorderable = input.backorderable;

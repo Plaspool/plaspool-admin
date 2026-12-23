@@ -90,6 +90,7 @@ export const NAV: NavEntry[] = [
       { to: '/content/posts', label: 'Blog posts' },
       { to: '/content/featured', label: 'Featured' },
       { to: '/content/banners', label: 'Banners' },
+      { to: '/content/audiences', label: 'Audiences' },
     ],
   },
   { to: '/marketing', label: 'Marketing', icon: <Megaphone /> },
@@ -119,6 +120,8 @@ export const NAV_FOOT: NavEntry[] = [
     icon: <Settings />,
     children: [
       { to: '/settings/shipping', label: 'Shipping' },
+      { to: '/settings/delivery-courier', label: 'Delivery courier' },
+      { to: '/settings/mystery-box', label: 'Mystery box' },
       { to: '/settings/notifications', label: 'Notifications' },
       { to: '/settings/team', label: 'Team' },
       { to: '/settings/writing', label: 'Writing' },

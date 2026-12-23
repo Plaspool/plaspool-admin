@@ -100,8 +100,8 @@ Layer                Stack
 ===================  =========================================================
 Front end            React 19, TypeScript, Vite, Radix UI, TipTap
 Local persistence    Dexie (IndexedDB), service worker
-API                  Hono, deployed as a Vercel function
-Database             Neon serverless Postgres via Drizzle ORM
+API                  Hono, deployed as a Cloudflare Worker (Assets + Hyperdrive); a Vercel function until the cutover
+Database             Supabase Postgres via Drizzle ORM
 Object storage       Cloudflare R2 (S3-compatible API)
 Transactional mail   Resend
 Testing              Vitest
@@ -118,7 +118,7 @@ variables at boot and throws naming anything missing — never the values.
 ===========================  ================================================
 Variable                     Purpose
 ===========================  ================================================
-``DATABASE_URL``             Neon Postgres connection string. **Required.**
+``DATABASE_URL``             Supabase Postgres connection string. **Required.**
 ``SESSION_SECRET``           Session signing key, minimum 32 characters.
                              **Required.**
 ``APP_ORIGINS``              Comma-separated exact origins, matched by
@@ -200,6 +200,27 @@ Command                      Effect
 ``npm run db:migrate``       Apply pending migrations
 ``npm run preview``          Serve the production build locally
 ===========================  ================================================
+
+Cloudflare is deployed with the same script for either environment, and it reads
+the gitignored ``.env.admin-<env>`` dump for the secrets. ``cf:dev`` takes the
+Hyperdrive connection string for local emulation from that file or from
+``.dev.vars``, because ``wrangler dev`` will not start with a Hyperdrive binding
+and no local Postgres to point it at:
+
+===========================  ================================================
+``npm run cf:dev``           Run the Worker locally under workerd
+``npm run cf:deploy:stage``  Build and deploy ``admin.dev.plaspool.com``
+``npm run cf:deploy:prod``   Build and deploy ``admin.plaspool.com`` — needs
+                             ``--yes``, because the custom domain route moves
+                             the host off Vercel at deploy time
+===========================  ================================================
+
+Add ``--secrets`` to push the environment variables, and ``--check`` to print
+what would run without running it. Values that ``vercel env pull`` could not
+read are written out as ``[SENSITIVE]`` and are skipped rather than pushed, so
+the feature they belong to stays unconfigured instead of configured with junk.
+``deploy:prod`` / ``deploy:dev`` are the Vercel path and stay until the cutover
+is signed off.
 
 
 License

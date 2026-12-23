@@ -33,15 +33,15 @@
  * Point `--env-file` at `.dev.env` to repair the dev host.
  */
 import { sql } from 'drizzle-orm';
-import { neon } from '@neondatabase/serverless';
-import { drizzle } from 'drizzle-orm/neon-http';
+import postgres from 'postgres';
+import { drizzle } from 'drizzle-orm/postgres-js';
 
 const CHECK = process.argv.includes('--check');
 
 async function main(): Promise<void> {
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL is not set');
-  const db = drizzle(neon(url));
+  const db = drizzle(postgres(url));
 
   /*
    * One read that answers the whole question: every orphaned order, with the

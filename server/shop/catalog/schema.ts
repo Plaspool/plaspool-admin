@@ -17,6 +17,7 @@ import {
   PRODUCT_STATUSES,
   VARIANT_STATUSES,
 } from '../../../shared/commerce/ports';
+import { LAUNCH_AT } from '../../../shared/commerce/era';
 import type { HoldState, ProductStatus, VariantStatus } from '../../../shared/commerce/ports';
 import type { DocNode } from '../../../shared/types';
 import type { AddOnRule, AddOnStatus } from '../../../shared/commerce/add-ons';
@@ -93,11 +94,17 @@ export const shopProducts = pgTable(
     /** `prd_…` (contract §10). Never a sequential integer on the wire. */
     id: text('id').primaryKey(),
     /**
-     * Nullable, and UNIQUE — exactly as `posts.slug` is, and for the identical
-     * reason: a UNIQUE column cannot hold twenty empty strings but Postgres
-     * permits many NULLs, so drafts hold NULL until titled or published.
+     * Nullable, and unique PER LAUNCH ERA rather than across the table —
+     * exactly as `posts.slug` is nullable, and for the identical reason: a
+     * UNIQUE column cannot hold twenty empty strings but Postgres permits many
+     * NULLs, so drafts hold NULL until titled or published.
+     *
+     * The two partial indexes below are the whole story, and migration 1340
+     * gives the long version. Short form: the launch catalogue is a copy of the
+     * pre-launch one, and a copy that could not take its original's handle would
+     * open the shop on suffixed URLs.
      */
-    slug: text('slug').unique(),
+    slug: text('slug'),
     title: text('title').notNull(),
     /** A `DocNode`, reusing `shared/doc.ts` and validated by `shared/validate.ts`. */
     description: jsonb('description').$type<DocNode>().notNull(),
@@ -171,6 +178,12 @@ export const shopProducts = pgTable(
      * passes.
      */
     bulkDiscountEnabled: boolean('bulk_discount_enabled').notNull().default(true),
+    /**
+     * Migration 1220. NULL means an ordinary product. `'pack'` is a mystery box
+     * staff fill by hand; `'built'` and `'auto'` are admitted by the CHECK for
+     * phases 2 and 3 and refused by the phase 1 route.
+     */
+    boxMode: text('box_mode').$type<'pack' | 'built' | 'auto'>(),
     authorId: uuid('author_id')
       .notNull()
       .references(() => users.id),
@@ -191,6 +204,10 @@ export const shopProducts = pgTable(
   (t) => [
     check('shop_products_status_ck', sql`${t.status} IN (${sqlLiterals(PRODUCT_STATUSES)})`),
     check('shop_products_revision_ck', sql`${t.revision} > 0`),
+    check(
+      'shop_products_box_mode_ck',
+      sql`${t.boxMode} IS NULL OR ${t.boxMode} IN ('pack', 'built', 'auto')`,
+    ),
     index('shop_products_status_updated_idx').on(t.status, t.updatedAt.desc()),
     index('shop_products_deleted_idx').on(t.deletedAt),
     index('shop_products_category_idx').on(t.category),
@@ -198,6 +215,23 @@ export const shopProducts = pgTable(
      *  `lower(category)` now, which the 0100 index above cannot serve. */
     index('shop_products_category_fold_idx').on(sql`lower(${t.category})`),
     index('shop_products_author_idx').on(t.authorId),
+    /** The reads that do not confine themselves to one era (`csv.ts`), which no
+     *  partial index below can serve. Migration 1340. */
+    index('shop_products_slug_idx').on(t.slug),
+    /**
+     * ONE HANDLE PER ERA, not one handle per table. Each half is the exact
+     * complement of the other, and the boundary is the literal `LAUNCH_AT` from
+     * `shared/commerce/era.ts` — `era.test.ts` refuses the two to drift.
+     *
+     * Declared here so `schema-parity.test.ts` checks both halves exist; the
+     * migration is what enforces them.
+     */
+    uniqueIndex('shop_products_prelaunch_slug_uq')
+      .on(t.slug)
+      .where(sql`${t.createdAt} < ${LAUNCH_AT}`),
+    uniqueIndex('shop_products_launch_slug_uq')
+      .on(t.slug)
+      .where(sql`${t.createdAt} >= ${LAUNCH_AT}`),
   ],
 );
 
@@ -258,8 +292,34 @@ export const shopVariants = pgTable(
     /** `{ "Size": "M", "Colour": "Navy" }`. */
     optionValues: jsonb('option_values').$type<Record<string, string>>().notNull(),
     position: integer('position').notNull(),
-    /** Shipping needs it; nullable is honest for a variant nobody has weighed. */
+    /**
+     * What the shop SHOWS — the spool size on the storefront. Nullable is
+     * honest for a variant nobody has weighed.
+     *
+     * Until migration 1180 this was also the only number a courier was told,
+     * so displaying an honest spool size and quoting an honest parcel were the
+     * same edit. `shippingWeightGrams` below is now the one delivery is priced
+     * on; this one stayed put so the storefront contract did not move.
+     */
     weightGrams: integer('weight_grams'),
+    /**
+     * What DELIVERY is priced on (migration 1180). Grams, integer.
+     *
+     * NULL MEANS DERIVE IT — fall back to `weightGrams` — not "weightless".
+     * The COALESCE lives in the two reads that feed a courier (`port.ts`'s
+     * quote and `logistics-port.ts`'s `weightsFor`), so nothing downstream of
+     * the catalog seam has to choose between two numbers.
+     *
+     * EXCLUDES THE OUTER BOX: `shop_delivery_settings.packaging_weight_kg` is
+     * already added on top of the basket, so counting packaging here too pays
+     * for it twice.
+     */
+    shippingWeightGrams: integer('shipping_weight_grams'),
+    /** Migration 1220. The tag pool 1220 used. NO LONGER READ since migration
+     *  1240 moved the pool into Settings → Mystery box; left in place. */
+    boxPoolTag: text('box_pool_tag'),
+    /** Migration 1220. How many items one box of this variant holds. */
+    boxItemCount: integer('box_item_count'),
     status: text('status').$type<VariantStatus>().notNull(),
     /**
      * ONE image, for the option this variant actually is (migration 0009).
@@ -304,24 +364,11 @@ export const shopVariants = pgTable(
      * compile error, not a silent leak. NULL means "never told what it costs".
      */
     costMinor: integer('cost_minor'),
-    /**
-     * The dollar price for this variant (migration 0860). MINOR UNITS — CENTS,
-     * integer. `4999` is $49.99.
-     *
-     * NULL MEANS DERIVE IT, not "unavailable" and not "free". The dollar price
-     * a shopper normally sees is the naira price converted at
-     * `shop_currency_settings.ngnPerUsdMinor` and rounded up; this column is
-     * the per-variant OVERRIDE, so setting it departs from the rate and
-     * clearing it rejoins. That pairing is the owner's instruction: a derived
-     * default everywhere, overridable anywhere.
-     *
-     * ON THE VARIANT RATHER THAN IN `shop_prices`, which is the reverse of what
-     * 0400 argues for a price that charges. The migration header has the whole
-     * argument; the short version is that `shop_prices_current_uq` is unique on
-     * `variant_id` alone and eleven reads join on it, so a second current row
-     * would double catalogue rows rather than fail loudly.
+    /*
+     * `price_usd_minor` (0860) is gone (1140): prices are naira only, and a
+     * variant's other-currency figure is a MULTIPLIER in
+     * `shop_variant_multipliers`, never a stored amount.
      */
-    priceUsdMinor: integer('price_usd_minor'),
     createdAt: bigint('created_at', { mode: 'number' }).notNull(),
     updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
   },
@@ -333,6 +380,11 @@ export const shopVariants = pgTable(
     check('shop_variants_status_ck', sql`${t.status} IN (${sqlLiterals(VARIANT_STATUSES)})`),
     check('shop_variants_position_ck', sql`${t.position} >= 0`),
     check('shop_variants_weight_ck', sql`${t.weightGrams} IS NULL OR ${t.weightGrams} >= 0`),
+    check(
+      'shop_variants_shipping_weight_ck',
+      sql`${t.shippingWeightGrams} IS NULL OR ${t.shippingWeightGrams} >= 0`,
+    ),
+    check('shop_variants_box_item_count_ck', sql`${t.boxItemCount} IS NULL OR ${t.boxItemCount} > 0`),
     // Sign backstops, as `weight_ck`: against a backfill or hand-run UPDATE,
     // not display policy — zero is storable and simply never renders as a sale.
     check(
@@ -340,10 +392,6 @@ export const shopVariants = pgTable(
       sql`${t.compareAtMinor} IS NULL OR ${t.compareAtMinor} >= 0`,
     ),
     check('shop_variants_cost_ck', sql`${t.costMinor} IS NULL OR ${t.costMinor} >= 0`),
-    check(
-      'shop_variants_price_usd_minor_ck',
-      sql`${t.priceUsdMinor} IS NULL OR ${t.priceUsdMinor} >= 0`,
-    ),
     index('shop_variants_product_idx').on(t.productId, t.position),
     /** Partial: the reference walk and the public check both scan it, and a
      *  variant with no image answers neither question. */

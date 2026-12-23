@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import { toEpochMs, toEpochMsOrNull } from '../../db/client';
 import type { Db } from '../../db/client';
 import { EMAIL_ATTEMPT_LIMIT } from '../orders/repo/emails';
+import { eraBounds, eraScope, type Era } from '../era';
 import type { OrderStatus } from '../orders/repo/orders';
 import { MONEY_EXPRESSIONS, MONEY_FIELDS, readMoney, type AnalyticsMoney } from './analytics';
 import {
@@ -123,6 +124,13 @@ export interface StatsQuery {
   /** Passed in rather than read from the clock, so the windows are testable. */
   now: number;
   threshold?: number;
+  /**
+   * Which era the tiles count. REQUIRED, for the reason `listAllOrders` gives:
+   * the Home tiles are the numbers an operator quotes, and a default that quietly
+   * chose the archive would put a year of pre-launch orders behind a tile labelled
+   * as the live shop.
+   */
+  era: Era;
 }
 
 /**
@@ -142,13 +150,14 @@ export interface StatsQuery {
  * The six statuses are a closed set the client already knows (`OrderStatus`), so
  * rendering a zero for an absent row is one line there and a lie here.
  */
-async function ordersByStatus(db: Db): Promise<OrderStatusTotal[]> {
+async function ordersByStatus(db: Db, era: Era): Promise<OrderStatusTotal[]> {
   const res = await db.execute(sql`
     SELECT o.status                  AS status,
            o.currency                AS currency,
            count(*)::int             AS count,
            sum(o.grand_total)::bigint AS total
       FROM shop_orders o
+     WHERE ${eraScope('o.placed_at', era)}
      GROUP BY o.status, o.currency
      ORDER BY o.status ASC, o.currency ASC`);
   return res.rows.map((row) => ({
@@ -187,17 +196,27 @@ async function ordersByStatus(db: Db): Promise<OrderStatusTotal[]> {
  * bounds the scan to the widest window; the two narrower ones are aggregate
  * filters over the same rows rather than two more queries.
  */
-async function revenue(db: Db, now: number): Promise<RevenueWindow[]> {
+async function revenue(db: Db, now: number, era: Era): Promise<RevenueWindow[]> {
+  /*
+   * CLAMPED TO THE ERA, THE SAME WAY `shopAnalytics` clamps its window: a trailing
+   * window cannot reach back past the instant this era began, and the widest
+   * window's `WHERE` also carries the era's end so the two narrower `FILTER`s
+   * inherit it. In the launch era before the store has traded, all three windows
+   * collapse onto the same short span — which is the honest answer, and the one
+   * the switcher exists to show.
+   */
+  const bounds = eraBounds(era, now);
   const windows = [
-    { suffix: '_24h', since: now - DAY_MS },
-    { suffix: '_7d', since: now - 7 * DAY_MS },
-    { suffix: '_30d', since: now - 30 * DAY_MS },
+    { suffix: '_24h', since: Math.max(now - DAY_MS, bounds.from) },
+    { suffix: '_7d', since: Math.max(now - 7 * DAY_MS, bounds.from) },
+    { suffix: '_30d', since: Math.max(now - 30 * DAY_MS, bounds.from) },
   ];
   const columns = sql.join(
     windows.flatMap((w) =>
       MONEY_FIELDS.map(
         (f) =>
-          sql`COALESCE(sum(${sql.raw(MONEY_EXPRESSIONS[f])}) FILTER (WHERE o.paid_at >= ${w.since}), 0)::bigint AS ${sql.raw(f + w.suffix)}`,
+          /* Quoted: see `MONEY_COLUMNS` — Postgres folds an unquoted alias. */
+          sql`COALESCE(sum(${sql.raw(MONEY_EXPRESSIONS[f])}) FILTER (WHERE o.paid_at >= ${w.since}), 0)::bigint AS ${sql.raw(`"${f}${w.suffix}"`)}`,
       ),
     ),
     sql.raw(', '),
@@ -205,7 +224,8 @@ async function revenue(db: Db, now: number): Promise<RevenueWindow[]> {
   const res = await db.execute(sql`
     SELECT o.currency AS currency, ${columns}
       FROM shop_orders o
-     WHERE o.paid_at IS NOT NULL AND o.paid_at >= ${now - 30 * DAY_MS}
+     WHERE o.paid_at IS NOT NULL AND o.paid_at >= ${windows[2].since}
+       AND o.paid_at < ${bounds.to}
      GROUP BY o.currency
      ORDER BY o.currency ASC`);
   return res.rows.map((row) => ({
@@ -287,10 +307,11 @@ async function emailBacklog(db: Db): Promise<EmailBacklog> {
  *     and HANDOFF §2 A4 explicitly allocates none to this work. Recorded here so
  *     it is a known cost rather than a surprise.
  */
-async function latestOrders(db: Db): Promise<LatestOrder[]> {
+async function latestOrders(db: Db, era: Era): Promise<LatestOrder[]> {
   const res = await db.execute(sql`
     SELECT o.id, o.order_number, o.email, o.status, o.currency, o.grand_total, o.placed_at
       FROM shop_orders o
+     WHERE ${eraScope('o.placed_at', era)}
      ORDER BY o.placed_at DESC, o.id ASC
      LIMIT ${LATEST_ORDER_COUNT}`);
   return res.rows.map((row) => ({
@@ -325,15 +346,15 @@ export async function shopStats(db: Db, q: StatsQuery): Promise<ShopStats> {
   const lowStockThreshold = q.threshold ?? DEFAULT_LOW_STOCK_THRESHOLD;
 
   const [statuses, revenues, low, emails, latest] = await Promise.all([
-    ordersByStatus(db),
-    revenue(db, q.now),
+    ordersByStatus(db, q.era),
+    revenue(db, q.now, q.era),
     listInventory(db, {
       belowOnly: true,
       threshold: lowStockThreshold,
       limit: LOW_STOCK_PREVIEW,
     }),
     emailBacklog(db),
-    latestOrders(db),
+    latestOrders(db, q.era),
   ]);
 
   return {

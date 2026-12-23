@@ -42,6 +42,23 @@
   .top .top__brand {
     display: none;
   }
+
+  /* And the word goes too, leaving the magnifier. The era pill is the one object
+     on this row that cannot shrink or wrap — it carries two whole words — so on a
+     360px screen something has to give. The search field's own ghost text is the
+     least load-bearing thing in the bar: it already ellipsises, and the icon says
+     the same word. Without this the pill squeezes the field to a magnifier in an
+     empty box.
+
+     Measured in a browser at this file's own output: the row bottoms out at
+     363px of content with the install offer showing, 327px without it (the pill
+     is 134, the three icon controls 32 each, the search handle 50, the burger 32,
+     plus gaps and padding). `html`/`body` clip overflow-x, so below that floor
+     the account disc is cut rather than pushed into a scrollbar — 320px screens
+     are the only ones that meet it, and they already lost the wordmark. */
+  .top__ghost {
+    display: none;
+  }
 }
 
 /* The REAL wordmark — `public/brand/logo-dark.png`, the artwork drawn for
@@ -196,6 +213,67 @@
   font-size: var(--t-xs);
   font-weight: var(--w-bold);
   letter-spacing: 0.02em;
+}
+
+/* The pre-launch / launch switcher, and the one control up here that is a STATE
+   rather than an action — which is why it is a bordered field instead of the bare
+   icon disc the bell and the install offer use. Both names stay legible at rest:
+   the whole point of the pill is that you can see which half of the shop's history
+   the screen is drawn from without opening or clicking anything. */
+.top__era {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: var(--ctl-h);
+  padding: 2px;
+  border: 1px solid var(--topbar-line);
+  border-radius: var(--r-md);
+  background: var(--topbar-field);
+}
+
+.top__erab {
+  position: relative;
+  display: grid;
+  place-items: center;
+  padding: 0 var(--s2);
+  border-radius: 5px;
+  color: var(--topbar-ink);
+  font-size: var(--t-xs);
+  font-weight: var(--w-semi);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.top__erab:hover {
+  color: var(--topbar-ink-strong);
+}
+
+/* The radio IS the control; the label is merely its hit area. Hidden with
+   `opacity: 0` over a box stretched to the label, never with `display: none` —
+   the latter takes it out of the tab order and stops the label forwarding clicks,
+   leaving a pill a keyboard cannot move. */
+.top__erab input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.top__erab.is-on {
+  background: rgb(255 255 255 / 0.18);
+  color: var(--topbar-ink-strong);
+}
+
+/* The ring goes on the text, because the element a keyboard user is standing on
+   is the invisible input sitting over it. */
+.top__erab input:focus-visible + span {
+  outline: 2px solid var(--topbar-ink-strong);
+  outline-offset: 2px;
+  border-radius: 3px;
 }
 
 /* ═══ BODY ════════════════════════════════════════════════════════════════

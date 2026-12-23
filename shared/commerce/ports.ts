@@ -94,12 +94,26 @@ export function paymentStatusRank(status: PaymentStatus): number {
 export interface PaymentSnapshot {
   intentId: string;
   checkoutId: string;
+  /**
+   * The gateway that took this payment, fixed when it was created
+   * (`shop_payment_intents.provider`, migration 1100). A refund always goes back
+   * through it, whatever the payment settings say today — so the order page
+   * names it rather than assuming one.
+   */
+  provider: 'paystack' | 'flutterwave';
   status: PaymentStatus;
   /** Minor units, frozen at creation, never recomputed (`03-payments.md` §1). */
   amount: number;
   currency: string;
   /** Sum of refunds that have not failed. `0` when none. */
   refundedTotal: number;
+  /**
+   * Refunds nobody could confirm — the gateway's answer was unknown — held
+   * against this payment until the owner says whether they went through
+   * (owner's rule, 2026-09-15). Their amounts are inside `refundedTotal`.
+   * Empty when there are none.
+   */
+  unconfirmedRefunds: { id: string; amount: number; currency: string; createdAt: number }[];
   createdAt: number;
   updatedAt: number;
 }
@@ -204,15 +218,19 @@ export interface TotalsLine {
  * the part the arithmetic reads, and it is frozen into `FrozenTotals` so a
  * receipt can name what was applied years later.
  *
- * TWO KINDS, TWO SHAPES OF PROBLEM. A `percent` is already per line — every
+ * THREE KINDS, THREE SHAPES OF PROBLEM. A `percent` is already per line — every
  * line is scaled by the same rate and the rounded parts are summed, exactly as
  * tax is. A `fixed_amount` is genuinely cart-level and has to be ALLOCATED
  * across the lines, remainder and all; `code-discount.test.ts` pins that the
- * parts sum to the target rather than to the target minus a kobo.
+ * parts sum to the target rather than to the target minus a kobo. A
+ * `free_shipping` touches no line at all: it reduces the delivery charge, and it
+ * is the only arm whose value never appears in `discountTotal`.
  */
 export type CodeDiscount =
   | { code: string; label: string; kind: 'percent'; percentBps: number }
-  | { code: string; label: string; kind: 'fixed_amount'; amount: Money };
+  | { code: string; label: string; kind: 'fixed_amount'; amount: Money }
+  /** `cap` null waives the whole delivery quote, else it is the most taken off. */
+  | { code: string; label: string; kind: 'free_shipping'; cap: Money | null };
 
 /** A chosen delivery method and what it costs. Priced by Cart, not by Catalog. */
 export interface ShippingQuote {
@@ -221,6 +239,38 @@ export interface ShippingQuote {
   amount: Money;
   /** Most jurisdictions tax delivery; some do not. Explicit rather than assumed. */
   taxable: boolean;
+  /**
+   * HOW LONG THE COURIER SAYS IT WILL TAKE — "2 - 5 day(s)" — as the courier
+   * words it, for a storefront to render beside the price.
+   *
+   * OPTIONAL, AND ABSENT IS THE ORDINARY CASE. A flat zone rate has no estimate
+   * at all, and a courier's own answer is best-effort: Fez's adapter asks for
+   * one in a try/catch because "an ETA is a nicety; the price is the quote", and
+   * measured 2026-09-09 the SANDBOX answers while the LIVE API does not. So a
+   * storefront must render the price with no estimate and be right, rather than
+   * treat a missing one as a fault.
+   *
+   * NOT CARRIED INTO FROZEN TOTALS, deliberately. It is an estimate made at the
+   * moment of quoting; putting it on the invoice turns it into a promise the
+   * shop never made, and the frozen option is rebuilt from a stored id that
+   * carries a price and nothing else.
+   */
+  eta?: string;
+  /**
+   * WHAT THIS OPTION ACTUALLY MEANS, in one plain sentence — "A rider brings it
+   * to the address you gave", "Sent out of Nigeria to Ghana".
+   *
+   * A PRICE AND A COURIER'S NAME DO NOT TELL A SHOPPER WHAT THEY ARE BUYING,
+   * and the moment there is more than one option they have to choose between
+   * things they cannot tell apart. Door delivery and locker collection are the
+   * case this exists for: same courier, same country, entirely different
+   * errand at the far end.
+   *
+   * OPTIONAL, and absent for a flat zone rate, which is a price and not a
+   * service description. Like `eta`, it is NOT carried into frozen totals — it
+   * describes the choosing, not the invoice.
+   */
+  description?: string;
 }
 
 /**
@@ -312,6 +362,9 @@ export interface FrozenTotals {
   subtotal: Money;
   /** Σ codeDiscount. Negative, or zero when no code applies. */
   discountTotal: Money;
+  /** Σ shipping waiver, negative. NOT a summand of `grandTotal` — the money it
+   *  describes is already gone from `shippingTotal`. */
+  shippingWaived: Money;
   /** Σ adjustment amounts. Negative for a discount. Points, in practice. */
   adjustmentTotal: Money;
   /** The shipping amount, or zero when nothing is chosen yet. */
@@ -428,6 +481,26 @@ export interface CheckoutPort<Db> {
    * throw when the cart is gone or no longer accepting writes.
    */
   recordContact(db: Db, checkoutId: string, email: string): Promise<void>;
+
+  /**
+   * Where this checkout is going, for ROUTING ONLY — which payment gateway
+   * takes the charge. `null` when no address has been given, or the checkout
+   * is gone.
+   *
+   * NOT A FIELD ON `FrozenTotals`, DELIBERATELY. That object is jsonb, copied
+   * into every order and never recomputed, so a new field there makes every
+   * historical order read as corrupt unless every reader is defensive — a trap
+   * this codebase has fallen into twice. A method answers from live storage and
+   * leaves the frozen payload alone.
+   *
+   * NEVER USED FOR PRICING. `totals()` is the only thing that decides money;
+   * this decides which gateway that money travels through.
+   *
+   * A CAVEAT WORTH KNOWING: shipping country is a proxy for card-ISSUING
+   * country, which is what actually drives acceptance rates. It is the best
+   * signal available before a payment exists.
+   */
+  destination(db: Db, checkoutId: string): Promise<{ country: string } | null>;
 }
 
 /** What `CheckoutPort.complete` answers. See the doc comment above. */
@@ -497,8 +570,13 @@ export interface VariantQuote {
   optionValues: Record<string, string>;
   /** Minor units plus an ISO-4217 code — contract §10's `Money`, structurally. */
   price: { amount: number; currency: string };
-  /** Shipping needs it; NULL is honest for a variant nobody has weighed. */
+  /** What the shop SHOWS. NULL is honest for a variant nobody has weighed. */
   weightGrams: number | null;
+  /**
+   * What DELIVERY is priced on (migration 1180), ALREADY RESOLVED: the
+   * variant's shipping-weight override when it has one, else `weightGrams`.
+   */
+  shippingWeightGrams: number | null;
   /**
    * `on_hand - reserved`, DERIVED (brief §5). A number to SHOW a shopper, never
    * a number to decide a sale on: between this read and a `reserve`, any

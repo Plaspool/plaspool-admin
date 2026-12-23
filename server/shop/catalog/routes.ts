@@ -4,7 +4,12 @@ import { pathParam, readJson, readJsonOrEmpty, readQuery, str } from '../../midd
 import { requireAuth } from '../../middleware/session';
 import { currentDb, currentUser } from '../../app-env';
 import type { AppEnv } from '../../app-env';
+import type { Db } from '../../db/client';
 import { NotFoundError } from '../../repo/errors';
+import { boxAvailable, boxCapacitySql } from '../boxes/capacity';
+import { withBoxFallback } from '../boxes/fallback';
+import { boxLive, boxShopContent, loadBoxShop } from '../boxes/shop';
+import { sql } from 'drizzle-orm';
 import { money } from '../../../shared/commerce/money';
 import type { DocNode } from '../../../shared/types';
 import {
@@ -20,6 +25,8 @@ import {
   unpublishProduct,
 } from './products';
 import { listProducts } from './query';
+import { PUBLIC_ERA } from '../../../shared/commerce/era';
+import { requestEra } from '../era';
 import { listTiers, replaceTiers, resolveTiers, resolveTiersFor } from './bulk-tiers';
 import { toStorefrontProduct, toStorefrontVariant } from './mapping';
 import {
@@ -28,8 +35,10 @@ import {
   getVariant,
   listVariantsForProducts,
   listVariantsWithPrices,
+  sellabilityFacts,
   updateVariant,
 } from './variants';
+import { NotSellableError } from './errors';
 import { priceHistory, setPrice } from './prices';
 import { adjustInventory, getInventory } from './inventory';
 import {
@@ -50,7 +59,7 @@ import {
   updateShopCategory,
 } from './categories';
 import type { ShopCategoryPatch } from './categories';
-import type { ProductPatch } from './types';
+import type { Product, ProductPatch } from './types';
 import { csvRoutes } from './csv';
 import { addOnRoutes } from './add-ons/routes';
 import { addOnPublicRoutes } from './add-ons/public';
@@ -195,6 +204,13 @@ const ListQueryParams = z
     /** `pageLimit` decides the range and answers 400 itself; this only makes a
      *  non-numeric `?limit=abc` a 400 here rather than a NaN there. */
     limit: z.coerce.number().int().optional(),
+    /**
+     * ACCEPTED AND IGNORED. Prices are always naira: other currencies are
+     * published multipliers the storefront applies itself (`shared/commerce/
+     * fx.ts`). A storefront built against the per-currency catalogue still
+     * sends this, and refusing it would 400 its pages rather than show naira.
+     */
+    currency: str().regex(/^[A-Za-z]{3}$/).optional(),
   })
   /*
    * STRICT, LIKE THE BODIES. A mistyped filter that is silently ignored is worse
@@ -222,6 +238,9 @@ const CreateVariantBody = z
     optionValues: z.record(str().max(100), str().max(200)).optional(),
     position: z.number().int().min(0).optional(),
     weightGrams: z.number().int().min(0).max(10_000_000).nullable().optional(),
+    /** What DELIVERY is priced on (migration 1180). Absent or `null` means
+     *  "use `weightGrams`". Same bounds — it is the same unit and column type. */
+    shippingWeightGrams: z.number().int().min(0).max(10_000_000).nullable().optional(),
     onHand: z.number().int().min(0).max(100_000_000).optional(),
     backorderable: z.boolean().optional(),
     /** The photograph of this colour (migration 0009). */
@@ -251,6 +270,8 @@ const UpdateVariantBody = z
     optionValues: z.record(str().max(100), str().max(200)),
     position: z.number().int().min(0),
     weightGrams: z.number().int().min(0).max(10_000_000).nullable(),
+    /** `null` CLEARS the override, so delivery rejoins `weightGrams`. */
+    shippingWeightGrams: z.number().int().min(0).max(10_000_000).nullable(),
     status: z.enum(['active', 'discontinued']),
     /** `null` clears the colour photograph; a string sets it. */
     imageId: str().min(1).max(200).nullable(),
@@ -368,8 +389,9 @@ const AdjustBody = z
  */
 routes.get('/products', async (c) => {
   const db = currentDb(c);
-  const q = readQuery(c, ListQueryParams);
-  const page = await listProducts(db, q);
+  // `currency` is read and dropped: prices are always naira (see the schema).
+  const { currency: _ignored, ...q } = readQuery(c, ListQueryParams);
+  const page = await listProducts(db, { ...q, era: PUBLIC_ERA });
   const ids = page.items.map((p) => p.id);
   /* Both fan-outs in ONE statement each, not one per card: a fifty-product
      catalogue on Cloudflare Workers has a 50-subrequest ceiling, which is the
@@ -378,15 +400,25 @@ routes.get('/products', async (c) => {
     listVariantsForProducts(db, ids),
     resolveTiers(db, ids),
   ]);
+  /* Migration 1240: the mystery box borrows its pool's pictures and a line of
+     copy until the owner gives it its own; 1260 adds its size and "How it
+     works". Read only when a box is on the page. */
+  const box = page.items.some((p) => p.boxMode !== null) ? await loadBoxShop(db) : null;
   return c.json({
     ...page,
-    items: page.items.map((p) => ({
-      ...toStorefrontProduct(p, { bulkTiers: tiers.get(p.id) ?? [] }),
+    items: page.items.map((p) => {
       /* `?? []` and not the map's absence: a JSON response cannot have a
          `Map#get` miss, and a product with no variants is a real state that
          reads as an empty list on the wire. */
-      variants: (variants.get(p.id) ?? []).map(toStorefrontVariant),
-    })),
+      const all = variants.get(p.id) ?? [];
+      /* A removed box size is retired, not deleted; the shop never offers it. */
+      const own = p.boxMode !== null ? all.filter((v) => v.status === 'active') : all;
+      return {
+        ...withBoxFallback(toStorefrontProduct(p, { bulkTiers: tiers.get(p.id) ?? [] }), box?.fallback ?? null),
+        mysteryBox: p.boxMode !== null && box ? boxShopContent(own, box.page) : null,
+        variants: own.map(toStorefrontVariant),
+      };
+    }),
   });
 });
 
@@ -400,16 +432,21 @@ routes.get('/products', async (c) => {
 routes.get('/products/:slug', async (c) => {
   const db = currentDb(c);
   const slug = pathParam(c, 'slug');
-  const product = await getActiveProductBySlug(db, slug);
+  const product = await getActiveProductBySlug(db, slug, PUBLIC_ERA);
   if (!product) throw new NotFoundError(slug);
   const [variants, bulkTiers] = await Promise.all([
     listVariantsWithPrices(db, product.id),
     resolveTiersFor(db, product.id),
   ]);
+  /* Migration 1240: pictures and copy borrowed from the pool until the box has
+     its own; 1260: its size and "How it works". */
+  const box = product.boxMode !== null ? await loadBoxShop(db) : null;
   return c.json({
     product: {
-      ...toStorefrontProduct(product, { bulkTiers }),
-      variants: variants.map(toStorefrontVariant),
+      ...withBoxFallback(toStorefrontProduct(product, { bulkTiers }), box?.fallback ?? null),
+      mysteryBox: box ? boxShopContent(variants, box.page) : null,
+      /* A removed box size is retired, not deleted; the shop never offers it. */
+      variants: (box ? variants.filter((v) => v.status === 'active') : variants).map(toStorefrontVariant),
     },
   });
 });
@@ -429,13 +466,22 @@ routes.get('/variants/:id/availability', async (c) => {
   const variant = await getVariant(db, id);
   if (!variant) throw new NotFoundError(id);
   const level = await getInventory(db, id);
+  /* Migration 1220. How many more boxes the pool can fill; null for an ordinary
+     variant. A box is only as available as the smaller of its own stock and that. */
+  const cap = await db.execute(sql`SELECT ${boxCapacitySql(sql`${id}::text`)} AS c`);
+  const canFill = cap.rows[0]?.c == null ? null : Number(cap.rows[0].c);
+  const available = boxAvailable(level?.available ?? null, level?.backorderable ?? false, canFill);
   return c.json({
     variantId: id,
     // Null when the variant has no inventory row at all. A shop that renders
     // "0 left" for something nobody has stocked is telling the customer
     // something different from "we do not track this".
-    available: level?.available ?? null,
+    available,
     backorderable: level?.backorderable ?? false,
+    canFill,
+    /* Migration 1260: the mystery box's cues ("Only 22 left", "Just dropped"),
+       resolved here because this route is never cached. Null on an ordinary variant. */
+    box: canFill === null ? null : await boxLive(db, id, available),
   });
 });
 
@@ -621,8 +667,11 @@ routes.get('/admin/products', auth, async (c) => {
   return c.json(
     await listProducts(currentDb(c), {
       ...q,
+      era: requestEra(c),
       includeUnpublished: true,
       withTotal: withTotal === '1' || withTotal === 'true',
+      /* Migration 1240: the mystery box is edited in Settings → Mystery box. */
+      excludeBoxes: true,
     }),
   );
 });
@@ -680,6 +729,33 @@ routes.patch('/admin/products/:id', auth, async (c) => {
 });
 
 /**
+ * A WRITE THAT PUTS A PRODUCT ON SALE NEEDS SOMETHING TO SELL (owner's queue,
+ * 2026-12-13: a live product with nothing in stock is a shopper who cannot
+ * check out, not a shopper who is early).
+ *
+ * GATE ON THE ROUTE, NOT ON `publishProduct`. The repository function is also
+ * how the CSV import and the mystery-box switch put a product on sale, and both
+ * of those deliberately publish a row they are still filling in. This is the
+ * admin's "make it live" button, which is the one a person is standing on.
+ *
+ * ONLY A TRANSITION THAT ACTUALLY GOES ON SALE IS CHECKED. `publish` on an
+ * already-active product stays the lifecycle conflict it has always been, and a
+ * `restore` of a draft comes back as a draft — the shelf is nobody's business.
+ */
+async function refuseNothingToSell(
+  db: Db,
+  product: Product,
+  operation: 'publish' | 'restore',
+): Promise<void> {
+  const goesOnSale =
+    operation === 'restore' ? product.status === 'active' : product.status !== 'active';
+  if (!goesOnSale) return;
+  const facts = await sellabilityFacts(db, product.id);
+  if (facts.variants === 0 || facts.sellable > 0) return;
+  throw new NotSellableError(operation, product, facts.priced === 0 ? 'no_price' : 'no_stock');
+}
+
+/**
  * NO `baseRevision` IN THE BODY, AND THAT IS THE CONTRACT, NOT AN OMISSION.
  * These are server-derived: there is no human decision to surface, so the
  * repository re-reads, re-derives and re-CASes up to three times, pinning the
@@ -705,7 +781,15 @@ const TRANSITIONS = {
 
 for (const [name, run] of Object.entries(TRANSITIONS)) {
   routes.post(`/admin/products/:id/${name}`, auth, async (c) => {
-    const product = await run(currentDb(c), pathParam(c, 'id'), currentUser(c));
+    const db = currentDb(c);
+    const id = pathParam(c, 'id');
+    if (name === 'publish' || name === 'restore') {
+      // A missing product is the transition's own 404 to give, so no read here
+      // means no refusal here.
+      const before = await getProduct(db, id);
+      if (before) await refuseNothingToSell(db, before, name);
+    }
+    const product = await run(db, id, currentUser(c));
     /*
      * The clearest case in the file: every one of these is a change to or from
      * `active`, which is precisely what decides whether the storefront serves

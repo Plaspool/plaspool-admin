@@ -12,5 +12,5 @@
     "verbatimModuleSyntax": true,
     "isolatedModules": true
   },
-  "include": ["server", "shared", "api"]
+  "include": ["server", "shared", "api", "worker"]
 }

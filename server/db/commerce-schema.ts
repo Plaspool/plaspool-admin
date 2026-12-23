@@ -27,6 +27,7 @@ import { sql } from 'drizzle-orm';
 import type { AddOnBasis } from '../../shared/commerce/add-ons';
 import {
   bigint,
+  boolean,
   check,
   index,
   integer,
@@ -109,6 +110,7 @@ export const shopOrders = pgTable(
     taxTotal: integer('tax_total').notNull(),
     grandTotal: integer('grand_total').notNull(),
     addOnTotal: integer('add_on_total').notNull().default(0),
+    shippingWaived: integer('shipping_waived').notNull().default(0),
     /**
      * Cumulative refunded minor units, accumulated from `payment.refunded`.
      *
@@ -160,6 +162,38 @@ export const shopOrders = pgTable(
      * than a state.
      */
     paymentIntentId: text('payment_intent_id'),
+    /**
+     * MANUAL ORDERS (migration 1110): `'online'` for a checkout, `'manual'` for
+     * a sale the owner recorded. The rest are the manual sale's own details —
+     * how it was paid, the reference, where it came from, the owner's note
+     * (never shown to a customer) and whether it took stock.
+     */
+    source: text('source').$type<'online' | 'manual'>().notNull().default('online'),
+    paymentMethod: text('payment_method'),
+    paymentReference: text('payment_reference'),
+    salesChannel: text('sales_channel'),
+    staffNote: text('staff_note'),
+    stockTaken: boolean('stock_taken').notNull().default(false),
+    /**
+     * WHAT WAS CHARGED (migration 1140), copied from `payment.captured` in the
+     * same statement as the paid transition. The naira totals above stay
+     * authoritative. The pair is both-null or both-set (a CHECK); `charge`
+     * holds `{ ratesRevision, country, breakdown }` as evidence.
+     */
+    chargeCurrency: text('charge_currency'),
+    chargeAmountMinor: integer('charge_amount_minor'),
+    charge: jsonb('charge'),
+    /**
+     * Why some of a cancelled order's goods were NOT put back in stock
+     * (migration 1200). Optional, blank is NULL. STAFF ONLY, and therefore not
+     * on `Order`: the customer's order view spreads that type.
+     */
+    keptOutReason: text('kept_out_reason'),
+    /**
+     * When the shop could not fill this order's mystery box by itself and was
+     * set to keep the order and tell staff (migration 1240). Staff only.
+     */
+    boxShortAt: bigint('box_short_at', { mode: 'number' }),
   },
   (t) => [
     uniqueIndex('shop_orders_order_number_uq').on(t.orderNumber),
@@ -172,7 +206,11 @@ export const shopOrders = pgTable(
     check('shop_orders_currency_ck', sql`${t.currency} ~ '^[A-Z]{3}$'`),
     check('shop_orders_revision_ck', sql`${t.revision} > 0`),
     check('shop_orders_refunded_ck', sql`${t.refundedTotal} >= 0`),
-    check('shop_orders_email_ck', sql`length(${t.email}) > 0`),
+    check('shop_orders_shipping_waived_ck', sql`${t.shippingWaived} >= 0`),
+    check('shop_orders_email_ck', sql`length(${t.email}) > 0 OR ${t.source} = 'manual'`),
+    check('shop_orders_source_ck', sql`${t.source} IN ('online', 'manual')`),
+    check('shop_orders_charge_ccy_ck', sql`${t.chargeCurrency} IS NULL OR ${t.chargeCurrency} ~ '^[A-Z]{3}$'`),
+    check('shop_orders_charge_pair_ck', sql`(${t.chargeCurrency} IS NULL) = (${t.chargeAmountMinor} IS NULL)`),
     index('shop_orders_customer_idx').on(t.customerId, t.placedAt.desc(), t.id),
     index('shop_orders_status_idx').on(t.status, t.placedAt.desc(), t.id),
   ],
@@ -217,6 +255,9 @@ export const shopOrderLines = pgTable(
      * variant with no photograph has nothing to snapshot.
      */
     imageId: text('image_id'),
+    /** What one unit cost us at order time (migration 1300). NULL before it, or when no cost was recorded. */
+    unitCostMinor: integer('unit_cost_minor'),
+    categoryName: text('category_name'),
     /**
      * The over-fulfilment bound, materialised so it can be DECLARATIVE.
      *
@@ -228,6 +269,12 @@ export const shopOrderLines = pgTable(
      * value taken under a row lock.
      */
     fulfilledQty: integer('fulfilled_qty').notNull().default(0),
+    /**
+     * How many of this line were put back in stock when the order was cancelled
+     * (migration 1200). The restock statement's guard: it only succeeds while
+     * this stays within the units that never shipped, so nothing goes back twice.
+     */
+    returnedQty: integer('returned_qty').notNull().default(0),
   },
   (t) => [
     uniqueIndex('shop_order_lines_order_line_uq').on(t.orderId, t.lineNo),
@@ -237,6 +284,7 @@ export const shopOrderLines = pgTable(
       'shop_order_lines_fulfilled_ck',
       sql`${t.fulfilledQty} >= 0 AND ${t.fulfilledQty} <= ${t.qty}`,
     ),
+    check('shop_order_lines_returned_ck', sql`${t.returnedQty} >= 0 AND ${t.returnedQty} <= ${t.qty}`),
     index('shop_order_lines_order_idx').on(t.orderId, t.lineNo),
   ],
 );
@@ -292,6 +340,22 @@ export const shopFulfillments = pgTable(
     revision: integer('revision').notNull(),
     /** Its own trigger-maintained pin: a re-applied `ship` is a double shipment. */
     lifecycleGeneration: integer('lifecycle_generation').notNull().default(0),
+    /* ── courier booking (migration 0980); all NULL for a parcel shipped by
+     * hand. The unions mirror server/shop/orders/repo/fulfillments.ts's
+     * CourierProvider/CourierState, inlined rather than imported so this
+     * schema file takes no dependency on a repo module. ── */
+    provider: text('provider').$type<'fez' | 'terminal'>(),
+    providerRef: text('provider_ref'),
+    providerStatus: text('provider_status'),
+    courierState: text('courier_state').$type<
+      | 'draft' | 'booked' | 'picked_up' | 'in_transit' | 'delivered'
+      | 'returned' | 'cancelled' | 'failed' | 'unknown'
+    >(),
+    trackingUrl: text('tracking_url'),
+    labelUrl: text('label_url'),
+    providerCostMinor: bigint('provider_cost_minor', { mode: 'number' }),
+    providerSyncedAt: bigint('provider_synced_at', { mode: 'number' }),
+    providerLastError: text('provider_last_error'),
   },
   (t) => [
     check(
@@ -299,7 +363,47 @@ export const shopFulfillments = pgTable(
       sql`${t.status} IN ('pending', 'shipped', 'delivered', 'cancelled')`,
     ),
     check('shop_fulfillments_revision_ck', sql`${t.revision} > 0`),
+    check(
+      'shop_fulfillments_provider_ck',
+      sql`${t.provider} IS NULL OR ${t.provider} IN ('fez', 'terminal')`,
+    ),
+    check(
+      'shop_fulfillments_courier_state_ck',
+      sql`${t.courierState} IS NULL OR ${t.courierState} IN ('draft', 'booked', 'picked_up',
+        'in_transit', 'delivered', 'returned', 'cancelled', 'failed', 'unknown')`,
+    ),
+    /* A waybill with no courier behind it names nothing anybody could track. */
+    check(
+      'shop_fulfillments_provider_ref_ck',
+      sql`${t.provider} IS NOT NULL OR ${t.providerRef} IS NULL`,
+    ),
+    /* What a courier charged us cannot be negative. */
+    check(
+      'shop_fulfillments_provider_cost_ck',
+      sql`${t.providerCostMinor} IS NULL OR ${t.providerCostMinor} >= 0`,
+    ),
     index('shop_fulfillments_order_idx').on(t.orderId, t.createdAt),
+    /**
+     * PARTIAL UNIQUE, the same shape as `shop_refunds.provider_refund_id` and
+     * for the same reason: a plain UNIQUE cannot hold the many rows sharing
+     * "shipped by hand", and Postgres permits many NULLs. What it buys is that
+     * an inbound webhook naming a waybill resolves to EXACTLY ONE parcel —
+     * `server/shop/orders/repo/courier.ts` classifies its 23505 into a 409
+     * rather than letting a retried booking answer 500.
+     */
+    uniqueIndex('shop_fulfillments_provider_ref_uq')
+      .on(t.provider, t.providerRef)
+      .where(sql`${t.providerRef} IS NOT NULL`),
+    /**
+     * The sweep's queue, and partial so it stays the size of the live bookings
+     * rather than of the whole shipping history. `NULLS FIRST` is not the ASC
+     * default and is load-bearing: a parcel booked but never yet polled must
+     * sort ahead of one polled an hour ago, or a slice-per-pass sweep would
+     * never reach it (`listCourierParcelsToSync`).
+     */
+    index('shop_fulfillments_courier_sync_idx')
+      .on(t.providerSyncedAt.nullsFirst())
+      .where(sql`${t.providerRef} IS NOT NULL AND ${t.status} IN ('pending', 'shipped')`),
   ],
 );
 
@@ -550,8 +654,28 @@ export * from '../shop/reviews/schema';
 export * from '../shop/settings/schema';
 
 // ============================================================================
+// DELIVERY COURIERS — owned by `server/shop/logistics/` (migrations 0990, 1000
+// and 1020). RE-EXPORTED FROM A FILE THAT SUBSYSTEM OWNS EXCLUSIVELY,
+// following Catalog, Payments, Cart, Reviews and Delivery settings above and
+// for the reason they record: a block declared here is a block a wholesale
+// overwrite deletes silently, while a lost `export *` is one line `tsc` names
+// immediately.
+//
+// `shop_logistics_settings` — the CHECK-pinned singleton naming the one courier
+// that is switched on, the ship-from address and the packaging Terminal quotes
+// against — `shop_logistics_webhooks`, the inbound delivery log — and
+// `shop_logistics_places` (migration 1000), the cache of which places each
+// courier says it will actually accept. The courier columns they write back to
+// live on `shop_fulfillments` above, which Orders owns. §4's purpose is
+// preserved: every table is reachable from this one import path, and their
+// applied shapes are asserted against a migrated database by
+// `server/shop/logistics/schema-parity.test.ts`.
+// ============================================================================
+export * from '../shop/logistics/schema';
+
+// ============================================================================
 // NOTIFICATION SETTINGS — owned by `server/shop/notifications/` (migration
-// range 0980–0999). RE-EXPORTED FROM A FILE THAT SUBSYSTEM OWNS EXCLUSIVELY,
+// 0980). RE-EXPORTED FROM A FILE THAT SUBSYSTEM OWNS EXCLUSIVELY,
 // for the reason every block above records: a declaration made here is one a
 // wholesale overwrite deletes silently, while a lost `export *` is one line
 // `tsc` names immediately.

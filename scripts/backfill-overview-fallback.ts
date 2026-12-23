@@ -33,8 +33,8 @@
  * result against an independent read rather than by trusting this file.
  */
 import { sql } from 'drizzle-orm';
-import { neon } from '@neondatabase/serverless';
-import { drizzle } from 'drizzle-orm/neon-http';
+import postgres from 'postgres';
+import { drizzle } from 'drizzle-orm/postgres-js';
 import { summarise } from '../shared/doc';
 import type { DocNode } from '../shared/types';
 
@@ -58,7 +58,7 @@ function asDoc(value: unknown): DocNode | null {
 async function main(): Promise<void> {
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL is not set');
-  const db = drizzle(neon(url));
+  const db = drizzle(postgres(url));
 
   const res = await db.execute(
     sql`SELECT id, description, overview_fallback FROM shop_products ORDER BY id`,

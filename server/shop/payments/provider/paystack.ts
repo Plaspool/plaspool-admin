@@ -59,6 +59,7 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 export interface PaystackConfig {
   /** `sk_test_…` / `sk_live_…`. Also the webhook signing key. NEVER logged. */
   secretKey: string;
+  webhookSecret?: string;
   /** Overridden by tests to point at a local server. */
   baseUrl?: string;
   timeoutMs?: number;
@@ -83,6 +84,13 @@ const CAPABILITIES: ProviderCapabilities = {
    */
   remoteCancel: false,
   partialRefunds: true,
+  /**
+   * A Nigeria-registered business may charge NGN and USD and nothing else.
+   * One currency per account, plus USD as the only addition; GHS/ZAR/KES/XOF/EGP
+   * each need a separate business registered in that country, so there is no
+   * "other African currencies" tier to add here later.
+   */
+  currencies: ['NGN', 'USD'],
 };
 
 /** Paystack's transaction states → ours. */
@@ -253,23 +261,27 @@ export function providerEventIdOf(
 export function verifyPaystackSignature(
   raw: Uint8Array,
   signature: string | null,
-  secretKey: string,
+  secretKeys: string | readonly string[],
 ): boolean {
   if (!signature) return false;
-  const expected = createHmac('sha512', secretKey).update(raw).digest();
   let provided: Buffer;
   try {
     provided = Buffer.from(signature, 'hex');
   } catch {
     return false;
   }
-  /*
-   * A length check BEFORE `timingSafeEqual`, which throws on a mismatch rather
-   * than returning false. It leaks only the length of the attacker's own input,
-   * which they already know.
-   */
-  if (provided.length !== expected.length) return false;
-  return timingSafeEqual(provided, expected);
+  for (const secretKey of typeof secretKeys === 'string' ? [secretKeys] : secretKeys) {
+    if (secretKey === '') continue;
+    const expected = createHmac('sha512', secretKey).update(raw).digest();
+    /*
+     * A length check BEFORE `timingSafeEqual`, which throws on a mismatch rather
+     * than returning false. It leaks only the length of the attacker's own input,
+     * which they already know.
+     */
+    if (provided.length !== expected.length) continue;
+    if (timingSafeEqual(provided, expected)) return true;
+  }
+  return false;
 }
 
 export class PaystackProvider implements PaymentProvider {
@@ -277,12 +289,14 @@ export class PaystackProvider implements PaymentProvider {
   readonly capabilities = CAPABILITIES;
 
   readonly #secretKey: string;
+  readonly #webhookSecret: string;
   readonly #baseUrl: string;
   readonly #timeoutMs: number;
   readonly #fetch: typeof fetch;
 
   constructor(config: PaystackConfig) {
     this.#secretKey = config.secretKey;
+    this.#webhookSecret = config.webhookSecret ?? '';
     this.#baseUrl = config.baseUrl ?? BASE_URL;
     this.#timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.#fetch = config.fetchImpl ?? fetch;
@@ -519,7 +533,12 @@ export class PaystackProvider implements PaymentProvider {
    * only `JSON.parse` in this method is below the `throw`.
    */
   parseWebhook(raw: Uint8Array, headers: Headers): Promise<ProviderEvent> {
-    if (!verifyPaystackSignature(raw, headers.get(SIGNATURE_HEADER), this.#secretKey)) {
+    if (
+      !verifyPaystackSignature(raw, headers.get(SIGNATURE_HEADER), [
+        this.#webhookSecret,
+        this.#secretKey,
+      ])
+    ) {
       return Promise.reject(
         new ProviderError({
           code: 'signature_invalid',

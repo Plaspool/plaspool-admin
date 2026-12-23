@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { getDb } from './db/client';
 import type { Db } from './db/client';
 import { toResponse } from './middleware/errors';
@@ -31,18 +32,31 @@ import { SHOP_PREFIX, shopApp } from './shop/app';
 import { createReviewPublicRoutes } from './shop/reviews/public';
 import { createDeliveryConfigRoutes } from './shop/settings/public';
 import { createPaymentRoutes, createWebhookRoutes } from './shop/payments/routes';
+import { createLogisticsWebhookRoutes } from './shop/logistics/webhooks';
+import { syncCourierStatuses } from './shop/logistics/sync';
+import { refreshFeedRates } from './shop/currency/feed';
+import { resolveLogisticsDeps } from './shop/logistics/deps';
 import { checkoutPort } from './shop/cart/port';
 import { drainCommerceEvents } from './shop/orders/repo/consumer';
 import { resolveShopCustomer } from './shop/cart/identity/customers';
 import { shopCors } from './shop/cart/cors';
+import { assertCronRequest } from './shop/cart/cron-auth';
 import { paymentPort } from './shop/payments/port';
 import { drainPaymentEvents } from './shop/payments/webhook';
+import { syncPaymentIntents } from './shop/payments/sync';
 import { createRefund } from './shop/payments/refunds';
-import { paystackProvider } from './shop/payments/config';
+import { getIntent } from './shop/payments/intents';
+import { providerFor } from './shop/payments/routing';
+import {
+  flutterwaveProvider,
+  paystackProvider,
+  providerKeyPresence,
+} from './shop/payments/config';
 import { redemptionPort } from './marketing/redemption/port';
 import { discountPort } from './marketing/discounts/port';
 import type { Mailer } from './mail/port';
 import type { PaymentProvider } from './shop/payments/provider/types';
+import type { ProviderFactories } from './shop/payments/routing';
 import type { AppEnv } from './app-env';
 
 export type { AppEnv } from './app-env';
@@ -76,6 +90,12 @@ export interface AppDeps {
    * `dbFactory` in `server/app-env.ts` for what that was measured to fix.
    */
   db?: Db | (() => Db);
+  /**
+   * A factory that sees the request context, preferred over `db` when given.
+   * The Cloudflare Worker reaches its Hyperdrive binding through here, so the
+   * binding stays in the entrypoint and out of every route.
+   */
+  dbFor?: (c: Context<AppEnv>) => Db;
   /** Exact-match allow-list. Defaults to `APP_ORIGINS` (spec §6). */
   origins?: readonly string[];
 
@@ -112,6 +132,27 @@ export interface AppDeps {
    * WIRING under test is faked.
    */
   provider?: PaymentProvider | (() => PaymentProvider);
+
+  /**
+   * BOTH GATEWAYS, threaded through exactly the way `provider` above is —
+   * defaulted lazily, never called at construction, and passed to the two
+   * mounts below that need to choose or fix a gateway by name
+   * (`chooseProvider`/`providerFor`, `routing.ts`).
+   *
+   * NEVER CONSTRUCTED HERE, for the identical reason `provider` never is: a
+   * deployment with no Flutterwave configured must still boot and must still
+   * take Paystack payments. `resolveAppFactories` below builds the default —
+   * `{ paystack: () => resolveAppProvider(deps), flutterwave: flutterwaveProvider }`
+   * — as two REFERENCES, and `flutterwaveProvider` (`config.ts`) only throws
+   * once something actually calls it, i.e. once a Flutterwave charge or
+   * webhook is actually attempted.
+   *
+   * Absent, a suite that injects only `provider` (every test file that
+   * predates this task) keeps reaching that SAME handle through the
+   * routing-aware paths, because the default's `paystack` factory is
+   * `resolveAppProvider(deps)`, not a fresh `paystackProvider()`.
+   */
+  factories?: ProviderFactories;
 }
 
 /**
@@ -137,8 +178,31 @@ function resolveAppProvider(deps: AppDeps): PaymentProvider {
   return typeof p === 'function' ? p() : (p ?? paystackProvider());
 }
 
+/**
+ * `deps.factories`, or the real default — the identical shape
+ * `server/shop/payments/routes.ts`'s own `resolveFactories` uses, kept as a
+ * SEPARATE function here rather than imported, because `AppDeps` and
+ * `PaymentDeps` are different types with different defaults for `paystack`
+ * (`resolveAppProvider` here, `resolveProvider` there) even though both
+ * bottom out at the same real adapters.
+ *
+ * `paystack` GOES THROUGH `resolveAppProvider(deps)`, NOT `paystackProvider()`
+ * DIRECTLY, so a caller supplying only `deps.provider` — every composition
+ * test written before this task — keeps reaching that exact handle once a
+ * route switches from `resolveAppProvider(deps)` to `providerFor('paystack',
+ * factories)` for the same intent.
+ */
+function resolveAppFactories(deps: AppDeps): ProviderFactories {
+  return (
+    deps.factories ?? {
+      paystack: () => resolveAppProvider(deps),
+      flutterwave: flutterwaveProvider,
+    }
+  );
+}
+
 export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
-  const { db } = deps;
+  const { db, dbFor } = deps;
   const resolveDb: () => Db =
     typeof db === 'function' ? (db as () => Db) : db ? () => db : getDb;
 
@@ -238,12 +302,96 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
      * :id/refunds` calls (`payments/routes.ts`) — not a second implementation
      * of the sum-check or the provider-call ordering, both of which stay
      * exactly where `refunds.ts`'s header says they must.
+     *
+     * RESOLVES THE GATEWAY PER INTENT, EXACTLY AS THAT ROUTE ALREADY DOES —
+     * `resolveAppProvider(deps)` alone (the previous shape here) is the single
+     * globally-configured handle (`deps.provider ?? paystackProvider()`) with
+     * no reference to which intent is being refunded. `shop_payment_settings.
+     * active_provider` is an admin-editable switch and can disagree with
+     * `shop_payment_intents.provider` — fixed forever at creation — the instant
+     * an owner flips it after a payment already went through the OTHER
+     * gateway; passing the switch's handle here would refund a Flutterwave
+     * charge through Paystack's API with a Flutterwave reference. `getIntent`
+     * is read FIRST, purely to learn `intent.provider` — the row's own
+     * recorded gateway — before `createRefund` is ever called, then
+     * `providerFor(intent.provider, factories)` (`routing.ts`) resolves the
+     * FIXED handle for that gateway and never re-routes on today's switch
+     * (`providerFor` takes no `db`, reads no settings row, by design). If the
+     * intent cannot be found, this throws NAMED (`NotFoundError`) rather than
+     * silently falling back to a default gateway — a wrong-gateway refund is
+     * the bug being fixed, so a fallback here would only reintroduce it under
+     * a different name.
      */
-    refund: (db, args) =>
-      createRefund(db, resolveAppProvider(deps), args).then((result) => ({
-        refundId: result.refund.id,
-        status: result.refund.status,
-      })),
+    refund: async (db, args) => {
+      const intent = await getIntent(db, args.intentId);
+      if (!intent) throw new NotFoundError(args.intentId);
+      const result = await createRefund(
+        db,
+        providerFor(intent.provider, resolveAppFactories(deps)),
+        args,
+      );
+      return { refundId: result.refund.id, status: result.refund.status };
+    },
+    /*
+     * THE SIXTH SEAM: ASK THE COURIERS WHERE THE PARCELS ARE.
+     *
+     * The BACKSTOP behind the two webhook routes mounted below, not the
+     * mechanism — a callback can be lost to a deploy, a cold start or a URL
+     * nobody registered, and without this a parcel delivered on Tuesday still
+     * reads "Pending Pick-Up" on Friday and its customer never got a shipment
+     * email. Bounded to one page of parcels per run, sharing `runSweep`'s
+     * `maxDuration: 30` with the payment drain and the commerce sweep.
+     *
+     * INJECTED RATHER THAN IMPORTED, exactly as `drainPayments` above is and for
+     * the same rule: `GET /admin/sweep` is Orders' route, and Orders does not
+     * import Logistics. This closure is the only place that knows both halves.
+     *
+     * `resolveLogisticsDeps()` IS CALLED PER SWEEP, not once here — a courier's
+     * credentials can change under a running process (`resetLogisticsEnv`), and
+     * a resolution captured at boot would keep answering with the adapters that
+     * existed then.
+     */
+    syncCouriers: (db, now) => syncCourierStatuses(db, resolveLogisticsDeps(), now),
+    /*
+     * THE SEVENTH SEAM: ASK THE GATEWAYS WHETHER THESE PAYMENTS WENT THROUGH.
+     *
+     * The backstop behind the payment webhook, and NOT the same thing as
+     * `drainPayments` above — that one finishes events we already stored, and a
+     * delivery that never arrived leaves nothing to finish. Without this, a
+     * capture whose webhook was lost is invisible on this side and settled on
+     * the gateway's: no order, no email, nothing stuck anywhere to notice.
+     *
+     * `providerFor(name, resolveAppFactories(deps))` PER INTENT, never
+     * `resolveAppProvider(deps)` — the same rule the refund seam above spells
+     * out at length. The gateway that took a payment is fixed on its row, and
+     * an owner who flips the active-gateway switch must not cause us to ask
+     * Paystack about a Flutterwave reference. `providerKeyPresence` is what
+     * makes "not set up here" a recorded per-intent failure rather than a throw
+     * that would take the whole sweep down with it.
+     *
+     * `resolveAppFactories(deps)` IS CALLED PER SWEEP for `syncCouriers`'s
+     * reason: keys can change under a running process, and a resolution captured
+     * at boot would keep answering with the adapters that existed then.
+     */
+    syncIntents: (db, now) =>
+      syncPaymentIntents(
+        db,
+        {
+          providerFor: (name) => {
+            const factories = resolveAppFactories(deps);
+            return providerKeyPresence()[name] ? providerFor(name, factories) : null;
+          },
+          checkout: checkoutPort(),
+        },
+        now,
+      ),
+    /*
+     * THE DAILY EXCHANGE RATES, refreshed by the same sweep (1160) — the
+     * external ten-minute cron is the schedule, so no third Vercel cron is
+     * needed (Hobby allows two, both taken). Due-gated inside: a feed is asked
+     * only when a switched-on currency's daily rate is twelve hours old.
+     */
+    refreshRates: (db, now) => refreshFeedRates(db, { now }),
   });
 
   /*
@@ -301,7 +449,7 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
    */
   app.use(`${API_PREFIX}/*`, async (c, next) => {
     let handle: Db | null = null;
-    c.set('dbFactory', () => (handle ??= resolveDb()));
+    c.set('dbFactory', () => (handle ??= dbFor ? dbFor(c) : resolveDb()));
     await next();
   });
 
@@ -348,6 +496,16 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
     createWebhookRoutes({
       checkout: checkoutPort(),
       /*
+       * THE FLUTTERWAVE WEBHOOK RIDES THE SAME MOUNT (Task 10). One call to
+       * `createWebhookRoutes` now registers BOTH `POST /shop/payments/webhook`
+       * (Paystack, unchanged) and `POST /shop/payments/webhook/flutterwave` —
+       * see the long note on that function for why the split into two
+       * differently-named URLs, each statically bound to its own gateway, is
+       * what keeps a forged or misrouted delivery from ever being verified
+       * against the wrong key.
+       */
+      factories: resolveAppFactories(deps),
+      /*
        * THE INLINE OUTBOX DRAIN (admin#29). Bounded to a handful of rows —
        * enough for the two events one checkout produces, not a backlog — and its
        * failure is swallowed inside the route. A Hobby cron runs DAILY with up
@@ -373,6 +531,31 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
         ),
     }),
   );
+
+  /*
+   * THE COURIERS' WEBHOOKS, DIRECTLY AFTER THE PAYMENTS ONE AND FOR THE
+   * IDENTICAL REASON.
+   *
+   * Fez and Terminal call us server-to-server with no `Origin` and no cookie,
+   * so mounted below `originGuard` both endpoints would be a 403 on every
+   * genuine event and each courier would retry it for days — the exact shape of
+   * AMENDMENTS A-PAY-001, one subsystem later. The exemption is safe here for
+   * the same reason it is safe above: neither route reads a cookie, resolves a
+   * session or trusts anything about the caller, and their whole authority is a
+   * signature over the raw body that a cross-origin form post cannot produce.
+   *
+   * NO DEPENDENCIES ARE PASSED, and that is not the trap `createWebhookRoutes`
+   * above documents. Logistics resolves its couriers and its clock through
+   * `resolveLogisticsDeps()` PER REQUEST (`shop/logistics/deps.ts`), so there is
+   * no seam here that a mount could leave unwired — the catalog port is
+   * registered by `shopApp()` and the adapters are built from the environment.
+   *
+   * BELOW THE DATABASE FACTORY, because a delivery writes a parcel and a log
+   * row; ABOVE `sessionMiddleware`, which is a property rather than an
+   * accident — reading a cookie is the one thing that would make the origin
+   * exemption unsafe.
+   */
+  app.route(API_PREFIX, createLogisticsWebhookRoutes());
 
   /*
    * UNSUBSCRIBE, AND IT IS ABOVE `originGuard` FOR THE SAME REASON THE WEBHOOK IS.
@@ -658,6 +841,7 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
     `${API_PREFIX}${MARKETING_PREFIX}`,
     marketingApp({
       mailer: deps.mailer,
+      assertCron: assertCronRequest,
       /*
        * THE CUSTOMER HALF OF SPOOLPOINTS (admin#2). `/me/points` and
        * `/me/points/ledger` let a signed-in shopper read their own balance and
@@ -670,12 +854,13 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
        * is the identical resolver `registerOrdersDefaults` gets, so a session
        * slides its expiry the same way on every customer-facing route.
        *
-       * `shopCors()` IS SCOPED BY THE RECEIVING ROUTER TO `/me/points/*` AND
-       * `/me/returns/*`, AND NOTHING ELSE. It is passed rather than applied at
-       * the marketing app's root deliberately: that app is almost entirely
-       * operator routes, and giving them a credentialed cross-origin surface as
-       * a side effect of adding the customer-facing ones is the widening
-       * `server/shop/orders/routes.ts` examined and refused to make.
+       * `shopCors()` IS SCOPED BY THE RECEIVING ROUTER TO `/me/points/*`,
+       * `/me/returns/*` AND `/me/banners/*`, AND NOTHING ELSE. It is passed
+       * rather than applied at the marketing app's root deliberately: that app
+       * is almost entirely operator routes, and giving them a credentialed
+       * cross-origin surface as a side effect of adding the customer-facing ones
+       * is the widening `server/shop/orders/routes.ts` examined and refused to
+       * make.
        */
       customer: resolveShopCustomer,
       cors: shopCors<AppEnv>(),
@@ -710,10 +895,18 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
     API_PREFIX,
     createPaymentRoutes({
       checkout: checkoutPort(),
-      // Same provider the `refund` seam above resolves — see `resolveAppProvider`.
       // `undefined` here is exactly what `createPaymentRoutes` already defaults
       // on its own, so this changes nothing when `deps.provider` is unset.
       provider: deps.provider,
+      // BOTH GATEWAYS, for `POST /shop/payments/intents`'s routing decision
+      // and for resolving `/confirm`, refunds and cancel back to the gateway
+      // that actually took an existing intent's money — see `resolveAppFactories`.
+      // The `refund` seam above resolves through this SAME function
+      // (`providerFor(intent.provider, resolveAppFactories(deps))`), not
+      // through `resolveAppProvider` alone, precisely so a Flutterwave-paid
+      // intent refunds through Flutterwave even when `provider`/`deps.provider`
+      // above still names Paystack.
+      factories: resolveAppFactories(deps),
       // The `/confirm` route is a genuine capture path too — a customer back
       // from Paystack whose webhook is late reaches `captured` there.
       sweepEvents: (db, origin) =>
@@ -766,7 +959,21 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
   return app;
 }
 
-/** The real app, for `api/[[...route]].ts` and `server/dev.ts`. */
-export const app = createApp();
+/** The real app, for `api/index.ts` and `server/dev.ts` — built on first use, never
+ *  at module load, because `worker/index.ts` imports this file and a Worker's global
+ *  scope has no `process.env` yet. */
+let built: Hono<AppEnv> | null = null;
+
+export const app = new Proxy({} as Hono<AppEnv>, {
+  get: (_target, property) => {
+    built ??= createApp();
+    const value = built[property as keyof Hono<AppEnv>];
+    return typeof value === 'function' ? (value as () => unknown).bind(built) : value;
+  },
+  has: (_target, property) => {
+    built ??= createApp();
+    return property in built;
+  },
+}) as Hono<AppEnv>;
 
 export default app;

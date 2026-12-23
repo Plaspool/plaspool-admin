@@ -127,12 +127,12 @@ async function apply(sqlText: string): Promise<void> {
   if (!url) fail('--apply needs DATABASE_URL in the environment');
 
   // Imported lazily so --print-sql never loads a driver or touches the network.
-  const { neon } = await import('@neondatabase/serverless');
-  const client = neon(url);
+  const { default: postgres } = await import('postgres');
+  const client = postgres(url);
   // `sessions` may not exist on a database stopped before that migration; the
   // two statements are sent separately so the user row still lands.
   for (const statement of sqlText.split(';').map((s) => s.trim()).filter(Boolean)) {
-    await client.query(statement);
+    await client.unsafe(statement);
   }
 }
 
