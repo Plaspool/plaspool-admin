@@ -88,6 +88,7 @@ export function fakeCheckoutPort(
         addOnTotal: nothing,
         subtotal: total,
         discountTotal: nothing,
+        shippingWaived: nothing,
         adjustmentTotal: nothing,
         shippingTotal: nothing,
         taxTotal: nothing,
