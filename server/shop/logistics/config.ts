@@ -15,7 +15,23 @@ export const FEZ_LIVE_URL = 'https://api.fezdelivery.co/v1';
 export const TERMINAL_SANDBOX_URL = 'https://sandbox.terminal.africa/v1';
 export const TERMINAL_LIVE_URL = 'https://api.terminal.africa/v1';
 
-const blankToUndefined = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? undefined : v);
+/**
+ * TRIMMED, NOT MERELY NON-BLANK, and that is a repair rather than a tidy-up.
+ *
+ * A credential pushed in from a shell or an env dump arrives with the line's
+ * terminator still on it. In a JSON body that is invisible; in an HTTP header
+ * value it is fatal — `fetch` rejects with `Invalid header value` before a
+ * packet leaves, which the client reports as the provider being unreachable.
+ * Measured against the live runtime: a value ending in `\n` never reaches Fez
+ * at all, while the identical request with a clean value gets a 401 back.
+ * No credential in either courier's API has meaningful surrounding whitespace,
+ * so trimming cannot destroy a correct value and does rescue a pasted one.
+ */
+const blankToUndefined = (v: unknown) => {
+  if (typeof v !== 'string') return v;
+  const trimmed = v.trim();
+  return trimmed === '' ? undefined : trimmed;
+};
 const opt = () => z.preprocess(blankToUndefined, z.string().min(1).optional());
 
 const Schema = z.object({

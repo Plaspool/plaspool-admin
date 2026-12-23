@@ -20,6 +20,8 @@ import { routes as categories } from './routes/categories';
 import { routes as images } from './routes/images';
 import { createEmailRoutes, createUnsubscribeRoutes } from './routes/email';
 import { createPublicRoutes } from './routes/public';
+import { createHealthRoutes } from './health/routes';
+import type { HealthDeps } from './health/routes';
 import {
   MARKETING_PREFIX,
   createMarketingPublicRoutes,
@@ -98,6 +100,13 @@ export interface AppDeps {
   dbFor?: (c: Context<AppEnv>) => Db;
   /** Exact-match allow-list. Defaults to `APP_ORIGINS` (spec §6). */
   origins?: readonly string[];
+
+  /**
+   * Seams for `GET /api/health/services` — the courier adapters and the bucket
+   * HEAD, which are the only two probes that could otherwise dial a real third
+   * party from a test run. See `HealthDeps`.
+   */
+  health?: HealthDeps;
 
   /**
    * Outbound mail, for the password-reset flow. Defaults to `resendMailer()`.
@@ -674,6 +683,33 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
    * "writes a row" in one file, which is the confusion this split prevents.
    */
   app.route(API_PREFIX, createDeliveryConfigRoutes());
+
+  /*
+   * THE SERVICE HEALTH READ — every connected third party, and separately whether its
+   * secrets are SET and whether it answers as HEALTHY. `server/health/routes.ts`
+   * carries the argument for each probe; the mount is the part this file owns.
+   *
+   * ABOVE `originGuard` AND `sessionMiddleware`, WHICH IS WHAT MAKES IT PUBLIC.
+   * `GET /api/health` above is the liveness probe and answers `{ ok: true }` before
+   * anything is read at all; this is the readiness probe, and a deployment whose
+   * `SESSION_SECRET` is missing or too short cannot mint a session, so a route that
+   * required one could not report the failure it exists to find. Mounted under the
+   * session middleware instead, it would answer 401 for the exact broken
+   * configurations it is supposed to name. It is a GET, so the origin guard would have
+   * let it through anyway — being above it only also skips `getEnv()` on the guard's
+   * path, which is the difference between "the environment is invalid, and here is
+   * which service that breaks" and a 500 that says nothing.
+   *
+   * NOT CACHEABLE, THOUGH IT SITS BESIDE THREE ROUTERS THAT ARE. Those carry
+   * `Cache-Control: public` because they are cookieless by construction; this one
+   * deliberately answers identically to everyone, which is a different reason not to
+   * cache it — a shared cache holding a green verdict for sixty seconds after a key
+   * was rotated is a monitor trained to lie. `no-store` is set on the response.
+   *
+   * BELOW THE DATABASE FACTORY, because the first service it asks is the database.
+   * `dbFactory` is lazy, so nothing is dialled unless the probe runs.
+   */
+  app.route(API_PREFIX, createHealthRoutes(deps.health ?? {}));
 
   app.use(`${API_PREFIX}/*`, originGuard(deps.origins));
 
