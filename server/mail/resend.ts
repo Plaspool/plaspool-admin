@@ -54,12 +54,16 @@ export function resendMailer(): Mailer {
 
     async send(msg) {
       const { apiKey, from } = config();
+      const headers: Record<string, string> = {
+        authorization: `Bearer ${apiKey}`,
+        'content-type': 'application/json',
+      };
+      if (msg.idempotencyKey) {
+        headers['idempotency-key'] = msg.idempotencyKey;
+      }
       const res = await fetch(ENDPOINT, {
         method: 'POST',
-        headers: {
-          authorization: `Bearer ${apiKey}`,
-          'content-type': 'application/json',
-        },
+        headers,
         body: JSON.stringify({
           from,
           to: [msg.to],

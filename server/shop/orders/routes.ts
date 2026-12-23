@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
+import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { shopCors } from '../cart/cors';
 import {
@@ -23,6 +24,17 @@ import { mintGuestToken, verifyGuestToken } from './tokens';
 import { resolveDeps, type OrdersDeps, type ResolvedDeps } from './ports';
 import type { AccessLink } from './mailer';
 import { storefrontOrigin } from '../storefront-url';
+import { requestEra } from '../era';
+import {
+  PAYMENT_METHODS,
+  SALES_CHANNELS,
+  createManualOrder,
+  listOrderRevisions,
+  readManualDetails,
+  updateManualOrder,
+  voidManualOrder,
+  type ManualOrderInput,
+} from './repo/manual';
 import { ensureSystemTemplates, loadTemplates } from '../../email/system-templates';
 import {
   cancelOrder,
@@ -35,8 +47,10 @@ import {
   readOrder,
   settleOrderFulfilled,
   type Order,
+  type OrderAddOn,
   type OrderLine,
   type OrderRead,
+  type OrderTimelineEntry,
 } from './repo/orders';
 import {
   cancelFulfillment,
@@ -57,6 +71,10 @@ import {
   sweepEmailIntents,
 } from './repo/emails';
 import { MAX_SEARCH_LENGTH, readOrderByNumber, searchOrders } from '../admin/orders';
+import { readRestock, restockCancelledOrder } from './repo/restock';
+import { boxLinesFor, boxShortAt, listBoxFills, revealedBoxes, saveBoxFill } from '../boxes/fills';
+import { processMysteryBoxes } from '../boxes/auto';
+import { returnBoxItemsToStock } from '../boxes/restock';
 
 /**
  * The HTTP surface (brief §6).
@@ -161,10 +179,21 @@ const AdminPageQuery = PageQuery.extend({
    * from the same `zodDetail` path as the rest.
    */
   search: str().max(MAX_SEARCH_LENGTH).optional(),
+  /** Where the sale came from: the checkout, or recorded by hand (migration 1110). */
+  source: z.enum(['online', 'manual']).optional(),
 }).strict();
 
 const LookupQuery = z
   .object({ token: str().max(4000).optional() })
+  .strict();
+
+/** `PUT …/lines/:lineId/boxes/:boxNo` (migration 1220). */
+const BoxFillBody = z
+  .object({
+    variantIds: z.array(str().min(1).max(300)).min(1).max(1000),
+    /** `null` for a first fill; the stored `filledAt` when changing a box. */
+    expectedFilledAt: z.number().int().nullable(),
+  })
   .strict();
 
 const FulfillmentBody = z
@@ -236,7 +265,35 @@ const CancelRefundChoice = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('none') }).strict(),
 ]);
 
-const CancelBody = z.object({ refund: CancelRefundChoice.optional() }).strict();
+const CancelBody = z
+  .object({
+    refund: CancelRefundChoice.optional(),
+    /**
+     * What goes back in stock, line by line (migration 1200). Only for a PAID
+     * order: an unpaid order's units were only set aside, and come back when
+     * the hold expires. Absent means "put nothing back", which is what a cancel
+     * did before this existed.
+     */
+    restock: z
+      .object({
+        lines: z
+          .array(
+            z
+              .object({
+                orderLineId: str().min(1).max(300),
+                qty: z.number().int().min(0).max(1_000_000),
+              })
+              .strict(),
+          )
+          .max(1000),
+        keptOutReason: str().max(1000).nullable().optional(),
+        /** Migration 1220. Items packed inside this order's filled mystery boxes that go back on the shelf. */
+        boxItemIds: z.array(str().min(1).max(300)).max(10_000).optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
 
 /**
  * Percentage of a FROZEN total, in minor units. `100` is returned as the exact
@@ -274,14 +331,29 @@ function refundPercentOf(grandTotal: number, percent: 75 | 100): number {
  * key is genuinely absent there rather than `[]`, so a storefront cannot read
  * an empty array as "nothing shipped".
  */
-function customerView(order: Order, lines: OrderLine[], fulfillments?: Fulfillment[]) {
+function customerView(
+  order: Order,
+  lines: OrderLine[],
+  fulfillments?: Fulfillment[],
+  addOns?: OrderAddOn[],
+  boxes?: Map<string, { title: string; optionValues: Record<string, string> }[][]>,
+) {
   const { checkoutId: _checkout, paymentIntentId: _intent, ...rest } = order;
   return {
     order: rest,
-    lines,
+    /*
+     * MIGRATION 1220: A MYSTERY BOX'S CONTENTS, ONLY ONCE ITS PARCEL IS
+     * DELIVERED. Until then the line is just the box. This route is behind the
+     * customer's session or guest token, never on a public cached catalogue page.
+     */
+    lines: lines.map((l) => {
+      const revealed = boxes?.get(l.id);
+      return revealed ? { ...l, boxes: revealed.map((items) => ({ items })) } : l;
+    }),
     ...(fulfillments === undefined
       ? {}
       : { fulfillments: fulfillments.flatMap(customerFulfillmentView) }),
+    ...(addOns === undefined ? {} : { addOns }),
   };
 }
 
@@ -310,6 +382,11 @@ function customerFulfillmentView(f: Fulfillment) {
       status: f.status,
       carrier: f.carrier,
       trackingNumber: f.trackingNumber,
+      /* The courier's tracking page (migration 0980) — the one courier column
+       * on the customer's side of the allow-list, because it is the whole
+       * point of the booking from where they are standing. The reference, the
+       * waybill, what the courier cost us and the last error stay private. */
+      trackingUrl: f.trackingUrl,
       shippedAt: f.shippedAt,
       deliveredAt: f.deliveredAt,
       createdAt: f.createdAt,
@@ -369,7 +446,8 @@ function registerCustomerRoutes(routes: Hono<AppEnv>, deps: Deps): void {
      * here through the same check, so both get the same body.
      */
     const fulfillments = await listFulfillments(currentDb(c), read.order.id);
-    return c.json(customerView(read.order, read.lines, fulfillments));
+    const boxes = await revealedBoxes(currentDb(c), { orderId: read.order.id });
+    return c.json(customerView(read.order, read.lines, fulfillments, read.addOns, boxes));
   });
 
   routes.get('/orders/:orderNumber/events', async (c) => {
@@ -453,14 +531,52 @@ function registerAdminRoutes(
     const q = readQuery(c, AdminPageQuery);
     const db = currentDb(c);
     const search = q.search?.trim();
-    if (search === undefined || search === '') return c.json(await listAllOrders(db, q));
-    return c.json(await searchOrders(db, { ...q, search }));
+    const era = requestEra(c);
+    if (search === undefined || search === '') return c.json(await listAllOrders(db, q, era));
+    return c.json(await searchOrders(db, { ...q, search, era }));
   });
 
   routes.get('/admin/orders/:id', auth, async (c) => {
     const db = currentDb(c);
     const read = await requireOrder(db, pathParam(c, 'id'));
     return c.json(await orderDetail(db, read, deps()));
+  });
+
+  /*
+   * ═══ MANUAL ORDERS (migration 1110) ═══
+   * A sale made outside the online checkout, recorded complete. `repo/manual.ts`
+   * carries the design; these routes only read the body and pick the actor.
+   * Recording and editing ride the orders domain like fulfilments do; voiding
+   * takes a sale out of the figures, so it is `requireAdmin()`, like cancel.
+   */
+  routes.post('/admin/orders/manual', auth, async (c) => {
+    const db = currentDb(c);
+    const input = manualInput(await readJson(c, ManualOrderBody));
+    const result = await createManualOrder(db, input, currentUser(c));
+    return c.json({ ...(await orderDetail(db, result.read, deps())), stock: result.stock }, 201);
+  });
+
+  routes.put('/admin/orders/:id/manual', auth, async (c) => {
+    const db = currentDb(c);
+    const id = pathParam(c, 'id');
+    const body = await readJson(c, EditManualOrderBody);
+    const result = await updateManualOrder(db, id, manualInput(body), body.baseRevision, currentUser(c));
+    return c.json({ ...(await orderDetail(db, result.read, deps())), stock: result.stock });
+  });
+
+  routes.post('/admin/orders/:id/void', requireAdmin(), async (c) => {
+    const db = currentDb(c);
+    const id = pathParam(c, 'id');
+    const body = await readJson(c, VoidManualOrderBody);
+    const result = await voidManualOrder(db, id, body.baseRevision, emptyToNull(body.reason), currentUser(c));
+    return c.json({ ...(await orderDetail(db, result.read, deps())), stock: result.stock });
+  });
+
+  /** Every save of an order, newest first — the edit history. */
+  routes.get('/admin/orders/:id/revisions', auth, async (c) => {
+    const db = currentDb(c);
+    const read = await requireOrder(db, pathParam(c, 'id'));
+    return c.json({ items: await listOrderRevisions(db, read.order.id) });
   });
 
   /**
@@ -488,6 +604,26 @@ function registerAdminRoutes(
     const read = await readOrderByNumber(db, orderNumber);
     if (!read) throw new NotFoundError(orderNumber);
     return c.json(await orderDetail(db, read, deps()));
+  });
+
+  /**
+   * `PUT /shop/admin/orders/:id/lines/:lineId/boxes/:boxNo` — fill one mystery
+   * box, or change what is in it (migration 1220). On the orders domain, like
+   * sending a parcel: it is packing.
+   */
+  routes.put('/admin/orders/:id/lines/:lineId/boxes/:boxNo', auth, async (c) => {
+    const db = currentDb(c);
+    const body = await readJson(c, BoxFillBody);
+    const fill = await saveBoxFill(db, {
+      orderId: pathParam(c, 'id'),
+      orderLineId: pathParam(c, 'lineId'),
+      boxNo: Number(pathParam(c, 'boxNo')),
+      variantIds: body.variantIds,
+      expectedFilledAt: body.expectedFilledAt,
+      actorId: currentUser(c).id,
+      now: deps().now(),
+    });
+    return c.json({ fill });
   });
 
   routes.post('/admin/orders/:id/fulfillments', auth, async (c) => {
@@ -816,6 +952,27 @@ function registerAdminRoutes(
       throw new BadRequestError('refund');
     }
 
+    /*
+     * THE RESTOCK LIST IS CHECKED BEFORE ANYTHING HAPPENS (migration 1200), so a
+     * malformed list is a 400 on an order that is still exactly as it was,
+     * rather than a cancel that went through with a restock that could not.
+     * Whether units have SHIPPED is not decided here: that is the restock
+     * statement's own guard, against the rows as they are when it runs.
+     */
+    if (body.restock) {
+      if (read.order.status !== 'paid') throw new BadRequestError('restock');
+      const owned = new Map(read.lines.map((l) => [l.id, l]));
+      const seen = new Set<string>();
+      for (const choice of body.restock.lines) {
+        const orderLine = owned.get(choice.orderLineId);
+        if (!orderLine || seen.has(choice.orderLineId)) {
+          throw new BadRequestError('restock.orderLineId');
+        }
+        if (choice.qty > orderLine.qty) throw new BadRequestError('restock.qty');
+        seen.add(choice.orderLineId);
+      }
+    }
+
     let refundedAmount: number | undefined;
 
     /*
@@ -917,6 +1074,35 @@ function registerAdminRoutes(
      */
     await refundPoints(db, deps().redemption, read.order.id, read.order.orderNumber, 'admin');
 
+    /*
+     * PUT BACK WHAT STAFF CHOSE (migration 1200). After the cancel and never
+     * throwing, for the reason `refundPoints` gives above: the cancel has
+     * happened and is what the caller is owed. A failure is REPORTED, so the
+     * screen can tell staff to adjust the stock count by hand, never swallowed.
+     */
+    if (body.restock) {
+      try {
+        const restock = await restockCancelledOrder(db, {
+          orderId: read.order.id,
+          lines: body.restock.lines,
+          keptOutReason: body.restock.keptOutReason ?? null,
+          actorId: currentUser(c).id,
+          now: deps().now(),
+        });
+        /* Migration 1220: what was packed inside the order's mystery boxes. */
+        const boxItemsReturned = await returnBoxItemsToStock(db, {
+          orderId: read.order.id,
+          itemIds: body.restock.boxItemIds ?? [],
+          actorId: currentUser(c).id,
+          now: deps().now(),
+        });
+        return c.json({ order, restock: { ...restock, boxItemsReturned } });
+      } catch (cause) {
+        console.error('restock after cancel failed', read.order.id, cause);
+        return c.json({ order, restock: { failed: true } });
+      }
+    }
+
     return c.json({ order });
   });
 }
@@ -977,6 +1163,23 @@ function registerAdminRoutes(
 async function runSweep(c: Context<AppEnv>, d: ResolvedDeps) {
   const db = currentDb(c);
   const now = d.now();
+  /*
+   * ASK THE GATEWAYS FIRST, BEFORE THE DRAIN — and the order is the point.
+   *
+   * `drainPayments` below is the safety net for an event we STORED and did not
+   * finish processing. It cannot help with a delivery that never arrived: there
+   * is no row, so it runs clean and reports nothing wrong while a shopper who
+   * paid has no order at all. `syncIntents` is the other half — it goes and asks
+   * the gateway — and it writes exactly the kind of row the drain, the commerce
+   * loop and the mail run below then carry the rest of the way. Putting it after
+   * them would leave everything it discovers for the NEXT pass, ten minutes
+   * later, which is most of the delay this exists to remove.
+   *
+   * `null` RATHER THAN A ZEROED SUMMARY when nothing is wired, exactly as
+   * `couriers` is below: a deployment holding no gateway keys has not checked
+   * anything, and must not answer an operator as though it had.
+   */
+  const intents = d.syncIntents ? await d.syncIntents(db, now) : null;
   const payments = await d.drainPayments(db, now);
   /*
    * THE SYSTEM TEMPLATES, LOADED ONCE PER SWEEP AND PASSED DOWN AS DATA.
@@ -1002,7 +1205,50 @@ async function runSweep(c: Context<AppEnv>, d: ResolvedDeps) {
     { origin: storefrontOrigin(), redemption: d.redemption, templates },
     { now, limit: SWEEP_BATCH, passes: RUN_SWEEP_COMMERCE_PASS_CEILING },
   );
+  /*
+   * MYSTERY BOXES THE SHOP FILLS BY ITSELF (migration 1240): built boxes handed
+   * to paid orders, items picked for "the shop picks", and the can't-be-filled
+   * choice, including an automatic cancel and refund. AFTER the commerce drain,
+   * so an order paid in this sweep is handled in this sweep, and BEFORE the mail
+   * run, so a cancellation email it queues goes out now. It never throws.
+   */
+  const mysteryBoxes = await processMysteryBoxes(db, {
+    refund: d.refund,
+    redemption: d.redemption,
+    templates,
+    origin: storefrontOrigin(),
+    now,
+  });
   const emails = await sweepEmailIntents(db, d.mailer, now);
+  /*
+   * ASK THE COURIERS WHERE THE PARCELS ARE — the backstop behind their webhooks
+   * (`shop/logistics/webhooks.ts`), reached through `d.syncCouriers` rather than
+   * by importing Logistics, exactly as `drainPayments` above is reached.
+   *
+   * AFTER `sweepEmailIntents`, DELIBERATELY. A courier answering "delivered"
+   * enqueues a shipment and a delivery email through the same statement as the
+   * status change; queueing them AFTER this pass's mail run means they go out on
+   * the NEXT sweep, ten minutes later, rather than being sent by a mailer whose
+   * own budget has already been spent. The same ordering `runSweep` gives
+   * `ensureSystemTemplates` below, and for the same reason: this pass does the
+   * work, the next pass sends what it created.
+   *
+   * `null` RATHER THAN A ZEROED SUMMARY when nothing is wired — a deployment
+   * with no courier subsystem is not the same as one that looked and found no
+   * parcel, and the sweep's answer is read by an operator.
+   */
+  const couriers = d.syncCouriers ? await d.syncCouriers(db, now) : null;
+  /*
+   * THE DAILY EXCHANGE RATES (1160), after the courier pass and for the same
+   * reason: nothing above depends on them. `refreshFeedRates` asks a feed only
+   * when a rate is twelve hours old — twice a day on a ten-minute cadence —
+   * never throws, and never touches a hand-set rate; the `.catch` is only a
+   * belt against a wiring that does. A refresh here is what keeps the
+   * storefront's published multipliers from going stale on a quiet week.
+   */
+  const rates = d.refreshRates
+    ? await d.refreshRates(db, now).catch(() => ({ error: 'refresh_failed' }))
+    : null;
   /*
    * SEED ANY SYSTEM TEMPLATE THAT IS NOT IN THE TABLE YET, LAST.
    *
@@ -1020,7 +1266,17 @@ async function runSweep(c: Context<AppEnv>, d: ResolvedDeps) {
    * `ensureSystemTemplates` never throws and never overwrites an edited row.
    */
   const seeded = await ensureSystemTemplates(db, now);
-  return { payments, events, emails, seeded, passes: events.passes };
+  return {
+    intents,
+    payments,
+    events,
+    mysteryBoxes,
+    emails,
+    couriers,
+    rates,
+    seeded,
+    passes: events.passes,
+  };
 }
 
 /**
@@ -1063,6 +1319,20 @@ async function requireOrder(db: Db, id: string): Promise<OrderRead> {
 }
 
 /**
+ * WHO DID IT, BY NAME — for the admin view only. `actor_id` is a user id, which
+ * tells a reader nothing; the customer's `/events` route reads the same timeline
+ * and must NOT learn staff names, so the lookup lives here, not in `listTimeline`.
+ */
+async function withActorNames(db: Db, timeline: OrderTimelineEntry[]) {
+  const ids = [...new Set(timeline.map((e) => e.actorId).filter((id): id is string => id !== null))];
+  if (ids.length === 0) return timeline.map((e) => ({ ...e, actorName: null }));
+  const res = await db.execute(sql`
+    SELECT id::text AS id, display_name FROM users WHERE id::text = ANY(${sql.param(ids)}::text[])`);
+  const names = new Map(res.rows.map((r) => [String(r.id), String(r.display_name)]));
+  return timeline.map((e) => ({ ...e, actorName: e.actorId ? (names.get(e.actorId) ?? null) : null }));
+}
+
+/**
  * THE support view: one order and everything about it.
  *
  * A FUNCTION RATHER THAN AN INLINE BODY because two routes answer with it — by
@@ -1073,8 +1343,27 @@ async function orderDetail(db: Db, read: OrderRead, deps: ResolvedDeps) {
   return {
     order: read.order,
     lines: read.lines,
+    addOns: read.addOns,
+    /*
+     * HOW A MANUAL ORDER WAS PAID, and the owner's note — ADMIN ONLY, and that
+     * is why it is here and not on `Order`: the customer's view spreads every
+     * field of `Order`. `null` for an online order.
+     */
+    manual: read.order.source === 'manual' ? await readManualDetails(db, read.order.id) : null,
+    /*
+     * WHAT A CANCELLED ORDER PUT BACK, and why the rest stayed out (migration
+     * 1200). ADMIN ONLY, for the same reason `manual` is: the customer's view
+     * spreads `Order` and `OrderLine`, so neither carries these fields.
+     */
+    restock: await readRestock(db, read.order.id),
+    /* Migration 1220. Which lines are mystery boxes, and what is packed in the
+       filled ones. ADMIN ONLY: the customer sees contents only after delivery. */
+    boxLines: await boxLinesFor(db, read.order.id),
+    boxFills: await listBoxFills(db, read.order.id),
+    /* Migration 1240. When the shop could not fill this order's box by itself. */
+    boxShortAt: await boxShortAt(db, read.order.id),
     fulfillments: await listFulfillments(db, read.order.id),
-    timeline: await listTimeline(db, read.order.id),
+    timeline: await withActorNames(db, await listTimeline(db, read.order.id)),
     /*
      * THE EMAIL INTENTS ARE PART OF THE ADMIN VIEW, and brief §5 says why: "an email you
      * cannot prove you sent is a support ticket you cannot answer." What a customer
@@ -1120,6 +1409,141 @@ function linkFor(c: Context<AppEnv>, read: OrderRead, deps: ResolvedDeps): Acces
       { orderNumber: read.order.orderNumber, email: read.order.email },
       deps.now(),
     ),
+  };
+}
+
+// ------------------------------------------------------------ manual orders
+
+/** Minor units (kobo), whole, never negative, bounded well past any real sale. */
+const Minor = z.number().int().min(0).max(100_000_000_000);
+
+/** Optional text: trimmed, and an empty box is the same as leaving it out. */
+const OptionalText = (max: number) => str().trim().max(max).optional();
+
+/**
+ * THE MANUAL ORDER BODY. Three things are required — what was sold, when, and
+ * how it was paid — and everything else is optional, most of it under
+ * `advanced`, which is the form's own "Advanced" dropdown. `.strict()` like
+ * every body here: a mistyped field is refused, not quietly dropped.
+ */
+const ManualOrderBody = z
+  .object({
+    /** The day it was sold, as the owner's calendar says it: `YYYY-MM-DD`. */
+    soldAt: str().regex(/^\d{4}-\d{2}-\d{2}$/),
+    lines: z
+      .array(
+        z
+          .object({
+            variantId: str().min(1).max(128),
+            qty: z.number().int().min(1).max(100_000),
+            /** Omitted: the variant's current price. */
+            unitAmount: Minor.optional(),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(100),
+    paymentMethod: z.enum(PAYMENT_METHODS),
+    paymentReference: OptionalText(200),
+    takeFromStock: z.boolean().optional(),
+    advanced: z
+      .object({
+        customer: z
+          .object({
+            name: OptionalText(200),
+            email: str()
+              .trim()
+              .max(320)
+              .refine((s) => s === '' || /^[^\s@]+@[^\s@]+$/.test(s), 'an email address')
+              .optional(),
+            phone: OptionalText(50),
+          })
+          .strict()
+          .optional(),
+        salesChannel: z.enum(SALES_CHANNELS).optional(),
+        address: z
+          .object({
+            line1: OptionalText(200),
+            city: OptionalText(120),
+            region: OptionalText(120),
+            countryCode: str().regex(/^[A-Za-z]{2}$/).optional(),
+          })
+          .strict()
+          .optional(),
+        shippingAmount: Minor.optional(),
+        discountAmount: Minor.optional(),
+        taxAmount: Minor.optional(),
+        note: OptionalText(2000),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
+const EditManualOrderBody = ManualOrderBody.extend({ baseRevision: z.number().int().positive() }).strict();
+
+const VoidManualOrderBody = z
+  .object({ baseRevision: z.number().int().positive(), reason: OptionalText(500) })
+  .strict();
+
+function emptyToNull(value: string | undefined): string | null {
+  return value === undefined || value === '' ? null : value;
+}
+
+const WAT_MS = 3_600_000;
+
+/**
+ * THE DAY SOLD, as a moment. Noon West Africa Time on that day — the analytics
+ * bucket days in WAT, so noon can never slip into the day either side — except
+ * today, which is now, so a sale recorded as it happens keeps its real time.
+ * A day that has not happened yet is refused.
+ */
+export function soldAtFromDate(day: string, now: number = Date.now()): number {
+  const [y, m, d] = day.split('-').map(Number);
+  const noonWat = Date.UTC(y, m - 1, d, 12) - WAT_MS;
+  const parsed = new Date(noonWat + WAT_MS);
+  if (
+    Number.isNaN(noonWat) ||
+    parsed.getUTCFullYear() !== y ||
+    parsed.getUTCMonth() !== m - 1 ||
+    parsed.getUTCDate() !== d ||
+    y < 2000
+  ) {
+    throw new BadRequestError('soldAt');
+  }
+  const today = new Date(now + WAT_MS).toISOString().slice(0, 10);
+  if (day === today) return now;
+  if (day > today) throw new BadRequestError('soldAt');
+  return noonWat;
+}
+
+function manualInput(body: z.infer<typeof ManualOrderBody>): ManualOrderInput {
+  const a = body.advanced ?? {};
+  const address = a.address
+    ? {
+        line1: emptyToNull(a.address.line1),
+        city: emptyToNull(a.address.city),
+        region: emptyToNull(a.address.region),
+        countryCode: a.address.countryCode ? a.address.countryCode.toUpperCase() : null,
+      }
+    : null;
+  return {
+    soldAt: soldAtFromDate(body.soldAt),
+    lines: body.lines,
+    paymentMethod: body.paymentMethod,
+    paymentReference: emptyToNull(body.paymentReference),
+    takeFromStock: body.takeFromStock ?? true,
+    customer: {
+      name: emptyToNull(a.customer?.name),
+      email: emptyToNull(a.customer?.email),
+      phone: emptyToNull(a.customer?.phone),
+    },
+    salesChannel: a.salesChannel ?? null,
+    address: address && Object.values(address).some((v) => v !== null) ? address : null,
+    shippingAmount: a.shippingAmount ?? 0,
+    discountAmount: a.discountAmount ?? 0,
+    taxAmount: a.taxAmount ?? 0,
+    note: emptyToNull(a.note),
   };
 }
 

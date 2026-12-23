@@ -6,7 +6,9 @@ import type { PointsRedemptionPort } from '../../shared/marketing/redemption';
 import type { DiscountCodePort } from '../../shared/marketing/discounts';
 import { toResponse } from '../middleware/errors';
 import {
+  NotSellableError,
   ProductPreconditionFailedError,
+  StaleAddOnWriteError,
   StaleProductWriteError,
   VariantPreconditionFailedError,
 } from './catalog/errors';
@@ -16,15 +18,25 @@ import { routes as catalog } from './catalog/routes';
 import { createReviewRoutes } from './reviews/routes';
 import { queueReviewApprovedEmail } from './orders/review-mail';
 import { catalogPort } from './catalog/port';
+import { addOnPort } from './catalog/add-ons/port';
 import { checkoutPaymentsPort } from './payments/port';
 import { orders } from './orders/routes';
+import { CourierConflictError } from './orders/repo/courier';
+import { BoxRefusedError } from './boxes/errors';
+import { mysteryBoxRoutes } from './boxes/routes';
 import { drainCommerceEvents } from './orders/repo/consumer';
+import { adoptGuestOrders } from './orders/repo/orders';
 import { cartShopRoutes } from './cart/routes';
 import { resolveShopCustomer } from './cart/identity/customers';
 import { SHOP_CURRENCY } from './currency';
 import { shopAdminRoutes } from './admin/routes';
+import { currencyAdminRoutes } from './currency/routes';
 import { shippingZoneRoutes } from './cart/checkout/shipping-zones-routes';
 import { deliverySettingsRoutes } from './settings/routes';
+import { logisticsRoutes } from './logistics/routes';
+import { registerLogisticsDefaults } from './logistics/deps';
+import { logisticsCatalogPort } from './catalog/logistics-port';
+import { notificationSettingsRoutes, pushRoutes } from './notifications/routes';
 import { ShippingZonePreconditionFailedError } from './cart/checkout/shipping-zones-repo';
 
 /**
@@ -98,7 +110,21 @@ export function shopApp(opts: ShopAppOptions = {}): Hono<AppEnv> {
             actual: err.actual,
             product: err.product,
           }
-        : err instanceof ProductPreconditionFailedError
+        : err instanceof StaleAddOnWriteError
+          ? { error: 'stale_write', expected: err.expected, actual: err.actual, addOn: err.addOn }
+          : err instanceof NotSellableError
+          ? /*
+             * CHECKED BEFORE THE LIFECYCLE REFUSAL IT EXTENDS: an `instanceof`
+             * chain would otherwise swallow it and drop the `reason` that turns
+             * "cannot publish" into "nothing to sell".
+             */
+            {
+              error: 'precondition_failed',
+              operation: err.operation,
+              reason: err.reason,
+              product: err.product,
+            }
+          : err instanceof ProductPreconditionFailedError
           ? {
               error: 'precondition_failed',
               operation: err.operation,
@@ -163,7 +189,33 @@ export function shopApp(opts: ShopAppOptions = {}): Hono<AppEnv> {
                */
               err instanceof DuplicateOptionsError
               ? { error: 'duplicate_options', detail: 'optionValues', summary: err.summary }
-              : null;
+              : /*
+                 * TWO COURIERS RACING ONE PARCEL — belt and braces behind the
+                 * refusals the logistics service already returns.
+                 *
+                 * `CourierConflictError` is raised by every guarded write in
+                 * `orders/repo/courier.ts`, and the service catches it at each
+                 * door it knows about (`quoteParcel`, `bookParcel`,
+                 * `cancelParcelCourier`). `server/middleware/errors.ts` has no
+                 * row for it, so ANY door added later that forgets to catch it
+                 * would answer `{"error":"internal"}` — a 500, which the client
+                 * then retries five times for a question whose answer can never
+                 * change, on the one surface in this admin that spends money at
+                 * a third party. Classified here, that failure mode is closed by
+                 * construction rather than by everyone remembering.
+                 *
+                 * `err.reason` and not a fixed string: `already_booked` ("this
+                 * parcel is spoken for") and `ref_in_use` ("that waybill belongs
+                 * to another parcel") are different situations with different
+                 * next moves, and the class carries the distinction precisely so
+                 * a caller can tell them apart.
+                 */
+                err instanceof CourierConflictError
+                ? { error: err.reason }
+                : /* Migration 1220: a box fill the database refused as a whole. */
+                  err instanceof BoxRefusedError
+                  ? { error: 'box_refused', reason: err.reason, short: err.short }
+                  : null;
 
     if (!body) return toResponse(err, requestId);
 
@@ -249,6 +301,9 @@ export function shopApp(opts: ShopAppOptions = {}): Hono<AppEnv> {
          Undefined turns the feature off end to end: the cart view reports
          `discountCodesEnabled: false` and the apply route answers 501. */
       discounts,
+      /* Checkout add-ons (spec 2026-09-06): Catalog's port, handed to Cart here
+         and nowhere else. The one seam that decides whether the shop offers any. */
+      addOns: addOnPort,
       /*
        * THE COMMERCE OUTBOX'S SCHEDULED BACKSTOP (admin#29), AND THIS IS THE
        * SEAM THAT MAKES IT ONE CRON INSTEAD OF TWO.
@@ -285,6 +340,18 @@ export function shopApp(opts: ShopAppOptions = {}): Hono<AppEnv> {
        * redemption existed.
        */
       redemption,
+      /*
+       * GUEST ORDERS FOLLOW THEIR BUYER INTO AN ACCOUNT (2026-09-08).
+       *
+       * The same seam as `sweepEvents` above and for the same reason: signing in
+       * is CART's route, `shop_orders` is ORDERS' table, and this file is the
+       * only one allowed to know both. Neither subsystem imports the other.
+       *
+       * Before this line a shopper who checked out as a guest and signed in
+       * later had an empty order history for ever — the order kept
+       * `customer_id NULL` and the list query has always been scoped by id.
+       */
+      adoptOrders: adoptGuestOrders,
       /*
        * ═══════════════════════════════════════════════════════════════════════
        * PAYMENTS → CART, SO A FROZEN CHECKOUT CAN BE UNFROZEN.
@@ -339,6 +406,58 @@ export function shopApp(opts: ShopAppOptions = {}): Hono<AppEnv> {
    * split `server/shop/reviews/public.ts` makes and for the same reason.
    */
   shop.route('/', deliverySettingsRoutes);
+
+  /*
+   * DELIVERY COURIERS — `/admin/logistics/*` and `/logistics/provider`
+   * (migration 0990). Which courier is switched on, the address we ship from,
+   * the box Terminal quotes against, and the log of every webhook a courier has
+   * sent us. `settings` domain on the admin half, `requireAuth()` on the read
+   * every packer needs; both guarded per route inside the router.
+   *
+   * THE ONE DEPENDENCY IS CATALOG'S, AND THIS IS THE ONLY PLACE THAT KNOWS BOTH
+   * HALVES. Logistics declares `LogisticsCatalog` and never imports Catalog;
+   * `logisticsCatalogPort` is Catalog's implementation of it, because
+   * `shop_variants` and "which variants can be sold" are Catalog's. Registered
+   * as a DEFAULT rather than set outright: `shopApp()` runs for every server
+   * suite in this repository, so a plain registration here would silently
+   * replace a fake a test had already registered — the failure
+   * `registerOrdersDefaults` documents.
+   *
+   * THE COURIERS THEMSELVES ARE NOT WIRED HERE. They are built from
+   * `logisticsEnv()` inside `resolveLogisticsDeps`, so a deployment with no
+   * credentials reports both as "not configured" rather than failing to boot.
+   *
+   * ITS WEBHOOK ROUTES ARE NOT HERE EITHER, for the reason Payments' are not:
+   * a courier calls back server-to-server with no `Origin`, which is a 403 from
+   * `originGuard` every time. They are mounted in `server/index.ts` above the
+   * guard, where their order relative to it is the thing you read.
+   */
+  registerLogisticsDefaults({ catalog: logisticsCatalogPort });
+  shop.route('/', logisticsRoutes);
+
+  /*
+   * WHO THE SHOP TELLS WHEN AN ORDER IS PAID — `/admin/notification-settings`
+   * (migration 0980). Beside the delivery settings because it is the same kind
+   * of object: a CHECK-pinned singleton on the `settings` domain, guarded per
+   * route inside its own router.
+   *
+   * IT HAS NO PUBLIC HALF AT ALL, unlike the delivery settings above. Nothing a
+   * shopper renders depends on this row — it decides which of OUR addresses get
+   * an email — so there is nothing to mount above `sessionMiddleware`.
+   */
+  shop.route('/', notificationSettingsRoutes);
+  /* Migration 1240. Settings → Mystery box. */
+  shop.route('/', mysteryBoxRoutes);
+  /* Web Push device registration (migration 1040). A SEPARATE router from the
+     settings beside it because its permissions prefix is different — `orders`,
+     not `settings`: whether a packer's own phone buzzes is not an owner-only
+     decision. See `server/middleware/permissions.ts`. */
+  shop.route('/', pushRoutes);
+  /* The published currency multipliers' admin half (migration 1140): the
+     currency screen under the `payments` prefix and a variant's own multiplier
+     under `products`, each in the permission domain of what it changes. Its
+     public half is `/public/shop/currency-config` in `settings/public.ts`. */
+  shop.route('/', currencyAdminRoutes());
 
   /*
    * THE DASHBOARD'S READ SURFACE — `/admin/stats`, `/admin/customers`,

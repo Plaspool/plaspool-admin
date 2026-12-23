@@ -3,6 +3,11 @@ import { z } from 'zod';
 import { pathParam, readJson, readQuery, str } from '../../middleware/errors';
 import { requireAuth } from '../../middleware/session';
 import { currentDb, currentUser } from '../../app-env';
+import { resendMailer } from '../../mail/resend';
+import { renderSystem } from '../../email/system-templates';
+import { getSettings } from '../settings/repo';
+import { resolveLabels } from '../labels';
+import { fmtPoints } from '../../../shared/marketing/copy';
 import {
   MAX_QUERY_LENGTH,
   adjust,
@@ -12,6 +17,8 @@ import {
   listLedger,
 } from './repo';
 import type { AppEnv } from '../../app-env';
+import type { Db } from '../../db/client';
+import type { Mailer } from '../../mail/port';
 
 /**
  * Customers, their balances and the points ledger — contract #15-18.
@@ -38,10 +45,10 @@ import type { AppEnv } from '../../app-env';
  * have; every row it returns links by email.
  * ═══════════════════════════════════════════════════════════════════════════
  */
-export const routes = new Hono<AppEnv>();
 
-const auth = requireAuth();
-const staff = requireAuth();
+export interface LedgerRoutesDeps {
+  mailer?: Mailer;
+}
 
 // ------------------------------------------------------------------ schemas
 
@@ -115,53 +122,96 @@ const AdjustBody = z
 
 // ------------------------------------------------------------------- routes
 
-/** Contract #15. Empty `query` is the "Recently active" list; a term searches
- *  the union of balance-holders and the shop's own customer directory. */
-routes.get('/customers', auth, async (c) => {
-  const q = readQuery(c, CustomerQuery);
-  return c.json(await listCustomers(currentDb(c), q));
-});
+export function createLedgerRoutes(deps: LedgerRoutesDeps = {}): Hono<AppEnv> {
+  const routes = new Hono<AppEnv>();
+  const mailer = deps.mailer ?? resendMailer();
 
-/**
- * Contract #16 — ZEROS FOR AN UNKNOWN ADDRESS, NEVER A 404.
- *
- * `foldEmail` normalises before the lookup, so `Dara@X` and `dara@x` are one
- * customer here exactly as they are one wallet in the database. It also refuses
- * an empty or over-long segment with a 400 on `email` rather than running a
- * query that can only miss.
- */
-routes.get('/customers/:email', auth, async (c) => {
-  const email = foldEmail(pathParam(c, 'email'));
-  return c.json(await getCustomerSummary(currentDb(c), email));
-});
+  const auth = requireAuth();
+  const staff = requireAuth();
 
-/** Contract #17 — one customer's history, newest first. Append-only: there is
- *  no PATCH and no DELETE for a ledger row anywhere in this subsystem. */
-routes.get('/customers/:email/ledger', auth, async (c) => {
-  const email = foldEmail(pathParam(c, 'email'));
-  const q = readQuery(c, LedgerQuery);
-  return c.json(await listLedger(currentDb(c), email, q));
-});
-
-/**
- * Contract #18 — 201 with the entry AND the balance.
- *
- * BOTH, because the screen needs both and re-reading either would be a second
- * instant: the ledger list gains a row and the balance tile changes a number,
- * and a client that refetched the tile separately could render a total that
- * already includes somebody else's adjustment while its own row is still
- * missing. The balance is the counter's own value, read off the statement that
- * moved it.
- */
-routes.post('/adjustments', staff, async (c) => {
-  const body = await readJson(c, AdjustBody);
-  const result = await adjust(currentDb(c), {
-    ...body,
-    /* WHO decided. `actor_id` is TEXT with no FK to `users` — the same choice
-     * the timeline makes, so removing an account cannot make a customer's
-     * history unreadable. */
-    actorId: currentUser(c).id,
-    now: Date.now(),
+  /** Contract #15. Empty `query` is the "Recently active" list; a term searches
+   *  the union of balance-holders and the shop's own customer directory. */
+  routes.get('/customers', auth, async (c) => {
+    const q = readQuery(c, CustomerQuery);
+    return c.json(await listCustomers(currentDb(c), q));
   });
-  return c.json(result, 201);
-});
+
+  /**
+   * Contract #16 — ZEROS FOR AN UNKNOWN ADDRESS, NEVER A 404.
+   *
+   * `foldEmail` normalises before the lookup, so `Dara@X` and `dara@x` are one
+   * customer here exactly as they are one wallet in the database. It also refuses
+   * an empty or over-long segment with a 400 on `email` rather than running a
+   * query that can only miss.
+   */
+  routes.get('/customers/:email', auth, async (c) => {
+    const email = foldEmail(pathParam(c, 'email'));
+    return c.json(await getCustomerSummary(currentDb(c), email));
+  });
+
+  /** Contract #17 — one customer's history, newest first. Append-only: there is
+   *  no PATCH and no DELETE for a ledger row anywhere in this subsystem. */
+  routes.get('/customers/:email/ledger', auth, async (c) => {
+    const email = foldEmail(pathParam(c, 'email'));
+    const q = readQuery(c, LedgerQuery);
+    return c.json(await listLedger(currentDb(c), email, q));
+  });
+
+  /**
+   * Contract #18 — 201 with the entry AND the balance.
+   *
+   * BOTH, because the screen needs both and re-reading either would be a second
+   * instant: the ledger list gains a row and the balance tile changes a number,
+   * and a client that refetched the tile separately could render a total that
+   * already includes somebody else's adjustment while its own row is still
+   * missing. The balance is the counter's own value, read off the statement that
+   * moved it.
+   */
+  routes.post('/adjustments', staff, async (c) => {
+    const body = await readJson(c, AdjustBody);
+    const result = await adjust(currentDb(c), {
+      ...body,
+      /* WHO decided. `actor_id` is TEXT with no FK to `users` — the same choice
+       * the timeline makes, so removing an account cannot make a customer's
+       * history unreadable. */
+      actorId: currentUser(c).id,
+      now: Date.now(),
+    });
+    if (body.delta > 0) {
+      await notifyCredit(currentDb(c), mailer, foldEmail(body.email), body.delta, result.balance);
+    }
+    return c.json(result, 201);
+  });
+
+  return routes;
+}
+
+async function notifyCredit(
+  db: Db,
+  mailer: Mailer,
+  to: string,
+  delta: number,
+  balance: number,
+): Promise<void> {
+  try {
+    mailer.assertConfigured?.();
+    const settings = await getSettings(db);
+    if (settings === null) return;
+    const labels = resolveLabels(null, settings);
+    await mailer.send(
+      await renderSystem(db, 'rewards.credit', to, {
+        points_credited: fmtPoints(delta, labels),
+        balance: fmtPoints(balance, labels),
+      }),
+    );
+  } catch (err: unknown) {
+    console.error(
+      '[api]',
+      JSON.stringify({
+        name: err instanceof Error ? err.name : 'Error',
+        message: err instanceof Error ? err.message : 'credit notification failed',
+        effect: 'the credit stands; the customer was not told',
+      }),
+    );
+  }
+}

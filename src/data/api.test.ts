@@ -12,6 +12,7 @@ import {
   StaleWriteError,
 } from './errors';
 import { StaleWriteError as ReExported } from './posts';
+import { DEFAULT_SETTINGS, SETTINGS_KEY } from './settings';
 import type { Post } from './types';
 
 /**
@@ -197,12 +198,16 @@ describe('routes', () => {
 
   it('declares application/json whenever it sends a body, and not otherwise', async () => {
     await api.savePost('p_1', { title: 'x' });
-    expect(lastCall()[1].headers).toEqual({ 'content-type': 'application/json' });
+    expect(lastCall()[1].headers).toMatchObject({ 'content-type': 'application/json' });
 
     // `readJson` answers 400 for any other media type, so a body without the
-    // header is a permanent refusal of a request that was otherwise fine.
+    // header is a permanent refusal of a request that was otherwise fine. The
+    // `headers` OBJECT is always present now — `x-plaspool-era` rides every call —
+    // so what is asserted is the media type, which is what this case is about.
     await api.publishPost('p_1');
-    expect(lastCall()[1].headers).toBeUndefined();
+    expect(Object.keys(lastCall()[1].headers as Record<string, string>)).not.toContain(
+      'content-type',
+    );
   });
 
   it('omits empty query values rather than sending them', async () => {
@@ -601,5 +606,57 @@ describe('featured refusals', () => {
     expect(((await refused(() => api.featurePost('p_e'))) as ApiError).transient).toBe(false);
     serve(422, { error: 'not_featurable', reason: 'draft' });
     expect(((await refused(() => api.featurePost('p_a'))) as ApiError).transient).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------- era
+
+/**
+ * The launch-era switcher's half of the contract: the funnel states which era
+ * every request is reading, without any caller being asked to remember to.
+ *
+ * `server/shop/era.ts`'s `requestEra` defaults an absent header to pre-launch, so
+ * a client that simply never sends it looks completely healthy — every screen
+ * shows the archive — while the operator believes they are looking at the live
+ * shop. Nothing but an assertion on the wire catches that.
+ */
+describe('the x-plaspool-era header', () => {
+  /** Stand in the device's settings document, which the node project has none of. */
+  const withSettings = (patch: Record<string, unknown>) =>
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) =>
+        key === SETTINGS_KEY ? JSON.stringify({ ...DEFAULT_SETTINGS, ...patch }) : null,
+      setItem: () => {},
+      removeItem: () => {},
+    });
+
+  it('rides every request, not just the shop ones', async () => {
+    withSettings({ era: 'launch' });
+    for (const [, run] of ROUTES) {
+      await run();
+      expect((lastCall()[1].headers as Record<string, string>)['x-plaspool-era']).toBe('launch');
+    }
+  });
+
+  it('still sends content-type beside it on a body-carrying call', async () => {
+    withSettings({ era: 'launch' });
+    await api.createPost();
+    const headers = lastCall()[1].headers as Record<string, string>;
+    expect(headers['content-type']).toBe('application/json');
+    expect(headers['x-plaspool-era']).toBe('launch');
+  });
+
+  it('follows the setting, so the switcher needs no per-call plumbing', async () => {
+    withSettings({ era: 'prelaunch' });
+    await api.me();
+    expect((lastCall()[1].headers as Record<string, string>)['x-plaspool-era']).toBe('prelaunch');
+  });
+
+  it('falls back to pre-launch when the device has said nothing', async () => {
+    /* A first-ever visit — no settings document at all. The safe answer is the
+       one the server would have given anyway. */
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
+    await api.me();
+    expect((lastCall()[1].headers as Record<string, string>)['x-plaspool-era']).toBe('prelaunch');
   });
 });

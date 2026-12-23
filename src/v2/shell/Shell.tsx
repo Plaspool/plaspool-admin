@@ -8,7 +8,10 @@ import { teamApi, type OwnershipTransfer } from '../../data/api-team';
 import { Banner, Button } from '../ui/primitives';
 import { brand } from '../../brand';
 import { AlertsBell } from './Alerts';
+import { EraSwitch } from './EraSwitch';
+import { InstallButton } from './InstallButton';
 import { Palette } from './Palette';
+import { useSettings } from '../../data/settings';
 
 /**
  * The application frame: dark topbar over a light rail and the working area.
@@ -164,6 +167,10 @@ function HandoverPrompt() {
 
 export function Shell({ storeName, userName }: { storeName: string; userName: string }) {
   const { pathname } = useLocation();
+  /* The era the screens below are drawn from. Read here so the outlet can be
+     keyed on it — see the `key` on `<Outlet>` — while `EraSwitch` holds the same
+     document and is what changes it. */
+  const [settings] = useSettings();
   const [railOpen, setRailOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
 
@@ -266,6 +273,14 @@ export function Shell({ storeName, userName }: { storeName: string; userName: st
         </div>
 
         <div className="top__end">
+          {/* BEFORE the bell, never after. This row is `justify-content:
+              flex-end` and the account disc has been the rightmost object
+              since the store-switcher came out, so anything appended lands
+              outside the person and moves the one control people aim for
+              without looking. Most of the time it renders nothing at all —
+              see `InstallButton`. */}
+          <EraSwitch />
+          <InstallButton />
           <AlertsBell />
           <Menu
             tone="plain"
@@ -348,7 +363,15 @@ export function Shell({ storeName, userName }: { storeName: string; userName: st
 
         <main className="main" ref={mainRef}>
           <HandoverPrompt />
-          <Outlet />
+          {/* KEYED ON THE ERA, and this is the line that makes the switcher work.
+              Every screen under here fetches through `apiFetch`, which stamps the
+              era header from the settings document — but a screen that has already
+              loaded has no reason to ask again. Changing the key remounts the outlet
+              and its route element, so an operator who flips to Launch sees the
+              orders refetch rather than the pre-launch list sitting there under a
+              pill that says Launch. The pathname already remounts on navigation;
+              this is the other half, where the page stays put and its data moves. */}
+          <Outlet key={settings.era} />
         </main>
       </div>
 

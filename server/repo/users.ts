@@ -499,7 +499,7 @@ export async function listUsers(db: Db): Promise<UserSummary[]> {
     createdAt: toEpochMs(row.created_at),
     disabledAt: toEpochMsOrNull(row.disabled_at),
     // `::int` in the SELECT, so this is a number under both drivers. A bare
-    // `count(*)` is int8, which `@neondatabase/serverless` hands back as a
+    // `count(*)` is int8, which `postgres-js` hands back as a
     // string while PGlite hands back a number — the seam `toEpochMs` exists for.
     postCount: Number(row.post_count),
     twoFactorEmail: Boolean(row.two_factor_email),

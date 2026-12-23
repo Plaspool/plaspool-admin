@@ -5,6 +5,7 @@ import type {
   Adjustment,
   BulkTier,
   CodeDiscount,
+  FrozenAddOn,
   FrozenTotals,
   ShippingQuote,
   TaxRate,
@@ -40,7 +41,7 @@ import type {
  *   3. subtotal     = Σ line totals
  *   4. shipping tax = round(shipping × rate)            (if the zone taxes it)
  *   5. tax total    = Σ line taxes + shipping tax       (sum of ROUNDED parts)
- *   6. grand total  = subtotal + adjustments + shipping + tax
+ *   6. grand total  = subtotal + adjustments + add-ons + shipping + tax
  *
  * ROUND PER LINE, THEN SUM — never sum then round. Three lines at 333p with 20%
  * VAT are 67 + 67 + 67 = 201, where rounding the total gives 200. The two differ
@@ -173,6 +174,12 @@ export interface TotalsInput {
    * migration wearing an input's clothes.
    */
   discount?: CodeDiscount | null;
+  /**
+   * The add-ons to charge (spec 2026-09-06). OPTIONAL, and absent prices
+   * exactly as before — `add-ons.test.ts` pins the untouched grand total.
+   * Already resolved by Cart: an unanswered ask is simply not in this list.
+   */
+  addOns?: readonly FrozenAddOn[];
 }
 
 export type TotalsResult =
@@ -251,12 +258,27 @@ export function computeTotals(input: TotalsInput): TotalsResult {
   }
   /* A `fixed_amount` code is a PRICE — "500 off" is not one until it says 500
    * of what — so it is checked exactly as the adjustments are. A `percent` has
-   * no currency to disagree about. */
+   * no currency to disagree about; a `free_shipping` cap has one. */
   if (input.discount?.kind === 'fixed_amount' && input.discount.amount.currency !== currency) {
     found.push({
       where: `discount:${input.discount.code}`,
       currency: input.discount.amount.currency,
     });
+  }
+  if (
+    input.discount?.kind === 'free_shipping' &&
+    input.discount.cap !== null &&
+    input.discount.cap.currency !== currency
+  ) {
+    found.push({
+      where: `discount:${input.discount.code}`,
+      currency: input.discount.cap.currency,
+    });
+  }
+  for (const addOn of input.addOns ?? []) {
+    if (addOn.amount.currency !== currency) {
+      found.push({ where: `add_on:${addOn.id}`, currency: addOn.amount.currency });
+    }
   }
   if (found.length > 0) return { ok: false, reason: 'currency_mismatch', expected: currency, found };
 
@@ -347,7 +369,9 @@ export function computeTotals(input: TotalsInput): TotalsResult {
       ? priced.map(
           (line) => scale(line.lineTotal, discount.percentBps, BPS, TOTALS_ROUNDING).amount,
         )
-      : allocate(Math.min(discount.amount.amount, goodsTotal), goods);
+      : discount.kind === 'fixed_amount'
+        ? allocate(Math.min(discount.amount.amount, goodsTotal), goods)
+        : priced.map(() => 0);
 
   // 2 — the tax, per line, on the line as BOTH discounts left it.
   const lines: TotalsLine[] = priced.map((line, i) => {
@@ -381,8 +405,19 @@ export function computeTotals(input: TotalsInput): TotalsResult {
     currency,
   );
 
-  // 4
-  const shippingTotal = input.shipping ? input.shipping.amount : zero(currency);
+  // 4 — the delivery CHARGED is the quote less any `free_shipping` waiver.
+  // `districtPriced()` has already repriced the quote, and VAT follows the waiver.
+  const shippingQuote = input.shipping ? input.shipping.amount : zero(currency);
+  /* `cap: null` means "waive the whole quote", and it is only read when the kind
+   * IS a waiver — no code must not imply a free delivery. */
+  const waiverMinor =
+    discount?.kind !== 'free_shipping'
+      ? 0
+      : discount.cap === null
+        ? shippingQuote.amount
+        : Math.min(discount.cap.amount, shippingQuote.amount);
+  const shippingTotal = money(shippingQuote.amount - waiverMinor, currency);
+  const shippingWaived = waiverMinor === 0 ? zero(currency) : money(-waiverMinor, currency);
   const shippingTax =
     input.shipping && input.shipping.taxable
       ? scale(shippingTotal, rate, BPS, TOTALS_ROUNDING)
@@ -403,6 +438,18 @@ export function computeTotals(input: TotalsInput): TotalsResult {
   );
 
   /*
+   * THE ADD-ONS: a flat summand, after tax and outside every discount. Not
+   * taxed (owner's decision, 2026-09-06), not a line (Orders would snapshot a
+   * variant), not an Adjustment (those are payment instruments). Points
+   * come off the whole bill, so they can still pay for one.
+   */
+  const addOns = [...(input.addOns ?? [])];
+  const addOnTotal = sum(
+    addOns.map((addOn) => addOn.amount),
+    currency,
+  );
+
+  /*
    * 6 — ADJUSTMENTS ARE STILL APPLIED AFTER TAX, and that is now a narrow
    * statement rather than a general one.
    *
@@ -419,9 +466,10 @@ export function computeTotals(input: TotalsInput): TotalsResult {
    * gift card is a payment instrument and belongs where the points are.
    */
   const grandTotal = add(
-    add(add(add(subtotal, discountTotal), adjustmentTotal), shippingTotal),
+    add(add(add(add(subtotal, discountTotal), adjustmentTotal), addOnTotal), shippingTotal),
     taxTotal,
   );
+  /* `shippingWaived` is not a summand: `shippingTotal` is already post-waiver. */
 
   return {
     ok: true,
@@ -432,8 +480,11 @@ export function computeTotals(input: TotalsInput): TotalsResult {
       tax: input.tax,
       adjustments: [...input.adjustments],
       discount,
+      addOns,
+      addOnTotal,
       subtotal,
       discountTotal,
+      shippingWaived,
       adjustmentTotal,
       shippingTotal,
       taxTotal,
@@ -456,7 +507,9 @@ function rebuildDiscount(value: unknown, m: (v: unknown) => Money): CodeDiscount
   const label = String(raw.label);
   return raw.kind === 'fixed_amount'
     ? { code, label, kind: 'fixed_amount', amount: m(raw.amount) }
-    : { code, label, kind: 'percent', percentBps: Number(raw.percentBps) };
+    : raw.kind === 'free_shipping'
+      ? { code, label, kind: 'free_shipping', cap: raw.cap == null ? null : m(raw.cap) }
+      : { code, label, kind: 'percent', percentBps: Number(raw.percentBps) };
 }
 
 /**
@@ -550,8 +603,38 @@ export function parseFrozenTotals(value: unknown): FrozenTotals | null {
        * no code was applied. Rebuilt through `m()` on the `fixed_amount` arm so
        * a corrupted amount is refused at this boundary like every other. */
       discount: rebuildDiscount(raw.discount, m),
+      /* THE SAME SEAM, ONE FEATURE LATER (spec 2026-09-06). Absent on every
+         payload frozen before add-ons existed, and "no add-ons" is what those
+         meant. Each amount goes back through m() so a corrupt row is refused. */
+      addOns: Array.isArray(raw.addOns)
+        ? (raw.addOns as unknown[]).map((entry) => {
+            const addOn = entry as Record<string, unknown>;
+            const amount = m(addOn.amount);
+            /* AND AGAIN, ONE FEATURE LATER STILL (migration 0960). Every
+               payload frozen between 2026-09-06 and now carries an add-on with
+               no `unitAmount`, no `units` and no `basis`, and every one of them
+               meant "once, for the whole order" — so that is what an absent key
+               reads as. A strict read here would make each of those orders
+               render as corrupt, which is the same mistake this seam has now
+               been asked not to make three times. */
+            const units = typeof addOn.units === 'number' && addOn.units > 0 ? Math.floor(addOn.units) : 1;
+            return {
+              id: String(addOn.id),
+              title: String(addOn.title),
+              mode:
+                addOn.mode === 'included' ? 'included' : addOn.mode === 'removed' ? 'removed' : 'chosen',
+              listPrice: m(addOn.listPrice),
+              unitAmount: addOn.unitAmount === undefined ? amount : m(addOn.unitAmount),
+              units,
+              basis: addOn.basis === 'item' ? 'item' : 'order',
+              amount,
+            } satisfies FrozenAddOn;
+          })
+        : [],
+      addOnTotal: raw.addOnTotal === undefined ? zero(currency) : m(raw.addOnTotal),
       subtotal: m(raw.subtotal),
       discountTotal: raw.discountTotal === undefined ? zero(currency) : m(raw.discountTotal),
+      shippingWaived: raw.shippingWaived === undefined ? zero(currency) : m(raw.shippingWaived),
       adjustmentTotal: m(raw.adjustmentTotal),
       shippingTotal: m(raw.shippingTotal),
       taxTotal: m(raw.taxTotal),

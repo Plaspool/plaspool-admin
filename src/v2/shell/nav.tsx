@@ -6,6 +6,7 @@ import {
   Mail,
   Megaphone,
   Package,
+  Recycle,
   Settings,
   ShoppingBag,
   TicketPercent,
@@ -48,9 +49,19 @@ export const NAV: NavEntry[] = [
     to: '/orders',
     label: 'Orders',
     icon: <ShoppingBag />,
+    children: [{ to: '/orders/delivery', label: 'Delivery areas' }],
+  },
+  /* Returned items are their own section, not a corner of Orders: the queue is
+     the root, and the three children are the analytics, the money, and the map
+     of where a driver collects. Beside Orders because that is who works it. */
+  {
+    to: '/spools',
+    label: 'Spools',
+    icon: <Recycle />,
     children: [
-      { to: '/orders/returns', label: 'Returns' },
-      { to: '/orders/delivery', label: 'Delivery areas' },
+      { to: '/spools/analytics', label: 'Analytics' },
+      { to: '/spools/rates', label: 'Points and costs' },
+      { to: '/spools/areas', label: 'Where we collect' },
     ],
   },
   {
@@ -59,11 +70,17 @@ export const NAV: NavEntry[] = [
     icon: <Package />,
     children: [
       { to: '/products/categories', label: 'Categories' },
+      { to: '/products/add-ons', label: 'Add-ons' },
       { to: '/products/inventory', label: 'Inventory' },
       { to: '/products/reviews', label: 'Reviews' },
     ],
   },
-  { to: '/customers', label: 'Customers', icon: <Users /> },
+  {
+    to: '/customers',
+    label: 'Customers',
+    icon: <Users />,
+    children: [{ to: '/customers/not-bought', label: 'Not bought yet' }],
+  },
   { to: '/discounts', label: 'Discounts', icon: <TicketPercent /> },
   {
     to: '/content',
@@ -73,6 +90,7 @@ export const NAV: NavEntry[] = [
       { to: '/content/posts', label: 'Blog posts' },
       { to: '/content/featured', label: 'Featured' },
       { to: '/content/banners', label: 'Banners' },
+      { to: '/content/audiences', label: 'Audiences' },
     ],
   },
   { to: '/marketing', label: 'Marketing', icon: <Megaphone /> },
@@ -102,6 +120,9 @@ export const NAV_FOOT: NavEntry[] = [
     icon: <Settings />,
     children: [
       { to: '/settings/shipping', label: 'Shipping' },
+      { to: '/settings/delivery-courier', label: 'Delivery courier' },
+      { to: '/settings/mystery-box', label: 'Mystery box' },
+      { to: '/settings/notifications', label: 'Notifications' },
       { to: '/settings/team', label: 'Team' },
       { to: '/settings/writing', label: 'Writing' },
     ],

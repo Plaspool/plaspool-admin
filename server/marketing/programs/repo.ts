@@ -196,7 +196,7 @@ function rowToProgram(row: Record<string, unknown>): Program {
     /*
      * `Number`, and the reason is the driver divergence `server/test/harness.ts`
      * pins: `sum()` over an integer and `count(*)` are both int8, which PGlite
-     * hands back as a number and `@neondatabase/serverless` as a STRING. Left
+     * hands back as a number and `postgres-js` as a STRING. Left
      * alone, `awardedTotal` would be `"35"` in production and the UI's
      * `.toLocaleString()` would render it, silently, as a string that sorts
      * wrong. `toEpochMs` would be the wrong function for a value that is not a

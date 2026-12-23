@@ -1,29 +1,60 @@
-import { useMemo, useState } from 'react';
-import { useParams } from 'react-router-dom';
-import { Ban, Check, CreditCard, PackageCheck, Receipt, Truck, Undo2 } from 'lucide-react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
+import { useLocation, useParams } from 'react-router-dom';
+import { Ban, Check, CreditCard, PackageCheck, Pencil, Receipt, Truck, Undo2 } from 'lucide-react';
 import {
   moneyRefusalMessage,
   parseRefund,
   shopApi,
   type CancelRefundChoice,
+  type ManualOrderRevision,
+  type ManualOrderStock,
+  type ShopCourierProvider,
   type ShopEmailIntent,
+  type ShopBoxFill,
+  type ShopBoxLine,
   type ShopFulfillment,
   type ShopOrderDetail,
   type ShopOrderLine,
+  type ShopRestockChoice,
   type ShopTimelineEntry,
+  type ShopUnconfirmedRefund,
 } from '../../data/api-shop';
+import { ApiError } from '../../data/errors';
 import { getSession } from '../../data/session';
 import { useAsync } from '../lib/useAsync';
 import { dateTime, humanise, money, orderTone } from '../lib/format';
 import { PageHeader } from '../ui/Page';
-import { Badge, Banner, Button } from '../ui/primitives';
+import { Badge, Banner, Button, ButtonLink } from '../ui/primitives';
 import { Card } from '../ui/Card';
 import { Defs, type DefRow } from '../ui/Defs';
-import { AffixField, Radio, TextField } from '../ui/Field';
+import { Checkbox, MoneyField, Radio, TextField } from '../ui/Field';
+import { BoxFillModal } from './BoxFillModal';
 import { MenuItem, MenuSeparator } from '../ui/Menu';
 import { Modal } from '../ui/Modal';
 import { Timeline, type TimelineEvent } from '../ui/Timeline';
 import { useToast } from '../ui/Toast';
+import { CourierDialog, describeCourierError } from './CourierDialog';
+import { COURIER_COPY, canBook, courierStateBadge } from './courier-copy';
+import {
+  dayLabel,
+  diffSnapshots,
+  orderStatusLabel,
+  paymentMethodLabel,
+  revisionHeadline,
+  salesChannelLabel,
+  STALE_ORDER,
+  stockReason,
+} from './manual-order-copy';
+import { countryName } from './countries';
+import { ReviewLinkCard } from './ReviewLinkCard';
+import {
+  RESOLVE_REFUND_COPY,
+  describeRefundError,
+  describeResolveError,
+  gatewayName,
+  heldRefundNote,
+  refundFailureOf,
+} from './payment-copy';
 import { isAdminRole } from '../../../shared/roles';
 
 /**
@@ -49,12 +80,28 @@ function optionLabel(values: Record<string, string>): string | null {
 function addressLines(addr: Record<string, unknown> | null | undefined): string[] {
   if (!addr) return [];
   const pick = (k: string) => (typeof addr[k] === 'string' && addr[k] ? String(addr[k]) : null);
+  /*
+   * WHAT THE COURIER WAS TOLD, WHEN IT IS NOT WHAT THE CUSTOMER TYPED.
+   *
+   * The shopper picks a routing city off the courier's own list because
+   * Terminal refuses a city that is not on it. Staff chasing a parcel need to
+   * see the zone it actually went out under — otherwise a waybill saying
+   * Maitama for an order that says Gwarinpa is a mystery this screen cannot
+   * resolve.
+   *
+   * ONLY WHEN IT DIFFERS, and quietly. On most orders the two are the same
+   * string or there is no zone at all (every order placed before migration
+   * 1020), and a line repeating the city back would be noise on every one of
+   * them. The customer's own city keeps its usual place above.
+   */
+  const routing = pick('routingCity');
   const lines = [
     pick('name') ?? pick('fullName'),
     pick('phone'),
     pick('line1') ?? pick('address1') ?? pick('street'),
     pick('line2') ?? pick('address2'),
     [pick('district'), pick('city')].filter(Boolean).join(', ') || null,
+    routing && routing !== pick('city') ? `${routing} · courier zone` : null,
     [pick('region') ?? pick('state'), pick('postalCode') ?? pick('postcode')]
       .filter(Boolean)
       .join(' ') || null,
@@ -95,15 +142,44 @@ function firstParcel(
   return null;
 }
 
+/**
+ * MYSTERY BOXES (migration 1220). Whether a filled box is still free to go in a
+ * parcel: in none yet, or only in one that was cancelled. The server's parcel
+ * guard uses the same rule; this copy only shapes the screen.
+ */
+function boxIsFree(fill: ShopBoxFill, fulfillments: ShopFulfillment[]): boolean {
+  if (fill.fulfillmentId === null) return true;
+  return fulfillments.find((f) => f.id === fill.fulfillmentId)?.status === 'cancelled';
+}
+
+/**
+ * How many units of a line can go in a parcel NOW. An ordinary line: whatever
+ * has not been sent. A box line: only its filled boxes not already in a live
+ * parcel, because an empty box cannot be sent.
+ */
+function sendableUnits(
+  line: ShopOrderLine,
+  fulfillments: ShopFulfillment[],
+  boxLines: ShopBoxLine[],
+  boxFills: ShopBoxFill[],
+): number {
+  const remaining = line.qty - line.fulfilledQty;
+  if (!boxLines.some((b) => b.orderLineId === line.id)) return remaining;
+  const free = boxFills.filter((f) => f.orderLineId === line.id && boxIsFree(f, fulfillments)).length;
+  return Math.max(0, Math.min(remaining, free));
+}
+
 function deriveNextStep(
   order: ShopOrderDetail['order'],
   lines: ShopOrderLine[],
   fulfillments: ShopFulfillment[],
+  boxLines: ShopBoxLine[] = [],
+  boxFills: ShopBoxFill[] = [],
 ): NextStep {
   if (order.status === 'pending') return { kind: 'awaiting' };
   if (order.status === 'cancelled' || order.status === 'refunded') return { kind: 'settled' };
 
-  const remainder = lines.reduce((n, l) => n + (l.qty - l.fulfilledQty), 0);
+  const remainder = lines.reduce((n, l) => n + sendableUnits(l, fulfillments, boxLines, boxFills), 0);
   if ((order.status === 'paid' || order.status === 'partially_refunded') && remainder > 0) {
     return { kind: 'fulfil' };
   }
@@ -128,7 +204,7 @@ function timelineEvent(entry: ShopTimelineEntry): TimelineEvent {
     id: entry.id,
     tone,
     message: entry.message,
-    meta: `${dateTime(entry.occurredAt)}${entry.actorId ? ` · ${entry.actorId}` : ''}`,
+    meta: `${dateTime(entry.occurredAt)}${entry.actorName || entry.actorId ? ` · ${entry.actorName || entry.actorId}` : ''}`,
   };
 }
 
@@ -140,7 +216,62 @@ export default function OrderDetail() {
     [id],
   );
 
-  const [modal, setModal] = useState<'none' | 'fulfil' | 'cancel' | 'refund'>('none');
+  /* WHICH COURIER IS SWITCHED ON — a SEPARATE, failure-tolerant read. This
+     screen is worked by roles that do not hold the settings domain, and the
+     order must never fail to load because the courier question could not be
+     answered: anything but a clean answer reads as By hand, which is the
+     screen exactly as it was before couriers existed. */
+  const [courier, setCourier] = useState<ShopCourierProvider>({ provider: 'manual', label: 'By hand' });
+  useEffect(() => {
+    const controller = new AbortController();
+    shopApi
+      .getCourierProvider(controller.signal)
+      .then((c) => setCourier(c))
+      .catch(() => setCourier({ provider: 'manual', label: 'By hand' }));
+    return () => controller.abort();
+  }, [id]);
+
+  /* A MANUAL ORDER'S EDIT HISTORY — read only for a manual order, and again
+     after every save or void (the revision moves). Failure-tolerant like the
+     courier read: the order itself must load whatever this says. */
+  const manualRevision =
+    data?.order.source === 'manual' ? data.order.revision : null;
+  const [revisions, setRevisions] = useState<ManualOrderRevision[] | null>(null);
+  const [revisionsError, setRevisionsError] = useState(false);
+  useEffect(() => {
+    if (manualRevision === null || !id) return;
+    const controller = new AbortController();
+    setRevisionsError(false);
+    shopApi
+      .listOrderRevisions(id, controller.signal)
+      .then((items) => setRevisions(items))
+      .catch((cause: unknown) => {
+        if (cause instanceof DOMException && cause.name === 'AbortError') return;
+        setRevisionsError(true);
+      });
+    return () => controller.abort();
+  }, [id, manualRevision]);
+
+  /* Lines a save could not take out of stock, handed over by the form. The
+     order was saved; this is the one moment to say what still needs doing. */
+  const location = useLocation();
+  const stockFailed =
+    (location.state as { stockFailed?: ManualOrderStock['failed'] } | null)?.stockFailed ?? [];
+
+  const [modal, setModal] = useState<'none' | 'fulfil' | 'cancel' | 'refund' | 'void'>('none');
+  /* Migration 1220. The mystery box being filled, if any. */
+  const [filling, setFilling] = useState<{ lineId: string; boxNo: number } | null>(null);
+  /* A refund nobody could confirm, and what the owner is about to say happened to it. */
+  const [resolving, setResolving] = useState<{
+    refund: ShopUnconfirmedRefund;
+    outcome: 'sent' | 'not_sent';
+  } | null>(null);
+  /** Booking a courier for ONE parcel, so it carries which parcel — the same
+   *  shape and the same reason as the ship dialog below. */
+  const [courierDialog, setCourierDialog] = useState<{
+    parcel: ShopFulfillment;
+    index: number;
+  } | null>(null);
   /** The ship dialog carries a payload — WHICH parcel, and whether the confirm
    *  transitions it or only saves details — so it is state of its own rather
    *  than a fifth arm of `modal`. */
@@ -149,6 +280,8 @@ export default function OrderDetail() {
     index: number;
     mode: 'ship' | 'details';
   } | null>(null);
+  /** Asking the gateway whether this payment went through. */
+  const [checkingPayment, setCheckingPayment] = useState(false);
 
   if (error) {
     return (
@@ -166,7 +299,31 @@ export default function OrderDetail() {
   const { order, lines, fulfillments, timeline, emails, payment } = data;
   const currency = order.currency;
   const itemCount = lines.reduce((n, l) => n + l.qty, 0);
+  /* Migration 1220. Which lines are mystery boxes, and what is in the filled ones.
+     Both absent on a response from before boxes existed. */
+  const boxLines = data.boxLines ?? [];
+  const boxFills = data.boxFills ?? [];
+  const boxPaid = order.status === 'paid' || order.status === 'partially_refunded';
+  const emptyBoxes = boxPaid
+    ? boxLines.flatMap((b) => {
+        const line = lines.find((l) => l.id === b.orderLineId);
+        if (!line) return [];
+        return Array.from({ length: line.qty }, (_, i) => i + 1)
+          .filter((n) => !boxFills.some((f) => f.orderLineId === line.id && f.boxNo === n))
+          .map((boxNo) => ({ line, boxNo }));
+      })
+    : [];
+  const onlyOneBoxLine = boxLines.length === 1;
   const unfulfilled = lines.some((l) => l.fulfilledQty < l.qty);
+
+  /* A SALE RECORDED BY HAND. It arrives already sent out and paid, has no
+     checkout, no parcels and no payment intent — so the parcel, send-out,
+     refund and cancel controls have nothing to act on, and it gets Edit and
+     Void instead. Every branch below is keyed on this, and an online order
+     (including one from before `source` existed) renders exactly as it did. */
+  const isManual = order.source === 'manual';
+  const voided = isManual && order.status === 'cancelled';
+  const manual = isManual ? (data.manual ?? null) : null;
 
   /* Cancel and refund are OWNER-ONLY at the server; a writer gets no dead
      menu items to click into a 403. */
@@ -176,11 +333,20 @@ export default function OrderDetail() {
   const isOwner = 'user' in session && session.user != null && isAdminRole(session.user.role);
 
   const canFulfil =
-    (order.status === 'paid' || order.status === 'partially_refunded') && unfulfilled;
-  const canCancel = isOwner && (order.status === 'pending' || order.status === 'paid');
+    !isManual && (order.status === 'paid' || order.status === 'partially_refunded') && unfulfilled;
+  const canCancel =
+    !isManual && isOwner && (order.status === 'pending' || order.status === 'paid');
   const intentId = payment?.intentId ?? order.paymentIntentId;
-  const refundable = order.grandTotal - order.refundedTotal;
+  /* The gateway THIS payment went through — a refund goes back the same way. */
+  const gateway = gatewayName(payment?.provider);
+  /* Refunds nobody could confirm hold their amount (owner's rule, 2026-09-15).
+     The order's own total only counts settled ones, so the held money is taken
+     off here too — offering it again is a refund the server must refuse. */
+  const heldRefunds = payment?.unconfirmedRefunds ?? [];
+  const refundable =
+    order.grandTotal - order.refundedTotal - heldRefunds.reduce((sum, r) => sum + r.amount, 0);
   const canRefund =
+    !isManual &&
     isOwner &&
     Boolean(intentId) &&
     refundable > 0 &&
@@ -216,7 +382,56 @@ export default function OrderDetail() {
     }
   }
 
-  const nextStep = deriveNextStep(order, lines, fulfillments);
+  /**
+   * ASK THE GATEWAY WHETHER THIS PAYMENT WENT THROUGH.
+   *
+   * THE SITUATION IT IS FOR is one the admin cannot otherwise show: the gateway's
+   * dashboard says paid and this screen says Waiting for payment. That is a lost
+   * webhook, and nothing here looks broken — there is no failed event to retry,
+   * no stuck email, nothing red. So the banner that used to end "Nothing to do
+   * here yet" now carries this, because there is something to do.
+   *
+   * IT REPORTS THE GATEWAY'S ANSWER, whatever it is. "Nothing changed" is a real
+   * and useful outcome — it tells the operator the money is genuinely not there
+   * and the problem is somewhere else — so it gets a toast of its own rather than
+   * a silent reload that reads as a click that did not land.
+   */
+  async function checkPayment() {
+    if (!intentId) return;
+    setCheckingPayment(true);
+    try {
+      const res = await shopApi.refreshPaymentStatus(intentId);
+      const who = gatewayName(res.gateway) ?? 'The gateway';
+      if (res.anomaly) {
+        /* A capture refused for the wrong amount or currency. Never reported as
+           success: the money is not counted and somebody has to look. */
+        toast.show(
+          `${who} took a payment that doesn’t match this order. Nothing was applied — check the payment before sending anything out.`,
+          'critical',
+        );
+      } else if (!res.asked) {
+        toast.show(`This payment never reached ${who}, so there’s nothing to check.`);
+      } else if (res.changed) {
+        toast.show(
+          res.gatewayStatus === 'captured'
+            ? `${who} says this was paid. The order is up to date now.`
+            : `${who} says this is ${humanise(res.status).toLowerCase()}. The order is up to date now.`,
+        );
+      } else {
+        toast.show(`Nothing new — ${who} still says it hasn’t been paid.`);
+      }
+      reload();
+    } catch (cause) {
+      toast.show(
+        cause instanceof Error && cause.message ? cause.message : 'Something went wrong.',
+        'critical',
+      );
+    } finally {
+      setCheckingPayment(false);
+    }
+  }
+
+  const nextStep = deriveNextStep(order, lines, fulfillments, boxLines, boxFills);
 
   /** The FIRST item of More actions, always present: it names the next
    *  lifecycle move and runs it — or says honestly that there is none. */
@@ -265,8 +480,58 @@ export default function OrderDetail() {
     }
   }
 
+  /** A manual order's header: Edit on the row, Void behind More actions —
+   *  and nothing at all once it is void, because nothing is left to do. */
+  const manualHeader = isManual
+    ? {
+        titleBadge: (
+          <>
+            <Badge tone={orderTone(order.status)}>{orderStatusLabel(order)}</Badge>
+            <Badge dot={false}>Manual</Badge>
+          </>
+        ),
+        subtitle: [`Sold ${dayLabel(order.paidAt ?? order.placedAt)}`, manual?.customer?.name, order.email]
+          .filter(Boolean)
+          .join(' · '),
+        actions: voided ? undefined : (
+          <ButtonLink to={`/orders/${order.id}/edit`} size="lg">
+            <Pencil aria-hidden="true" />
+            Edit
+          </ButtonLink>
+        ),
+        /* Void is owner-grade at the server (`requireAdmin`), like cancel —
+           a writer gets no menu item to click into a 403. */
+        menu: voided || !isOwner
+          ? undefined
+          : (close: () => void) => (
+              <MenuItem
+                critical
+                icon={<Ban aria-hidden="true" />}
+                onSelect={() => {
+                  close();
+                  setModal('void');
+                }}
+              >
+                Void order…
+              </MenuItem>
+            ),
+      }
+    : null;
+
   return (
     <div className="page">
+      {manualHeader ? (
+        <PageHeader
+          icon={<Receipt />}
+          title={order.orderNumber}
+          titleBadge={manualHeader.titleBadge}
+          subtitle={manualHeader.subtitle}
+          backTo="/orders"
+          backLabel="Orders"
+          actions={manualHeader.actions}
+          menu={manualHeader.menu}
+        />
+      ) : (
       <PageHeader
         icon={<Receipt />}
         title={order.orderNumber}
@@ -313,11 +578,95 @@ export default function OrderDetail() {
           </>
         )}
       />
+      )}
+
+      {voided ? (
+        <Banner tone="warn" title="This order was voided">
+          It no longer counts as a sale.
+          {manual?.stockTaken ? ' The items it took out of stock were put back.' : ''}
+        </Banner>
+      ) : null}
+
+      {stockFailed.length > 0 ? (
+        <Banner tone="warn" title="Some items weren’t taken out of stock">
+          The order is saved, but the stock count didn’t change for{' '}
+          {stockFailed.map((f) => `${f.sku} (${stockReason(f.reason)})`).join(', ')}
+          . Check {stockFailed.length === 1 ? 'it' : 'them'} in Inventory.
+        </Banner>
+      ) : null}
 
       {order.status === 'pending' ? (
-        <Banner tone="warn" title="Waiting for payment">
-          The customer reached checkout but the money hasn’t arrived yet. This updates on its own
-          once Paystack confirms. Nothing to do here yet.
+        <Banner
+          tone="warn"
+          title="Waiting for payment"
+          action={
+            /* OWNER-GRADE ONLY, mirroring the server's `requireAdmin()` on the
+               route — the same reason cancel and refund are gated above: a writer
+               gets no button that only leads to a 403. And only with an intent to
+               ask about; a checkout that never reached a gateway has no
+               reference, which the server would answer honestly and the operator
+               would read as a broken button. */
+            isOwner && intentId ? (
+              <Button busy={checkingPayment} onClick={() => void checkPayment()}>
+                Refresh status
+              </Button>
+            ) : undefined
+          }
+        >
+          The customer reached checkout but the money hasn’t arrived yet. This updates on its own once{' '}
+          {gateway ? `${gateway} confirms` : 'the payment is confirmed'}.
+          {isOwner && intentId
+            ? ` If ${gateway ?? 'the gateway'} already shows it as paid, Refresh status asks ${gateway ? 'them' : 'the gateway'} directly.`
+            : ''}
+        </Banner>
+      ) : null}
+
+      {heldRefunds.map((held) => (
+        <Banner
+          key={held.id}
+          tone="warn"
+          title="Refund not confirmed"
+          action={
+            isOwner ? (
+              <div className="row" style={{ gap: 'var(--s2)', flexWrap: 'wrap' }}>
+                <Button onClick={() => setResolving({ refund: held, outcome: 'sent' })}>It went through</Button>
+                <Button onClick={() => setResolving({ refund: held, outcome: 'not_sent' })}>
+                  It didn’t go through
+                </Button>
+              </div>
+            ) : undefined
+          }
+        >
+          {heldRefundNote(gateway, money(held.amount, held.currency), dateTime(held.createdAt))}
+        </Banner>
+      ))}
+
+      {boxPaid && data.boxShortAt && emptyBoxes.length > 0 ? (
+        <Banner tone="critical" title="The shop couldn’t fill this mystery box by itself">
+          {`There wasn’t enough on the mystery box list on ${dateTime(data.boxShortAt)}. Fill it by hand below, or cancel and refund the order.`}
+        </Banner>
+      ) : null}
+
+      {emptyBoxes.length > 0 ? (
+        <Banner
+          tone="warn"
+          title={
+            onlyOneBoxLine
+              ? `Box ${emptyBoxes[0].boxNo} needs filling before it can go in a parcel`
+              : `${emptyBoxes[0].line.title}, box ${emptyBoxes[0].boxNo}, needs filling before it can go in a parcel`
+          }
+          action={
+            <Button
+              tone="primary"
+              onClick={() => setFilling({ lineId: emptyBoxes[0].line.id, boxNo: emptyBoxes[0].boxNo })}
+            >
+              {`Fill box ${emptyBoxes[0].boxNo}`}
+            </Button>
+          }
+        >
+          {emptyBoxes.length === 1
+            ? 'Everything else on this order can be sent out now. The box’s items leave stock when you save its contents.'
+            : `${emptyBoxes.length} boxes are empty. Everything else on this order can be sent out now.`}
         </Banner>
       ) : null}
 
@@ -343,14 +692,15 @@ export default function OrderDetail() {
                   <tr>
                     <th scope="col">Item</th>
                     <th scope="col" className="th--num">Qty</th>
-                    <th scope="col">Fulfilled</th>
+                    {isManual ? null : <th scope="col">Fulfilled</th>}
                     <th scope="col" className="th--num">Unit</th>
                     <th scope="col" className="th--num">Total</th>
                   </tr>
                 </thead>
                 <tbody>
                   {lines.map((line) => (
-                    <tr key={line.id}>
+                    <Fragment key={line.id}>
+                    <tr>
                       <td className="cell--primary">
                         <span className="idcell">
                           <span className="idcell__text">
@@ -363,6 +713,7 @@ export default function OrderDetail() {
                         </span>
                       </td>
                       <td className="cell--num">{line.qty}</td>
+                      {isManual ? null : (
                       <td>
                         <Badge
                           tone={
@@ -376,18 +727,90 @@ export default function OrderDetail() {
                           {line.fulfilledQty} of {line.qty}
                         </Badge>
                       </td>
+                      )}
                       <td className="cell--num">{money(line.unitAmount, currency)}</td>
                       <td className="cell--num">
                         <strong className="num">{money(line.lineTotal, currency)}</strong>
                       </td>
                     </tr>
+                    {boxLines.some((b) => b.orderLineId === line.id)
+                      ? Array.from({ length: line.qty }, (_, i) => i + 1).map((boxNo) => {
+                          const fill = boxFills.find((f) => f.orderLineId === line.id && f.boxNo === boxNo);
+                          const label = onlyOneBoxLine ? `box ${boxNo}` : `box ${boxNo} of ${line.title}`;
+                          return (
+                            <tr key={`${line.id}-box-${boxNo}`} className="tr--box">
+                              <td colSpan={isManual ? 3 : 4}>
+                                <span className="idcell">
+                                  <span className="idcell__text">
+                                    <span className="idcell__title">Box {boxNo}</span>
+                                    <span className="idcell__meta">
+                                      {fill
+                                        ? fill.items.map((it) => it.title).join(', ')
+                                        : 'Not filled yet'}
+                                    </span>
+                                  </span>
+                                </span>
+                              </td>
+                              <td className="cell--num">
+                                {!boxPaid ? null : !fill ? (
+                                  <Button aria-label={`Fill ${label}`} onClick={() => setFilling({ lineId: line.id, boxNo })}>
+                                    Fill box
+                                  </Button>
+                                ) : boxIsFree(fill, fulfillments) ? (
+                                  <Button tone="plain" aria-label={`Change ${label}`} onClick={() => setFilling({ lineId: line.id, boxNo })}>
+                                    Change
+                                  </Button>
+                                ) : (
+                                  <Badge tone="ok">In a parcel</Badge>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      : null}
+                    </Fragment>
                   ))}
                 </tbody>
               </table>
             </div>
           </section>
 
+          {/* ── add-ons ───────────────────────────────────────────────── */}
+          {(data.addOns ?? []).length > 0 ? (
+            <Card title="Add-ons">
+              <ul style={{ display: 'flex', flexDirection: 'column', gap: 'var(--s2)' }}>
+                {(data.addOns ?? []).map((a) => (
+                  <li
+                    key={a.id}
+                    style={{ display: 'flex', justifyContent: 'space-between', gap: 'var(--s3)' }}
+                  >
+                    <span>
+                      {a.title}
+                      {/* A packer has to know a box was taken OUT, and how many.
+                          The money alone does not say it — a minus is easy to
+                          read past, and ₦0 beside “Included” says nothing about
+                          how many went in. */}
+                      {a.mode === 'removed' ? <span className="muted"> · taken out</span> : null}
+                      {a.units > 1 ? <span className="muted"> · {a.units} × {money(Math.abs(a.unitAmount), a.currency)}</span> : null}
+                    </span>
+                    <span className="num">
+                      {a.mode !== 'removed' && a.amount === 0 ? 'Included' : money(a.amount, a.currency)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          ) : null}
+
+          {/* ── a manual order's edit history ─────────────────────────── */}
+          {isManual ? (
+            <EditHistory revisions={revisions} failed={revisionsError} currency={currency} />
+          ) : null}
+
           {/* ── fulfilments ───────────────────────────────────────────── */}
+          {/* A manual order is recorded already sent out and never gets a
+              parcel, so the card would only ever say "Nothing packed yet". */}
+          {isManual && fulfillments.length === 0 ? null : (
           <Card title="Parcels">
             {fulfillments.length === 0 ? (
               <p className="muted" style={{ fontSize: 'var(--t-md)' }}>
@@ -402,6 +825,8 @@ export default function OrderDetail() {
                     index={i + 1}
                     fulfillment={f}
                     lines={lines}
+                    courier={courier}
+                    onBook={() => setCourierDialog({ parcel: f, index: i + 1 })}
                     onShip={() => setShipDialog({ parcel: f, index: i + 1, mode: 'ship' })}
                     onEditTracking={() =>
                       setShipDialog({ parcel: f, index: i + 1, mode: 'details' })
@@ -412,8 +837,10 @@ export default function OrderDetail() {
               </div>
             )}
           </Card>
+          )}
 
           {/* ── emails ────────────────────────────────────────────────── */}
+          {isManual && emails.length === 0 ? null : (
           <Card title="Emails">
             {emails.length === 0 ? (
               <p className="muted" style={{ fontSize: 'var(--t-md)' }}>
@@ -427,6 +854,7 @@ export default function OrderDetail() {
               </div>
             )}
           </Card>
+          )}
 
           {/* ── timeline ──────────────────────────────────────────────── */}
           <Card title="History">
@@ -440,6 +868,9 @@ export default function OrderDetail() {
           </Card>
         </div>
 
+        {isManual ? (
+          <ManualRail detail={data} itemCount={itemCount} />
+        ) : (
         <aside className="form2__side">
           <Card title="Customer">
             <Defs
@@ -457,6 +888,8 @@ export default function OrderDetail() {
             ) : null}
           </Card>
 
+          <ReviewLinkCard orderId={order.id} status={order.status} />
+
           <Card title="Payment">
             <Defs
               rows={[
@@ -465,6 +898,9 @@ export default function OrderDetail() {
                   value: <span className="num">{money(order.subtotal, currency)}</span>,
                 },
                 { label: 'Delivery', value: <span className="num">{money(order.shippingTotal, currency)}</span> },
+                ...((order.addOnTotal ?? 0) > 0
+                  ? [{ label: 'Add-ons', value: <span className="num">{money(order.addOnTotal, currency)}</span> } satisfies DefRow]
+                  : []),
                 { label: 'Tax', value: <span className="num">{money(order.taxTotal, currency)}</span> },
                 {
                   label: 'Total',
@@ -491,6 +927,7 @@ export default function OrderDetail() {
             {payment ? (
               <div className="row" style={{ gap: 'var(--s2)', flexWrap: 'wrap' }}>
                 <CreditCard aria-hidden="true" style={{ width: 15, height: 15, color: 'var(--ink-sub)' }} />
+                {gateway ? <span style={{ fontWeight: 'var(--w-medium)' }}>{gateway}</span> : null}
                 <Badge tone={payment.status === 'captured' ? 'ok' : payment.status === 'failed' ? 'critical' : 'info'}>
                   {humanise(payment.status)}
                 </Badge>
@@ -521,21 +958,83 @@ export default function OrderDetail() {
             />
           </Card>
         </aside>
+        )}
       </div>
 
+      {modal === 'void' ? (
+        <VoidModal order={data} onClose={() => setModal('none')} onDone={done} />
+      ) : null}
       {modal === 'fulfil' ? (
-        <FulfilModal orderId={order.id} lines={lines} onClose={() => setModal('none')} onDone={done} />
+        <FulfilModal
+          orderId={order.id}
+          lines={lines}
+          courier={courier}
+          sendable={(l) => sendableUnits(l, fulfillments, boxLines, boxFills)}
+          onClose={() => setModal('none')}
+          onDone={done}
+        />
       ) : null}
       {modal === 'cancel' ? (
         <CancelModal order={data} onClose={() => setModal('none')} onDone={done} />
       ) : null}
+      {filling
+        ? (() => {
+            const line = lines.find((l) => l.id === filling.lineId);
+            const spec = boxLines.find((b) => b.orderLineId === filling.lineId);
+            if (!line || !spec) return null;
+            return (
+              <BoxFillModal
+                target={{
+                  kind: 'order',
+                  orderId: order.id,
+                  line,
+                  boxNo: filling.boxNo,
+                  existing:
+                    boxFills.find((f) => f.orderLineId === filling.lineId && f.boxNo === filling.boxNo) ?? null,
+                }}
+                itemCount={spec.itemCount ?? 1}
+                onClose={() => setFilling(null)}
+                onDone={() => {
+                  setFilling(null);
+                  reload();
+                }}
+              />
+            );
+          })()
+        : null}
       {modal === 'refund' && intentId ? (
         <RefundModal
           intentId={intentId}
+          gateway={gateway}
           currency={currency}
           maxMinor={refundable}
           onClose={() => setModal('none')}
           onDone={done}
+        />
+      ) : null}
+      {resolving ? (
+        <ResolveRefundModal
+          refund={resolving.refund}
+          outcome={resolving.outcome}
+          gateway={gateway}
+          onClose={() => setResolving(null)}
+          onDone={() => {
+            setResolving(null);
+            reload();
+          }}
+        />
+      ) : null}
+      {courierDialog ? (
+        <CourierDialog
+          parcel={courierDialog.parcel}
+          index={courierDialog.index}
+          order={order}
+          providerLabel={courier.label}
+          onClose={() => setCourierDialog(null)}
+          onBooked={() => {
+            setCourierDialog(null);
+            reload();
+          }}
         />
       ) : null}
       {shipDialog ? (
@@ -551,6 +1050,249 @@ export default function OrderDetail() {
         />
       ) : null}
     </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════ MANUAL ORDERS ═══ */
+
+/**
+ * The rail of a sale recorded by hand. Its own component rather than a branch
+ * per row of the online rail: almost every fact differs (no account, no
+ * checkout, no intent; a payment METHOD instead), and an online order must
+ * render exactly as it did before manual orders existed.
+ */
+function ManualRail({ detail, itemCount }: { detail: ShopOrderDetail; itemCount: number }) {
+  const { order } = detail;
+  const manual = detail.manual ?? null;
+  const currency = order.currency;
+  const customer = manual?.customer ?? null;
+  /* No discount figure rides the detail; it is what the parts add up to
+     beyond the total. Never shown when it is nothing. */
+  const discount =
+    order.subtotal + order.shippingTotal + order.taxTotal + (order.addOnTotal ?? 0) - order.grandTotal;
+  /* The stored address carries the buyer's name and phone too (the same keys
+     an online order's does); both already sit in the rows above, so the
+     address block shows only the place. */
+  const addr: Record<string, unknown> = { ...(order.shippingAddress ?? {}) };
+  delete addr.name;
+  delete addr.phone;
+  const countryCode = typeof addr.countryCode === 'string' ? addr.countryCode : null;
+  const shownAddress =
+    countryCode && !addr.country ? { ...addr, country: countryName(countryCode) } : addr;
+  const hasAddress = addressLines(shownAddress).length > 0;
+  const who: DefRow[] = [
+    ...(customer?.name ? [{ label: 'Name', value: customer.name }] : []),
+    ...(customer?.email ? [{ label: 'Email', value: customer.email }] : []),
+    ...(customer?.phone ? [{ label: 'Phone', value: customer.phone }] : []),
+  ];
+  const num = (minor: number) => <span className="num">{money(minor, currency)}</span>;
+
+  return (
+    <aside className="form2__side">
+      <Card title="How it was paid">
+        <Defs
+          rows={[
+            { label: 'Paid by', value: paymentMethodLabel(manual?.paymentMethod) },
+            {
+              label: 'Reference',
+              value: manual?.paymentReference ? (
+                <span className="mono">{manual.paymentReference}</span>
+              ) : (
+                '—'
+              ),
+            },
+            { label: 'Came from', value: salesChannelLabel(manual?.salesChannel) },
+            {
+              label: 'Stock',
+              value: manual?.stockTaken ? 'Taken out of stock' : 'Not taken out of stock',
+            },
+          ]}
+        />
+        {manual?.note ? (
+          <div className="stack stack--tight">
+            <span className="field__label">Note</span>
+            <p style={{ fontSize: 'var(--t-md)', lineHeight: 1.55, whiteSpace: 'pre-wrap' }}>
+              {manual.note}
+            </p>
+          </div>
+        ) : null}
+      </Card>
+
+      <Card title="Customer">
+        {who.length > 0 ? (
+          <Defs rows={who} />
+        ) : (
+          <p className="muted" style={{ fontSize: 'var(--t-md)' }}>
+            No customer details recorded.
+          </p>
+        )}
+        {hasAddress ? <AddressBlock label="Delivery address" addr={shownAddress} /> : null}
+      </Card>
+
+      <ReviewLinkCard orderId={order.id} status={order.status} />
+
+      <Card title="Payment">
+        <Defs
+          rows={[
+            {
+              label: `Subtotal · ${itemCount} ${itemCount === 1 ? 'item' : 'items'}`,
+              value: num(order.subtotal),
+            },
+            ...(order.shippingTotal > 0 ? [{ label: 'Delivery', value: num(order.shippingTotal) }] : []),
+            ...(order.taxTotal > 0 ? [{ label: 'Tax', value: num(order.taxTotal) }] : []),
+            ...(discount > 0
+              ? [{ label: 'Discount', value: <span className="num">−{money(discount, currency)}</span> }]
+              : []),
+            { label: 'Total', value: num(order.grandTotal), total: true },
+          ]}
+        />
+        <span className="field__hint">Entered by hand when the sale was recorded.</span>
+      </Card>
+
+      <Card title="Details">
+        <Defs
+          rows={[
+            { label: 'Sold', value: dayLabel(order.paidAt ?? order.placedAt) },
+            { label: 'Recorded', value: dateTime(order.placedAt) },
+            ...(order.cancelledAt !== null ? [{ label: 'Voided', value: dateTime(order.cancelledAt) }] : []),
+          ]}
+        />
+      </Card>
+    </aside>
+  );
+}
+
+/**
+ * Every saved state of a manual order, newest first, each with what changed
+ * against the one before it. The oldest entry is the order being recorded, and
+ * has nothing before it to compare with.
+ */
+function EditHistory({
+  revisions,
+  failed,
+  currency,
+}: {
+  revisions: ManualOrderRevision[] | null;
+  failed: boolean;
+  currency: string;
+}) {
+  const quiet = { fontSize: 'var(--t-md)' };
+  return (
+    <Card title="Edit history">
+      {failed ? (
+        <p className="muted" style={quiet}>
+          Couldn’t load the edit history.
+        </p>
+      ) : revisions === null ? (
+        <p className="muted" style={quiet}>
+          Loading the edit history…
+        </p>
+      ) : revisions.length === 0 ? (
+        <p className="muted" style={quiet}>
+          Nothing recorded yet.
+        </p>
+      ) : (
+        <ol className="mo__history">
+          {revisions.map((entry, i) => {
+            const older = revisions[i + 1];
+            const compare = entry.kind !== 'created' && older !== undefined;
+            const changes = compare
+              ? diffSnapshots(older.snapshot ?? {}, entry.snapshot ?? {}, currency)
+              : [];
+            return (
+              <li key={entry.revision}>
+                <div className="mo__history-head">
+                  <strong>{revisionHeadline(entry)}</strong>
+                  <span className="mo__history-when">{dateTime(entry.editedAt)}</span>
+                </div>
+                {compare ? (
+                  changes.length > 0 ? (
+                    <ul className="summary">
+                      {changes.map((change) => (
+                        <li key={change}>{change}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="muted" style={{ fontSize: 'var(--t-sm)' }}>
+                      Saved with no changes.
+                    </p>
+                  )
+                ) : null}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </Card>
+  );
+}
+
+/** Void a manual order — the one way to take a recorded sale back out of the
+ *  figures. Confirmed, because it cannot be edited afterwards. */
+function VoidModal({
+  order: detail,
+  onClose,
+  onDone,
+}: {
+  order: ShopOrderDetail;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const toast = useToast();
+  const { order } = detail;
+  const [reason, setReason] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function commit() {
+    setBusy(true);
+    setError(null);
+    try {
+      await shopApi.voidOrder(order.id, order.revision, reason.trim() || undefined);
+      toast.show(`${order.orderNumber} voided`);
+      onDone();
+    } catch (cause) {
+      setBusy(false);
+      if (cause instanceof ApiError && cause.status === 409) {
+        setError(STALE_ORDER);
+        return;
+      }
+      setError(cause instanceof Error && cause.message ? cause.message : 'Something went wrong.');
+    }
+  }
+
+  return (
+    <Modal
+      title="Void this order?"
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Keep the order</Button>
+          <Button tone="critical" busy={busy} onClick={() => void commit()}>
+            Void order
+          </Button>
+        </>
+      }
+    >
+      <div className="stack">
+        <p style={{ fontSize: 'var(--t-md)', lineHeight: 1.55 }}>
+          It will no longer count as a sale.
+          {detail.manual?.stockTaken ? ' The items it took out of stock go back in.' : ''} A voided
+          order can’t be edited.
+        </p>
+        <TextField
+          label="Reason (optional)"
+          value={reason}
+          maxLength={500}
+          onChange={(e) => setReason(e.target.value)}
+        />
+        {error ? (
+          <span className="field__error" role="alert">
+            {error}
+          </span>
+        ) : null}
+      </div>
+    </Modal>
   );
 }
 
@@ -578,6 +1320,8 @@ function FulfilmentRow({
   index,
   fulfillment,
   lines,
+  courier,
+  onBook,
   onShip,
   onEditTracking,
   onChanged,
@@ -585,6 +1329,11 @@ function FulfilmentRow({
   index: number;
   fulfillment: ShopFulfillment;
   lines: ShopOrderLine[];
+  /** Which courier the shop has switched on. `manual` — including every way
+   *  the question could not be answered — leaves this row exactly as it was. */
+  courier: ShopCourierProvider;
+  /** Open the booking dialog for this parcel. */
+  onBook: () => void;
   /** Open the ship dialog for this parcel — the transition itself, and its
    *  busy state, live there now (the email renders what the dialog confirms). */
   onShip: () => void;
@@ -610,6 +1359,46 @@ function FulfilmentRow({
       return `${fl.qty}× ${line?.title ?? 'item'}`;
     })
     .join(', ');
+
+  /* ── the courier, if one is switched on ─────────────────────────────── */
+  const state = fulfillment.courierState ?? null;
+  const badge = courierStateBadge(state);
+  const courierOn = courier.provider !== 'manual';
+  const bookable = courierOn && fulfillment.status === 'pending' && canBook(state);
+  const P = COURIER_COPY.parcel;
+
+  /** Ask the courier where the parcel is, or call the booking off. Both
+   *  answer with the parcel, and both re-read the order rather than patching
+   *  the row from here: a refresh can also SHIP or DELIVER it server-side.
+   *
+   *  THE FAILURE IS A SENTENCE, NOT A CODE. These two buttons hit the same
+   *  routes the booking dialog does and get the same refusals back —
+   *  `already_shipped`, `provider_rejected`, `provider_error` — and
+   *  `ApiError.message` is the bare code (`src/data/api.ts` passes no
+   *  message), so this toast used to read `provider_rejected` at an operator
+   *  holding a parcel. `describeCourierError` is the dialog's own switch,
+   *  shared rather than copied. */
+  async function courierAction(kind: 'refresh' | 'cancel') {
+    setBusy(kind);
+    try {
+      if (kind === 'refresh') {
+        const res = await shopApi.refreshCourier(fulfillment.id);
+        /* Nothing moved: say so, rather than repeating "status refreshed" over
+           a row that looks exactly like it did before the press. */
+        toast.show(
+          !res.changed && res.transitioned === null ? P.refreshedNoChange : P.refreshed(index),
+        );
+      } else {
+        await shopApi.cancelCourier(fulfillment.id);
+        toast.show(P.courierCancelled(index));
+      }
+      onChanged(false);
+    } catch (cause) {
+      toast.show(describeCourierError(cause, courier.label), 'critical');
+    } finally {
+      setBusy(null);
+    }
+  }
 
   /* Shipping is no longer fired from here — the ship dialog owns it, so the
      carrier/tracking the email renders are confirmed rather than assumed. */
@@ -642,20 +1431,98 @@ function FulfilmentRow({
         <div className="muted" style={{ fontSize: 'var(--t-sm)' }}>
           {fulfillment.carrier ? `${fulfillment.carrier} · ` : ''}
           {fulfillment.trackingNumber ? (
-            <span className="mono">{fulfillment.trackingNumber}</span>
+            /* A courier that gave us somewhere to look makes the number the
+               link; typed-in tracking stays plain text, because a link to
+               nowhere is worse than no link. */
+            fulfillment.trackingUrl ? (
+              <a className="mono" href={fulfillment.trackingUrl} target="_blank" rel="noreferrer">
+                {fulfillment.trackingNumber}
+              </a>
+            ) : (
+              <span className="mono">{fulfillment.trackingNumber}</span>
+            )
           ) : (
             'No tracking'
           )}
+          {fulfillment.labelUrl ? (
+            <>
+              {' · '}
+              <a href={fulfillment.labelUrl} target="_blank" rel="noreferrer">
+                {P.waybill}
+              </a>
+            </>
+          ) : null}
+          {/* THE SHOP'S OWN PAPERWORK, at every status and whether or not a courier
+              ever touched this parcel. Re-printing is the point: a label is drawn
+              from what the parcel weighs and where it is going TODAY, so a box that
+              grew, a slip lost in transit and a parcel booked by hand all come off
+              the same two links. */}
+          {' · '}
+          <a href={shopApi.parcelPdfUrl(fulfillment.id, 'label')} target="_blank" rel="noreferrer">
+            {P.labelPdf}
+          </a>
+          {' · '}
+          <a href={shopApi.parcelPdfUrl(fulfillment.id, 'slip')} target="_blank" rel="noreferrer">
+            {P.slipPdf}
+          </a>
           {' · created '}
           {dateTime(fulfillment.createdAt)}
           {fulfillment.shippedAt ? ` · shipped ${dateTime(fulfillment.shippedAt)}` : ''}
           {fulfillment.deliveredAt ? ` · delivered ${dateTime(fulfillment.deliveredAt)}` : ''}
         </div>
+        {/* The courier's own line, and only for a parcel that HAS one — every
+            field here is absent on a parcel from before couriers shipped. */}
+        {fulfillment.provider ? (
+          <div className="row" style={{ gap: 'var(--s2)', marginTop: 4, flexWrap: 'wrap' }}>
+            {badge ? <Badge tone={badge.tone}>{badge.label}</Badge> : null}
+            {fulfillment.providerStatus && badge && fulfillment.providerStatus !== badge.label ? (
+              <span className="muted" style={{ fontSize: 'var(--t-sm)' }}>
+                {fulfillment.providerStatus}
+              </span>
+            ) : null}
+            {fulfillment.providerCostMinor != null ? (
+              <span className="muted" style={{ fontSize: 'var(--t-sm)' }}>
+                {P.cost(money(fulfillment.providerCostMinor, 'NGN'))}
+              </span>
+            ) : null}
+            {fulfillment.providerLastError ? (
+              <span className="field__error">{P.lastError(fulfillment.providerLastError)}</span>
+            ) : null}
+          </div>
+        ) : null}
       </div>
       <div className="row" style={{ gap: 'var(--s2)' }}>
         {fulfillment.status === 'pending' ? (
           <>
-            <Button onClick={onShip}>Mark shipped</Button>
+            {bookable ? (
+              <Button tone="primary" onClick={onBook}>
+                {state === 'cancelled' || state === 'failed' || state === 'returned'
+                  ? P.bookAgain
+                  : P.book(courier.label)}
+              </Button>
+            ) : null}
+            {courierOn && !bookable && state === 'booked' ? (
+              <>
+                <Button busy={busy === 'refresh'} onClick={() => void courierAction('refresh')}>
+                  {P.refresh}
+                </Button>
+                <Button tone="plain" busy={busy === 'cancel'} onClick={() => void courierAction('cancel')}>
+                  {P.cancelCourier}
+                </Button>
+              </>
+            ) : null}
+            {/* Picked up, on its way, delivered by the courier while the parcel
+                row still says pending: nothing to cancel, everything to re-ask. */}
+            {courierOn && !bookable && state !== null && state !== 'booked' && state !== 'draft' ? (
+              <Button busy={busy === 'refresh'} onClick={() => void courierAction('refresh')}>
+                {P.refresh}
+              </Button>
+            ) : null}
+            {/* Still reachable with a courier on: a pickup nobody webhooked, a
+                parcel somebody carried themselves. */}
+            <Button tone={courierOn ? 'plain' : 'default'} onClick={onShip}>
+              {courierOn ? P.shipByHand : 'Mark shipped'}
+            </Button>
             <Button tone="plain" onClick={onEditTracking}>
               Edit tracking
             </Button>
@@ -664,9 +1531,16 @@ function FulfilmentRow({
             </Button>
           </>
         ) : fulfillment.status === 'shipped' ? (
-          <Button busy={busy === 'delivered'} onClick={() => void move('delivered')}>
-            Mark delivered
-          </Button>
+          <>
+            {fulfillment.provider ? (
+              <Button tone="plain" busy={busy === 'refresh'} onClick={() => void courierAction('refresh')}>
+                {P.refresh}
+              </Button>
+            ) : null}
+            <Button busy={busy === 'delivered'} onClick={() => void move('delivered')}>
+              Mark delivered
+            </Button>
+          </>
         ) : null}
       </div>
     </div>
@@ -794,21 +1668,47 @@ function ShipDialog({
   );
 }
 
+/**
+ * ═══════════════════════════════════════════════════════════════════════════
+ * SEND OUT ITEMS — STEP ONE OF TWO WHEN A COURIER IS SWITCHED ON.
+ *
+ * This modal makes the PARCEL. `Book with <courier>` lives on the parcel's own
+ * row and cannot exist until it does — so an operator with a courier on met
+ * this screen first, saw it asking for a free-text *Carrier* and *Tracking
+ * number*, and reasonably asked whether the booking had gone wrong.
+ *
+ * With a courier on, those two fields are not rendered AT ALL and `null` is
+ * sent for both. Not merely hidden and not defaulted: the courier fills both
+ * columns in itself the moment the parcel is booked, and a value typed here
+ * would be a second, human opinion about which carrier a parcel went with —
+ * on the same row, arriving first, and wrong whenever they disagree.
+ *
+ * By hand keeps the fields exactly as they were: there, they are the only way
+ * those columns ever get filled in.
+ * ═══════════════════════════════════════════════════════════════════════════
+ */
 function FulfilModal({
   orderId,
   lines,
+  courier,
+  sendable,
   onClose,
   onDone,
 }: {
   orderId: string;
   lines: ShopOrderLine[];
+  /** Which courier the shop has switched on — `manual` is the screen as it was. */
+  courier: ShopCourierProvider;
+  /** Units of a line that can go in a parcel now. An empty mystery box cannot (migration 1220). */
+  sendable: (line: ShopOrderLine) => number;
   onClose: () => void;
   onDone: () => void;
 }) {
   const toast = useToast();
-  const open = useMemo(() => lines.filter((l) => l.fulfilledQty < l.qty), [lines]);
+  const courierOn = courier.provider !== 'manual';
+  const open = useMemo(() => lines.filter((l) => sendable(l) > 0), [lines, sendable]);
   const [qty, setQty] = useState<Record<string, string>>(() =>
-    Object.fromEntries(open.map((l) => [l.id, String(l.qty - l.fulfilledQty)])),
+    Object.fromEntries(open.map((l) => [l.id, String(sendable(l))])),
   );
   const [carrier, setCarrier] = useState('');
   const [tracking, setTracking] = useState('');
@@ -819,7 +1719,7 @@ function FulfilModal({
     const picked: { orderLineId: string; qty: number }[] = [];
     for (const line of open) {
       const n = Number(qty[line.id] ?? '0');
-      const remaining = line.qty - line.fulfilledQty;
+      const remaining = sendable(line);
       if (!Number.isInteger(n) || n < 0 || n > remaining) {
         setError(`${line.title}: a whole number between 0 and ${remaining}.`);
         return;
@@ -834,8 +1734,10 @@ function FulfilModal({
     try {
       await shopApi.createFulfillment(orderId, {
         lines: picked,
-        carrier: carrier.trim() || null,
-        trackingNumber: tracking.trim() || null,
+        /* Explicitly null with a courier on, rather than relying on two boxes
+           nobody could have typed into: the booking owns these columns. */
+        carrier: courierOn ? null : carrier.trim() || null,
+        trackingNumber: courierOn ? null : tracking.trim() || null,
       });
       toast.show('Parcel created');
       onDone();
@@ -861,14 +1763,16 @@ function FulfilModal({
     >
       <div className="stack">
         <p className="muted" style={{ fontSize: 'var(--t-md)', lineHeight: 1.5 }}>
-          Sending part of an order is normal. Whatever is left stays open for the next parcel.
+          {courierOn
+            ? COURIER_COPY.parcel.packFirst(courier.label)
+            : 'Sending part of an order is normal. Whatever is left stays open for the next parcel.'}
         </p>
         {open.map((line) => (
           <div key={line.id} className="row" style={{ gap: 'var(--s3)', alignItems: 'center' }}>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: 'var(--t-md)', fontWeight: 'var(--w-medium)' }}>{line.title}</div>
               <div className="muted" style={{ fontSize: 'var(--t-sm)' }}>
-                {line.qty - line.fulfilledQty} of {line.qty} remaining
+                {sendable(line)} of {line.qty} remaining
               </div>
             </div>
             <input
@@ -876,7 +1780,7 @@ function FulfilModal({
               style={{ width: '5rem', textAlign: 'right' }}
               type="number"
               min={0}
-              max={line.qty - line.fulfilledQty}
+              max={sendable(line)}
               step={1}
               aria-label={`Quantity of ${line.title}`}
               value={qty[line.id] ?? '0'}
@@ -887,20 +1791,22 @@ function FulfilModal({
             />
           </div>
         ))}
-        <div className="row" style={{ gap: 'var(--s3)', alignItems: 'flex-start' }}>
-          <div style={{ flex: 1 }}>
-            <TextField label="Carrier" value={carrier} placeholder="Optional" onChange={(e) => setCarrier(e.target.value)} />
+        {courierOn ? null : (
+          <div className="row" style={{ gap: 'var(--s3)', alignItems: 'flex-start' }}>
+            <div style={{ flex: 1 }}>
+              <TextField label="Carrier" value={carrier} placeholder="Optional" onChange={(e) => setCarrier(e.target.value)} />
+            </div>
+            <div style={{ flex: 1 }}>
+              <TextField
+                label="Tracking number"
+                value={tracking}
+                placeholder="Optional"
+                className="input mono"
+                onChange={(e) => setTracking(e.target.value)}
+              />
+            </div>
           </div>
-          <div style={{ flex: 1 }}>
-            <TextField
-              label="Tracking number"
-              value={tracking}
-              placeholder="Optional"
-              className="input mono"
-              onChange={(e) => setTracking(e.target.value)}
-            />
-          </div>
-        </div>
+        )}
         {error ? (
           <span className="field__error" role="alert">
             {error}
@@ -912,6 +1818,26 @@ function FulfilModal({
 }
 
 /* ══════════════════════════════════════════════════ CANCEL AND REFUND ════ */
+
+/**
+ * How many units of each line could still go back on the shelf: the line's
+ * quantity minus what is in a parcel that has SHIPPED or been DELIVERED. A parcel
+ * that was packed but not shipped is still in the building, so it counts.
+ *
+ * The same rule the server's restock statement guards on (migration 1200). This
+ * copy only shapes the dialog; the server's is the one that decides.
+ */
+function returnableUnits(
+  line: ShopOrderLine,
+  fulfillments: ShopFulfillment[],
+): { max: number; sent: number } {
+  const sent = fulfillments
+    .filter((f) => f.status === 'shipped' || f.status === 'delivered')
+    .flatMap((f) => f.lines)
+    .filter((fl) => fl.orderLineId === line.id)
+    .reduce((n, fl) => n + fl.qty, 0);
+  return { max: Math.max(0, line.qty - sent), sent };
+}
 
 function CancelModal({
   order: detail,
@@ -933,6 +1859,47 @@ function CancelModal({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  /*
+   * WHAT GOES BACK IN STOCK (migration 1200; owner's decision 2026-09-15). A
+   * number per line rather than a tick, because a line of three can have one
+   * damaged spool. Starts at everything that can go back: most cancelled goods
+   * were never opened, and lowering a number is the deliberate act.
+   */
+  const stockLines = useMemo(
+    () =>
+      paid
+        ? detail.lines.map((line) => ({ line, ...returnableUnits(line, detail.fulfillments) }))
+        : [],
+    [paid, detail.lines, detail.fulfillments],
+  );
+  const [putBack, setPutBack] = useState<Record<string, string>>(() =>
+    Object.fromEntries(stockLines.map((s) => [s.line.id, String(s.max)])),
+  );
+  const [keptOut, setKeptOut] = useState('');
+  const [stockError, setStockError] = useState<string | null>(null);
+
+  /*
+   * MIGRATION 1220: WHAT WAS PACKED INSIDE A FILLED MYSTERY BOX. Only items not
+   * already returned whose box has not shipped. Every one starts ticked, because
+   * most cancelled boxes were never opened.
+   */
+  const returnableBoxItems = useMemo(
+    () =>
+      paid
+        ? (detail.boxFills ?? [])
+            .filter((f) => boxIsFree(f, detail.fulfillments) ||
+              detail.fulfillments.find((p) => p.id === f.fulfillmentId)?.status === 'pending')
+            .flatMap((f) =>
+              f.items.filter((it) => it.returnedToStockAt === null).map((it) => ({ fill: f, item: it })),
+            )
+        : [],
+    [paid, detail.boxFills, detail.fulfillments],
+  );
+  const [boxTicked, setBoxTicked] = useState<Set<string>>(
+    () => new Set(returnableBoxItems.map((r) => r.item.id)),
+  );
+  const lowered = stockLines.some((s) => putBack[s.line.id] !== String(s.max));
+
   async function commit() {
     let refund: CancelRefundChoice | undefined;
     if (paid) {
@@ -948,13 +1915,51 @@ function CancelModal({
         refund = { kind: 'amount', amount: parsed.minor };
       }
     }
+
+    let restock: ShopRestockChoice | undefined;
+    if (paid) {
+      const lines: ShopRestockChoice['lines'] = [];
+      for (const s of stockLines) {
+        const raw = (putBack[s.line.id] ?? '').trim();
+        const n = Number(raw);
+        if (raw === '' || !Number.isInteger(n) || n < 0 || n > s.max) {
+          setStockError(`${s.line.title}: a whole number from 0 to ${s.max}.`);
+          return;
+        }
+        lines.push({ orderLineId: s.line.id, qty: n });
+      }
+      const boxKeptOut = boxTicked.size < returnableBoxItems.length;
+      restock = {
+        lines,
+        keptOutReason: lowered || boxKeptOut ? keptOut.trim() || null : null,
+        ...(returnableBoxItems.length > 0 ? { boxItemIds: [...boxTicked] } : {}),
+      };
+    }
+
     setBusy(true);
     try {
-      await shopApi.cancelOrder(order.id, refund);
-      toast.show(`${order.orderNumber} cancelled`);
+      const res = await shopApi.cancelAndRestock(order.id, refund, restock);
+      const result = res.restock;
+      if (result && 'failed' in result) {
+        toast.show(
+          `${order.orderNumber} cancelled, but the stock wasn’t put back. Adjust the stock count by hand.`,
+        );
+      } else if (result && result.refused.length > 0) {
+        toast.show(
+          `${order.orderNumber} cancelled. Some items had already been sent out and weren’t put back.`,
+        );
+      } else {
+        toast.show(`${order.orderNumber} cancelled`);
+      }
       onDone();
     } catch (cause) {
-      setError(cause instanceof Error && cause.message ? cause.message : 'Something went wrong.');
+      /* The order is still paid and its refund is held — see RefundModal. */
+      if (refundFailureOf(cause) === 'unconfirmed') {
+        toast.show(describeRefundError(cause), 'critical');
+        onDone();
+        return;
+      }
+      setError(describeRefundError(cause));
       setBusy(false);
     }
   }
@@ -974,11 +1979,83 @@ function CancelModal({
     >
       <div className="stack">
         <p style={{ fontSize: 'var(--t-md)', lineHeight: 1.55 }}>
-          Cancelling puts the stock back and stops this order ever shipping.
-          {paid ? ' The customer has paid, so choose what happens to the money:' : ''}
+          {paid
+            ? 'Cancelling stops this order ever shipping. The customer has paid, so choose what goes back in stock and what happens to the money.'
+            : 'Cancelling stops this order ever shipping. Items set aside for it go back in stock within about 30 minutes.'}
         </p>
+        {stockLines.length > 0 ? (
+          <fieldset className="stack stack--tight" style={{ border: 0, margin: 0, padding: 0 }}>
+            <legend className="field__label" style={{ marginBottom: 'var(--s2)' }}>
+              Put back in stock
+            </legend>
+            {stockLines.map((s) => (
+              <div key={s.line.id} className="row" style={{ gap: 'var(--s3)', alignItems: 'center' }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 'var(--t-md)', fontWeight: 'var(--w-medium)' }}>
+                    {s.line.title}
+                  </div>
+                  <div className="muted" style={{ fontSize: 'var(--t-sm)' }}>
+                    {s.sent > 0 ? `${s.sent} already sent out` : `${s.line.qty} ordered`}
+                  </div>
+                </div>
+                <input
+                  className="input"
+                  style={{ width: '4.5rem', textAlign: 'right' }}
+                  type="number"
+                  min={0}
+                  max={s.max}
+                  step={1}
+                  aria-label={`Put back how many of ${s.line.title}`}
+                  value={putBack[s.line.id] ?? ''}
+                  disabled={s.max === 0}
+                  onChange={(e) => {
+                    setPutBack((p) => ({ ...p, [s.line.id]: e.target.value }));
+                    setStockError(null);
+                  }}
+                />
+                <span className="muted" style={{ fontSize: 'var(--t-sm)', minWidth: '2.5rem' }}>
+                  of {s.max}
+                </span>
+              </div>
+            ))}
+            {returnableBoxItems.length > 0 ? (
+              <div className="stack stack--tight">
+                <span className="field__label">What was packed in the boxes</span>
+                {returnableBoxItems.map(({ fill, item }) => (
+                  <Checkbox
+                    key={item.id}
+                    label={`${item.title} · Box ${fill.boxNo}`}
+                    checked={boxTicked.has(item.id)}
+                    onChange={(on) =>
+                      setBoxTicked((t) => {
+                        const next = new Set(t);
+                        if (on) next.add(item.id);
+                        else next.delete(item.id);
+                        return next;
+                      })
+                    }
+                  />
+                ))}
+              </div>
+            ) : null}
+            {stockError ? (
+              <span className="field__error" role="alert">
+                {stockError}
+              </span>
+            ) : null}
+            {lowered || boxTicked.size < returnableBoxItems.length ? (
+              <TextField
+                label="Why the rest stays out (optional)"
+                placeholder="For example: seal broken in transit"
+                value={keptOut}
+                onChange={(e) => setKeptOut(e.target.value)}
+              />
+            ) : null}
+          </fieldset>
+        ) : null}
         {paid ? (
           <div className="stack stack--tight">
+            <span className="field__label">Refund</span>
             <Radio
               name="cancel-refund"
               label={`Refund in full — ${money(max, currency)}`}
@@ -999,10 +2076,9 @@ function CancelModal({
               onChange={() => setChoice('custom')}
             />
             {choice === 'custom' ? (
-              <AffixField
+              <MoneyField
                 label="Amount"
-                prefix={currency}
-                inputMode="decimal"
+                currency={currency}
                 value={amount}
                 error={error}
                 hint={`Up to ${money(max, currency)}.`}
@@ -1033,12 +2109,15 @@ function CancelModal({
 
 function RefundModal({
   intentId,
+  gateway,
   currency,
   maxMinor,
   onClose,
   onDone,
 }: {
   intentId: string;
+  /** The gateway that took the payment, or `null` when the page does not know. */
+  gateway: string | null;
   currency: string;
   maxMinor: number;
   onClose: () => void;
@@ -1071,7 +2150,14 @@ function RefundModal({
       toast.show(`Refunded ${money(refund.amount, refund.currency)}`);
       onDone();
     } catch (cause) {
-      setError(cause instanceof Error && cause.message ? cause.message : 'Something went wrong.');
+      /* Held, not failed: the order page now carries the refund and the two
+         buttons that settle it, so the window gets out of the way. */
+      if (refundFailureOf(cause) === 'unconfirmed') {
+        toast.show(describeRefundError(cause), 'critical');
+        onDone();
+        return;
+      }
+      setError(describeRefundError(cause));
       setBusy(false);
     }
   }
@@ -1092,13 +2178,12 @@ function RefundModal({
     >
       <div className="stack">
         <p className="muted" style={{ fontSize: 'var(--t-md)', lineHeight: 1.5 }}>
-          The money goes back through Paystack. The order itself stays as it is — a refund does not cancel
-          it.
+          {gateway ? `The money goes back through ${gateway}.` : 'The money goes back the way the customer paid.'}{' '}
+          The order itself stays as it is — a refund does not cancel it.
         </p>
-        <AffixField
+        <MoneyField
           label="Amount"
-          prefix={currency}
-          inputMode="decimal"
+          currency={currency}
           value={amount}
           error={error}
           autoFocus
@@ -1114,6 +2199,70 @@ function RefundModal({
           placeholder="Optional — the customer never sees this"
           onChange={(e) => setReason(e.target.value)}
         />
+      </div>
+    </Modal>
+  );
+}
+
+/**
+ * "It went through" / "It didn’t go through" for a refund nobody could confirm
+ * (owner's rule, 2026-09-15). A confirmation first, because the owner is
+ * recording where money went on the strength of another company's dashboard,
+ * and "sent" also emails the customer.
+ */
+function ResolveRefundModal({
+  refund,
+  outcome,
+  gateway,
+  onClose,
+  onDone,
+}: {
+  refund: ShopUnconfirmedRefund;
+  outcome: 'sent' | 'not_sent';
+  gateway: string | null;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const toast = useToast();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const copy = RESOLVE_REFUND_COPY[outcome];
+
+  async function commit() {
+    setBusy(true);
+    setError(null);
+    try {
+      await shopApi.resolveRefund(refund.id, outcome);
+      toast.show(copy.done);
+      onDone();
+    } catch (cause) {
+      setError(describeResolveError(cause));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={copy.title}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Go back</Button>
+          <Button tone="primary" busy={busy} onClick={() => void commit()}>
+            {copy.confirm}
+          </Button>
+        </>
+      }
+    >
+      <div className="stack">
+        <p style={{ fontSize: 'var(--t-md)', lineHeight: 1.55 }}>
+          {copy.body(gateway, money(refund.amount, refund.currency))}
+        </p>
+        {error ? (
+          <span className="field__error" role="alert">
+            {error}
+          </span>
+        ) : null}
       </div>
     </Modal>
   );

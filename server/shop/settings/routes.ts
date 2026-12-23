@@ -6,6 +6,7 @@ import { currentDb, currentUser } from '../../app-env';
 import { NotFoundError } from '../../repo/errors';
 import { deliveryConfigFor } from './config';
 import { getDeliverySettings, patchDeliverySettings } from './repo';
+import { activeCourier } from '../logistics/repo';
 import type { AppEnv } from '../../app-env';
 
 /**
@@ -50,6 +51,27 @@ const DeliverySettingsBody = z
      * either.
      */
     servedRegions: z.array(str().min(1).max(120)).max(100).nullable().optional(),
+    /**
+     * Where the shop ships at all (migration 1060). NOT nullable, unlike
+     * `servedRegions`: there is no "no restriction" to express, because a
+     * country nobody named falls to the catch-all zone — the bug 0900 fixed.
+     *
+     * THE SHAPE IS REFUSED HERE, where a bad value can be named to the person
+     * who typed it, rather than reaching the column's CHECK as a 500. Two
+     * letters, either case: the repo uppercases, so an owner typing `gb` is
+     * right. `[]` reaches the repo, which refuses it as a 400 for the same
+     * reason `servedRegions` does — closing the shop must not be one keystroke.
+     */
+    servedCountries: z
+      /* Surrounding whitespace is TOLERATED, not refused — the repo trims and
+       * uppercases, and a validation error about a stray space is the pedantry
+       * `normalizeServedRegions` already declines to commit. The two letters
+       * themselves are not negotiable: the column's CHECK and `zoneFor` both
+       * demand them, and refusing "Nigeria" here names the field to the person
+       * who typed it instead of surfacing a 23514 as a 500. */
+      .array(str().regex(/^\s*[A-Za-z]{2}\s*$/))
+      .max(250)
+      .optional(),
   })
   .strict();
 
@@ -72,7 +94,14 @@ deliverySettingsRoutes.get('/admin/delivery-settings', auth, async (c) => {
    * write would be a screen that looks fine over a broken deployment.
    */
   if (settings === null) throw new NotFoundError('delivery_settings');
-  return c.json({ settings, config: deliveryConfigFor(settings) });
+  /* THE ACTIVE COURIER DECIDES WHETHER THE ROUTING-CITY FIELD EXISTS, so the
+   * screen must show the form the storefront will actually render — the whole
+   * reason the config rides along beside the row. `deliveryConfigFor` stays
+   * pure; reading which courier is switched on is this route's job. */
+  return c.json({
+    settings,
+    config: deliveryConfigFor(settings, await activeCourier(currentDb(c))),
+  });
 });
 
 deliverySettingsRoutes.patch('/admin/delivery-settings', requireAdmin(), async (c) => {
@@ -82,5 +111,8 @@ deliverySettingsRoutes.patch('/admin/delivery-settings', requireAdmin(), async (
     actorId: currentUser(c).id,
     now: Date.now(),
   });
-  return c.json({ settings, config: deliveryConfigFor(settings) });
+  return c.json({
+    settings,
+    config: deliveryConfigFor(settings, await activeCourier(currentDb(c))),
+  });
 });

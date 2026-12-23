@@ -400,6 +400,195 @@
                         "when":  1786600004900,
                         "tag":  "0920_return_costs",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  57,
+                        "version":  "7",
+                        "when":  1786600005000,
+                        "tag":  "0940_add_ons",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  58,
+                        "version":  "7",
+                        "when":  1786600005100,
+                        "tag":  "0960_add_on_pricing_modes",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  59,
+                        "version":  "7",
+                        "when":  1786600005200,
+                        "tag":  "0980_order_notifications",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  60,
+                        "version":  "7",
+                        "when":  1786600005300,
+                        "tag":  "1000_broadcast_audience",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  61,
+                        "version":  "7",
+                        "when":  1786600005500,
+                        "tag":  "1040_push_subscriptions",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  62,
+                        "version":  "7",
+                        "when":  1786600005600,
+                        "tag":  "1060_served_countries",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  63,
+                        "version":  "7",
+                        "when":  1786600005700,
+                        "tag":  "0990_logistics",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  64,
+                        "version":  "7",
+                        "when":  1786600005710,
+                        "tag":  "0992_courier_places",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  65,
+                        "version":  "7",
+                        "when":  1786600005720,
+                        "tag":  "0994_routing_city",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  66,
+                        "version":  "7",
+                        "when":  1786600005730,
+                        "tag":  "1080_courier_exports",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  67,
+                        "version":  "7",
+                        "when":  1786600005740,
+                        "tag":  "1100_payment_providers",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  68,
+                        "version":  "7",
+                        "when":  1786600005750,
+                        "tag":  "1110_manual_orders",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  69,
+                        "version":  "7",
+                        "when":  1786600005760,
+                        "tag":  "1180_variant_shipping_weight",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  70,
+                        "version":  "7",
+                        "when":  1786600005770,
+                        "tag":  "1200_cancel_restock",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  71,
+                        "version":  "7",
+                        "when":  1786600005780,
+                        "tag":  "1220_mystery_boxes",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  72,
+                        "version":  "7",
+                        "when":  1786600005790,
+                        "tag":  "1240_mystery_box_settings",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  73,
+                        "version":  "7",
+                        "when":  1786600005810,
+                        "tag":  "1260_mystery_box_page",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  74,
+                        "version":  "7",
+                        "when":  1786600005830,
+                        "tag":  "1280_review_photos",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  75,
+                        "version":  "7",
+                        "when":  1786600005850,
+                        "tag":  "1300_order_line_cost",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  76,
+                        "version":  "7",
+                        "when":  1786600005860,
+                        "tag":  "1120_multi_currency",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  77,
+                        "version":  "7",
+                        "when":  1786600005870,
+                        "tag":  "1140_fx_multipliers",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  78,
+                        "version":  "7",
+                        "when":  1786600005880,
+                        "tag":  "1160_fx_feed_margin",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  79,
+                        "version":  "7",
+                        "when":  1786600005890,
+                        "tag":  "1320_payment_intent_sync",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  80,
+                        "version":  "7",
+                        "when":  1786600005900,
+                        "tag":  "1340_era_product_slugs",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  81,
+                        "version":  "7",
+                        "when":  1786600005910,
+                        "tag":  "1360_marketing_audiences",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  82,
+                        "version":  "7",
+                        "when":  1786600005920,
+                        "tag":  "1380_order_line_category",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  83,
+                        "version":  "7",
+                        "when":  1786600006000,
+                        "tag":  "1400_free_shipping_discounts",
+                        "breakpoints":  true
                     }
                 ]
 }

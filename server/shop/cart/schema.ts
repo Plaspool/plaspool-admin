@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import {
   bigint,
+  boolean,
   check,
   index,
   integer,
@@ -56,6 +57,7 @@ export const shopCustomers = pgTable(
     id: text('id').primaryKey(),
     email: text('email').unique('shop_customers_email_uq'),
     displayName: text('display_name'),
+    isEducator: boolean('is_educator').notNull().default(false),
     createdAt: epochMs('created_at').notNull(),
   },
   (t) => [
@@ -122,6 +124,10 @@ export const shopCarts = pgTable(
      */
     redemptionPoints: integer('redemption_points'),
     redemptionEmail: text('redemption_email'),
+    /** Uppercase discount code, or NULL when none is applied (migration 0820). */
+    discountCode: text('discount_code'),
+    /** { "<addOnId>": "accepted" | "declined" } (migration 0940). NULL = nothing answered. */
+    addOnChoices: jsonb('add_on_choices').$type<Record<string, 'accepted' | 'declined'>>(),
     createdAt: epochMs('created_at').notNull(),
     updatedAt: epochMs('updated_at').notNull(),
     expiresAt: epochMs('expires_at').notNull(),
@@ -148,6 +154,14 @@ export const shopCarts = pgTable(
       sql`(${t.frozenTotals} IS NULL AND ${t.frozenLines} IS NULL AND ${t.frozenAt} IS NULL)
           OR (${t.frozenTotals} IS NOT NULL AND ${t.frozenLines} IS NOT NULL
               AND ${t.frozenAt} IS NOT NULL)`,
+    ),
+    check(
+      'shop_carts_add_on_choices_ck',
+      sql`${t.addOnChoices} IS NULL OR jsonb_typeof(${t.addOnChoices}) = 'object'`,
+    ),
+    check(
+      'shop_carts_discount_code_ck',
+      sql`${t.discountCode} IS NULL OR (${t.discountCode} <> '' AND length(${t.discountCode}) <= 64)`,
     ),
   ],
 );
@@ -241,6 +255,22 @@ export const shopAddresses = pgTable(
      *  never parsed from street text. Null = no district named = zone rate.
      *  Migration 0460 has the argument. */
     district: text('district'),
+    /**
+     * THE COURIER'S DELIVERY ZONE (migration 1020) — not a description of where
+     * anybody lives, and never a replacement for `city`.
+     *
+     * Terminal validates `city` against its own per-country list and refuses
+     * anything else with a 400 that kills the whole quote — ten place names
+     * inside the FCT, and "Gwarinpa" is not one of them. So the shopper picks a
+     * zone from the courier's own list (cached by migration 1000) and it lands
+     * here, while `city` keeps the words they typed and the rider still reads
+     * them. Only Terminal is told this value; Fez enforces no city list and its
+     * free-text address is still built from `city`.
+     *
+     * NULL FALLS BACK TO `city`, which is exactly today's behaviour — and is
+     * what every address written before this column has.
+     */
+    routingCity: text('routing_city'),
     /**
      * THE OPTIONAL PIN (migration 0780) — where the door actually is.
      *

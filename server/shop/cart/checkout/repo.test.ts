@@ -33,6 +33,7 @@ import { checkoutPort } from '../port';
 import { parseCheckoutCompleted } from '../../orders/inbound';
 import type { CartFakeCatalog } from '../test/fake-catalog';
 import type { Db } from '../../../db/client';
+import type { AddOnPort } from '../../../../shared/commerce/add-ons';
 
 let db: Db;
 let close: () => Promise<void>;
@@ -263,6 +264,106 @@ describe('addresses', () => {
       putAddresses(db, config, { cartId: cart.id, shipping: { ...UK, city: 'Hull' }, billing: null }),
     ).rejects.toBeInstanceOf(CartPreconditionError);
     expect((await getCart(db, cart.id))?.status).toBe('converting');
+  });
+});
+
+/**
+ * THE ROUTING CITY (migration 1020) — a delivery zone the COURIER accepts,
+ * carried beside the city the customer actually typed and never instead of it.
+ *
+ * ═══════════════════════════════════════════════════════════════════════════
+ * FOUR HAND-MAINTAINED LISTS HAVE TO MOVE TOGETHER for this column to survive
+ * a round trip: `ADDRESS_COLUMNS`, the `INSERT (…)` list, the `ON CONFLICT DO
+ * UPDATE SET` list and `rowToAddress`. NOTHING TYPECHECKS THEM — a value
+ * dropped from any one of the four is silent, and the shape of the loss
+ * differs each time. So each is pinned by a case below rather than by one
+ * happy path that a single omission would still pass.
+ * ═══════════════════════════════════════════════════════════════════════════
+ */
+describe('routing city', () => {
+  const MAITAMA = { ...UK, city: 'Gwarinpa', routingCity: 'Maitama' };
+
+  it('survives the round trip and rides the frozen event payload', async () => {
+    const cart = await createCart(db, { currency: CURRENCY });
+    await addLine(db, { cartId: cart.id, variantId: 'var_tee', qty: 1 });
+    await putAddresses(db, CONFIG, { cartId: cart.id, shipping: MAITAMA, billing: null });
+
+    // Read back through `getAddress`, which is `ADDRESS_COLUMNS` + `rowToAddress`.
+    const stored = await db.execute(sql`
+      SELECT city, routing_city FROM shop_addresses WHERE cart_id = ${cart.id}`);
+    expect(String(stored.rows[0].city)).toBe('Gwarinpa');
+    expect(String(stored.rows[0].routing_city)).toBe('Maitama');
+
+    await setShipping(db, CONFIG, { cartId: cart.id, optionId: 'standard' });
+    const frozen = await freezeCheckout(db, catalog, CONFIG, { cartId: cart.id });
+    if (!frozen.ok) throw new Error('expected totals');
+    await setCheckoutContact(db, { cartId: cart.id, email: 'buyer@example.test' });
+    await completeCheckout(db, { cartId: cart.id });
+
+    const rows = await db.execute(sql`SELECT payload FROM commerce_events`);
+    const payload = rows.rows[0].payload as Record<string, unknown>;
+    // The snapshot IS `rowToAddress`'s output, so this is the same read the
+    // courier will make — and Orders must still parse it.
+    expect(payload.shippingAddress).toEqual({
+      ...MAITAMA,
+      district: null,
+      location: null,
+    });
+    const parsed = parseCheckoutCompleted(payload, cart.id);
+    expect(parsed.ok, parsed.ok ? '' : `parked at: ${parsed.detail}`).toBe(true);
+  });
+
+  /*
+   * THE ON CONFLICT SET PATH, which is the bug migration 0780's header warns
+   * about: a value left out of the SET list SURVIVES a re-submit, so a shopper
+   * who corrects their address ships to the zone they abandoned. Nothing else
+   * in this file would catch it — every other case writes the address once.
+   */
+  it('is CLEARED by a re-submit that names none', async () => {
+    const cart = await createCart(db, { currency: CURRENCY });
+    await putAddresses(db, CONFIG, { cartId: cart.id, shipping: MAITAMA, billing: null });
+    await putAddresses(db, CONFIG, {
+      cartId: cart.id,
+      shipping: { ...UK, city: 'Gwarinpa' },
+      billing: null,
+    });
+
+    const rows = await db.execute(sql`
+      SELECT routing_city FROM shop_addresses WHERE cart_id = ${cart.id}`);
+    expect(rows.rows).toHaveLength(1);
+    expect(rows.rows[0].routing_city).toBeNull();
+  });
+
+  /*
+   * AND AN ADDRESS THAT NEVER HAD ONE BEHAVES EXACTLY AS IT DID BEFORE 1020 —
+   * including a row written before the column existed, which is every address
+   * this shop has ever taken. `null`, not absent: the snapshot is one shape.
+   */
+  it('is null for an address that names none, and for a row older than the column', async () => {
+    const cart = await createCart(db, { currency: CURRENCY });
+    await putAddresses(db, CONFIG, { cartId: cart.id, shipping: UK, billing: null });
+    const fresh = await db.execute(sql`
+      SELECT routing_city FROM shop_addresses WHERE cart_id = ${cart.id}`);
+    expect(fresh.rows[0].routing_city).toBeNull();
+
+    // A pre-1020 row, reproduced: the column exists and holds SQL NULL.
+    await db.execute(sql`
+      UPDATE shop_addresses SET routing_city = NULL WHERE cart_id = ${cart.id}`);
+    await addLine(db, { cartId: cart.id, variantId: 'var_tee', qty: 1 });
+    await setShipping(db, CONFIG, { cartId: cart.id, optionId: 'standard' });
+    const frozen = await freezeCheckout(db, catalog, CONFIG, { cartId: cart.id });
+    if (!frozen.ok) throw new Error('expected totals');
+    await setCheckoutContact(db, { cartId: cart.id, email: 'buyer@example.test' });
+    await completeCheckout(db, { cartId: cart.id });
+
+    const rows = await db.execute(sql`SELECT payload FROM commerce_events`);
+    const payload = rows.rows[0].payload as Record<string, unknown>;
+    expect(payload.shippingAddress).toEqual({
+      ...UK,
+      district: null,
+      location: null,
+      routingCity: null,
+    });
   });
 });
 
@@ -683,10 +784,119 @@ describe('checkout.completed', () => {
     // `district` rides along since 0460 — null here, because UK names none.
     // `location` rides along since 0780 — null here, and null on almost every
     // order: the pin is optional and the prompt ships switched off.
-    expect(payload.shippingAddress).toEqual({ ...UK, district: null, location: null });
+    // `routingCity` rides along since 1020 — null here, and null on every order
+    // placed before it, which is what makes the courier's fallback to `city`
+    // the whole of today's behaviour.
+    //
+    // A WHOLE-OBJECT ASSERTION ON PURPOSE, AMENDED THREE TIMES NOW RATHER THAN
+    // RELAXED. `toMatchObject` here would stop noticing a field the snapshot
+    // silently stopped carrying — which is exactly the failure the four
+    // hand-maintained column lists in `repo.ts` invite. Add the new key; do not
+    // widen the matcher.
+    expect(payload.shippingAddress).toEqual({
+      ...UK,
+      district: null,
+      location: null,
+      routingCity: null,
+    });
 
     // The holds, so whoever commits stock on capture knows which ones.
     expect(payload.reservationIds).toEqual([]);
+  });
+
+  it('carries the add-ons through the event and Orders reads them back, including a free one', async () => {
+    const port: AddOnPort<Db> = {
+      async offers() {
+        return [
+          { id: 'ado_box', title: 'Gift box', description: null, imageUrl: null, price: { amount: 1500, currency: CURRENCY }, unitAmount: { amount: 1500, currency: CURRENCY }, units: 1, basis: 'order', amount: { amount: 1500, currency: CURRENCY }, mode: 'include', choice: null },
+          { id: 'ado_note', title: 'Note', description: null, imageUrl: null, price: { amount: 500, currency: CURRENCY }, unitAmount: { amount: 0, currency: CURRENCY }, units: 1, basis: 'order', amount: { amount: 0, currency: CURRENCY }, mode: 'include', choice: null },
+        ];
+      },
+    };
+    const cart = await readyCart();
+    const frozen = await freezeCheckout(db, catalog, { ...CONFIG, addOns: port }, { cartId: cart.id });
+    if (!frozen.ok) throw new Error('expected totals');
+    await setCheckoutContact(db, { cartId: cart.id, email: 'buyer@example.test' });
+
+    await completeCheckout(db, { cartId: cart.id });
+
+    const rows = await db.execute(sql`SELECT payload FROM commerce_events`);
+    const payload = rows.rows[0].payload as Record<string, unknown>;
+    const parsed = parseCheckoutCompleted(payload, cart.id);
+    if (!parsed.ok) throw new Error(parsed.detail);
+    expect(parsed.value.addOnTotal).toBe(1500);
+    expect(parsed.value.addOns).toEqual([
+      { id: 'ado_box', title: 'Gift box', mode: 'included', amount: 1500, listPrice: 1500, unitAmount: 1500, units: 1, basis: 'order' },
+      { id: 'ado_note', title: 'Note', mode: 'included', amount: 0, listPrice: 500, unitAmount: 0, units: 1, basis: 'order' },
+    ]);
+    expect(parsed.value.grandTotal).toBe(frozen.totals.grandTotal.amount);
+  });
+
+  /*
+   * THE OTHER DIRECTION (migration 0960). This is the test that would have
+   * caught the three CHECK constraints, because it drives a NEGATIVE add-on
+   * all the way through the freeze and into the event: the shop is paying the
+   * shopper back for boxes already inside the product price, and every layer
+   * from computeTotals to parseCheckoutCompleted has to carry the minus sign
+   * without refusing it.
+   */
+  it('carries a REMOVED add-on through as a negative, and the grand total drops', async () => {
+    const port: AddOnPort<Db> = {
+      async offers() {
+        return [
+          {
+            id: 'ado_box',
+            title: 'Packaging',
+            description: null,
+            imageUrl: null,
+            price: { amount: 500, currency: CURRENCY },
+            unitAmount: { amount: -500, currency: CURRENCY },
+            units: 4,
+            basis: 'item',
+            amount: { amount: -2000, currency: CURRENCY },
+            mode: 'opt_out',
+            choice: 'declined',
+          },
+        ];
+      },
+    };
+    /* A freeze moves the cart to `converting`, so the baseline gets its own
+       identical cart rather than a second freeze of this one. */
+    const baseline = await readyCart();
+    const plain = await freezeCheckout(db, catalog, CONFIG, { cartId: baseline.id });
+    if (!plain.ok) throw new Error('expected totals');
+
+    const cart = await readyCart();
+    const frozen = await freezeCheckout(db, catalog, { ...CONFIG, addOns: port }, { cartId: cart.id });
+    if (!frozen.ok) throw new Error('expected totals');
+    expect(frozen.totals.addOnTotal.amount).toBe(-2000);
+    expect(frozen.totals.grandTotal.amount).toBe(plain.totals.grandTotal.amount - 2000);
+    /* NOT TAXED, in this direction either (owner, 2026-09-07): the bill drops
+       by exactly 2,000, not by 2,000 plus the VAT paid on it. */
+    expect(frozen.totals.taxTotal.amount).toBe(plain.totals.taxTotal.amount);
+
+    await setCheckoutContact(db, { cartId: cart.id, email: 'buyer@example.test' });
+    await completeCheckout(db, { cartId: cart.id });
+
+    const rows = await db.execute(sql`SELECT payload FROM commerce_events`);
+    const mine = rows.rows
+      .map((r) => r.payload as Record<string, unknown>)
+      .find((payload) => payload.checkoutId === cart.id);
+    const parsed = parseCheckoutCompleted(mine!, cart.id);
+    if (!parsed.ok) throw new Error(parsed.detail);
+    expect(parsed.value.addOnTotal).toBe(-2000);
+    expect(parsed.value.addOns).toEqual([
+      {
+        id: 'ado_box',
+        title: 'Packaging',
+        mode: 'removed',
+        amount: -2000,
+        listPrice: 500,
+        unitAmount: -500,
+        units: 4,
+        basis: 'item',
+      },
+    ]);
   });
 
   it('carries the reservation ids taken at checkout start', async () => {
@@ -908,7 +1118,13 @@ describe('thawCheckout', () => {
      * whether it was paid", so absence refuses.
      */
     const cart = await frozenCart();
-    await expect(thawCheckout(db, CONFIG, { cartId: cart.id })).rejects.toMatchObject({
+    /* `{ payments: undefined }` rather than `CONFIG`: a thaw takes `ThawDeps`,
+       which is the port and nothing else, so this IS the whole of the missing
+       configuration — the zones and the currency `CONFIG` also carries were
+       never read here and TypeScript now says so. */
+    await expect(
+      thawCheckout(db, { payments: undefined }, { cartId: cart.id }),
+    ).rejects.toMatchObject({
       name: 'NotImplementedError',
       feature: 'checkout_cancel',
     });

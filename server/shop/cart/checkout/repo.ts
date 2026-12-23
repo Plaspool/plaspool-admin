@@ -18,9 +18,16 @@ import {
   zoneFor,
 } from './shipping';
 import type { ShippingZone } from './shipping';
-import { DEFAULT_DELIVERY_RULES, servesRegion } from '../../settings/repo';
+import { DEFAULT_DELIVERY_RULES, serviceRefusal } from '../../settings/repo';
 import type { DeliveryRules } from '../../settings/repo';
 import type { CatalogPort } from '../catalog-port';
+import {
+  amountFromCourierOptionId,
+  courierLabel,
+  courierShippingOptions,
+  isCourierOptionId,
+} from './courier-rates';
+import { money } from '../../../../shared/commerce/money';
 import type { Reservation, Shortfall } from '../reservations/repo';
 import type { TotalsInputLine } from '../totals/compute';
 import type {
@@ -39,6 +46,8 @@ import type {
   DiscountRejection,
 } from '../../../../shared/marketing/discounts';
 import type { CodeDiscount } from '../../../../shared/commerce/ports';
+import { evaluateCartAddOns } from './add-ons';
+import type { AddOnOffer, AddOnPort } from '../../../../shared/commerce/add-ons';
 
 /**
  * Checkout — a state machine over the cart (brief §5).
@@ -95,6 +104,8 @@ export interface CheckoutConfig {
    * storefront never renders a field whose route would 501.
    */
   discounts?: (db: Db) => DiscountCodePort;
+  /** Checkout add-ons (spec 2026-09-06). Absent means none are offered and nothing is charged. */
+  addOns?: AddOnPort<Db>;
   /**
    * PAYMENTS, read-only but for one narrow cancel — the port that lets
    * `thawCheckout` open the freeze's one-way door. See
@@ -113,6 +124,20 @@ export interface CheckoutConfig {
 }
 
 // -------------------------------------------------------------------- thawing
+
+/**
+ * All a thaw actually consults — the payments port and nothing else.
+ *
+ * NARROWER THAN `CheckoutConfig` ON PURPOSE, and the narrowing is what lets the
+ * CART surface share this. `loadConfig` in `routes/checkout.ts` reads the zones
+ * table and the delivery settings on every call; a line write needs neither,
+ * and making `POST /cart/lines` pay for two queries so it could satisfy a type
+ * would put a round trip on the shop's hottest path to buy nothing.
+ *
+ * A full `CheckoutConfig` still satisfies it, so every existing caller passes
+ * exactly what it passed before and no checkout call site changed.
+ */
+export type ThawDeps = Pick<CheckoutConfig, 'payments'>;
 
 /**
  * `authorized` and everything above it on the payment ladder.
@@ -178,7 +203,7 @@ const CANCELLABLE_BELOW_RANK = paymentStatusRank('cancelled');
  */
 export async function thawCheckout(
   db: Db,
-  config: CheckoutConfig,
+  config: ThawDeps,
   a: { cartId: string; baseRevision?: number },
 ): Promise<Cart> {
   const cart = await getCart(db, a.cartId);
@@ -297,10 +322,26 @@ export async function thawCheckout(
  * the ordinary checkout path — which is every checkout that has not been
  * frozen — reaches `updateCartFields` with precisely what it had before this
  * function existed, and consults Payments not at all.
+ *
+ * ═══ EXPORTED, BECAUSE THE BASKET NEEDS THE SAME SENTENCE ═══
+ *
+ * `routes/cart.ts` calls this before each of its three line writes. Adding,
+ * removing or re-quantifying an item is backing out of payment just as much as
+ * correcting an address is — and until it did, a shopper who abandoned at
+ * Paystack and came back to the cart drawer had no recovery anywhere in the
+ * application: the line writes 409'd for ever, `LIVE_STATUSES` kept handing the
+ * frozen basket back to the cookie, and `POST /cart` returned that same cart
+ * rather than a fresh one. See `routes/cart.ts` for the two storefront triggers
+ * that miss the journey and why they cannot simply be widened.
+ *
+ * SHARED RATHER THAN REIMPLEMENTED so the money guard is impossible to omit:
+ * every caller inherits the `checkout_paid` refusal and the intent cancellation
+ * from one place. A cart route that flipped the status itself would be one
+ * `git grep` away from reopening a paid order.
  */
-async function makeEditable(
+export async function makeEditable(
   db: Db,
-  config: CheckoutConfig,
+  config: ThawDeps,
   a: { cartId: string; baseRevision?: number },
 ): Promise<number | undefined> {
   const cart = await getCart(db, a.cartId);
@@ -376,12 +417,32 @@ function rowToAddress(row: Record<string, unknown>): AddressSnapshot {
     countryCode: String(row.country_code),
     phone: row.phone == null ? null : String(row.phone),
     district: row.district == null ? null : String(row.district),
+    /* The courier's delivery zone (migration 1020), beside the city the
+     * customer typed and never instead of it. Null on every address written
+     * before 1020, which is what makes the couriers' fallback to `city` the
+     * whole of today's behaviour. */
+    routingCity: row.routing_city == null ? null : String(row.routing_city),
     location: rowToLocation(row),
   };
 }
 
+/**
+ * ═══════════════════════════════════════════════════════════════════════════
+ * THIS LIST AND THE TWO IN `putAddresses` MOVE TOGETHER. NOTHING TYPECHECKS
+ * THEM.
+ *
+ * A column missing HERE makes `rowToAddress` read `undefined` and quietly write
+ * `null` into the frozen event — the address is stored correctly and the order
+ * carries a hole. A column missing from the INSERT list never gets written at
+ * all. A column missing from the `ON CONFLICT DO UPDATE SET` list is worse than
+ * either: the first submission's value SURVIVES a correction, so the parcel
+ * ships to an address the customer has since changed (migration 0780's header
+ * argues this at length). `repo.test.ts`'s `routing city` suite pins all three
+ * separately, because one happy-path round trip passes with two of them wrong.
+ * ═══════════════════════════════════════════════════════════════════════════
+ */
 const ADDRESS_COLUMNS = sql`name, line1, line2, city, region, postal_code, country_code,
-                            phone, district, location_lat_e6, location_lng_e6,
+                            phone, district, routing_city, location_lat_e6, location_lng_e6,
                             location_accuracy_m, location_source, location_captured_at`;
 
 export async function getAddress(
@@ -423,20 +484,33 @@ function rulesOf(config: CheckoutConfig): DeliveryRules {
 }
 
 /**
- * Is this address outside the regions the shop serves (migration 0760)?
+ * Will the shop deliver here at all — and if not, WHICH fact refused it?
+ * `'country'` (migration 1060), `'region'` (0760), or `null` for yes.
  *
  * CHECKED WHEREVER THE DISTRICT REFUSAL IS CHECKED — the address, the options,
  * the shipping choice and the freeze — because it is the same kind of fact and
  * carries the same hazard. `putAddresses` refuses at the door where the message
- * is cheapest, and the freeze refuses again because an owner can ADD a
- * restriction while a cart sits at the payment step. A cart addressed before
- * that moment would otherwise sail through to a charge for a delivery the shop
- * has just said it will not make, and the answer after the freeze is a refund.
+ * is cheapest, and the freeze refuses again because an owner can NARROW either
+ * list while a cart sits at the payment step. A cart addressed before that
+ * moment would otherwise sail through to a charge for a delivery the shop has
+ * just said it will not make, and the answer after the freeze is a refund.
  *
- * `null` — the seeded value — serves everywhere and costs nothing.
+ * THE RULE ITSELF LIVES IN `settings/repo.ts`, not here — including the one
+ * about a region list stopping at the border — so the four call sites below
+ * cannot disagree with each other about it.
  */
-function outsideServiceRegion(config: CheckoutConfig, address: AddressSnapshot): boolean {
-  return !servesRegion(rulesOf(config).servedRegions, address.region);
+function serviceRefusalFor(
+  config: CheckoutConfig,
+  address: AddressSnapshot,
+): 'country' | 'region' | null {
+  return serviceRefusal(rulesOf(config), address.countryCode, address.region);
+}
+
+/** The wire code for a refusal, so every call site names it the same way. */
+function refusalError(reason: 'country' | 'region'): BadRequestError {
+  return new BadRequestError(
+    reason === 'country' ? 'outside_service_country' : 'outside_service_region',
+  );
 }
 
 /**
@@ -546,9 +620,8 @@ export async function putAddresses(
    * is no list here. "We don't deliver to Kano yet" and "we don't deliver to
    * Gwarinpa" need different sentences and different next steps.
    */
-  if (outsideServiceRegion(config, a.shipping)) {
-    throw new BadRequestError('outside_service_region');
-  }
+  const addressRefusal = serviceRefusalFor(config, a.shipping);
+  if (addressRefusal) throw refusalError(addressRefusal);
 
   const zone = zoneFor(config.zones, a.shipping.countryCode, a.shipping.region);
   /*
@@ -588,12 +661,13 @@ export async function putAddresses(
     const loc = address.location ?? null;
     await db.execute(sql`
       INSERT INTO shop_addresses (id, cart_id, kind, name, line1, line2, city, region,
-                                  postal_code, country_code, phone, district,
+                                  postal_code, country_code, phone, district, routing_city,
                                   location_lat_e6, location_lng_e6, location_accuracy_m,
                                   location_source, location_captured_at)
       VALUES (${newId('address')}, ${a.cartId}, ${kind}, ${address.name}, ${address.line1},
               ${address.line2}, ${address.city}, ${address.region}, ${address.postalCode},
               ${address.countryCode}, ${address.phone}, ${address.district ?? null},
+              ${address.routingCity ?? null}::text,
               ${loc === null ? null : Math.round(loc.lat * 1e6)}::integer,
               ${loc === null ? null : Math.round(loc.lng * 1e6)}::integer,
               ${loc === null || loc.accuracyM === null ? null : Math.round(loc.accuracyM)}::integer,
@@ -604,6 +678,11 @@ export async function putAddresses(
             city = EXCLUDED.city, region = EXCLUDED.region,
             postal_code = EXCLUDED.postal_code, country_code = EXCLUDED.country_code,
             phone = EXCLUDED.phone, district = EXCLUDED.district,
+            /* CLEARED BY A SUBMISSION THAT NAMES NONE, like the pin above and
+             * for the same reason: leaving the abandoned zone attached to an
+             * address the customer has since corrected ships the parcel
+             * somewhere they did not ask for. */
+            routing_city = EXCLUDED.routing_city,
             location_lat_e6 = EXCLUDED.location_lat_e6,
             location_lng_e6 = EXCLUDED.location_lng_e6,
             location_accuracy_m = EXCLUDED.location_accuracy_m,
@@ -616,45 +695,128 @@ export async function putAddresses(
 
 // ------------------------------------------------------------------- shipping
 
-export async function shippingOptionsForCart(
+/**
+ * WHAT THE DELIVERY STEP CAN OFFER, AND WHY IT CANNOT.
+ *
+ * `refusal` IS NOT AN ERROR AND NOT AN EMPTY LIST WITH A NOTE ON IT. There are
+ * two ways to have no options and they deserve different sentences: nothing is
+ * known yet (no address, a district switched off) and the courier has SAID NO
+ * (this country, or this weight). Only the second is something a shopper can
+ * act on - "try ordering fewer items" turns a dead end back into a sale - and
+ * an empty array alone cannot carry that.
+ */
+export interface ShippingOffer {
+  options: ShippingQuote[];
+  refusal: { code: string; message: string } | null;
+}
+
+export async function shippingOffer(
   db: Db,
   config: CheckoutConfig,
   cartId: string,
-): Promise<ShippingQuote[]> {
+  /* OPTIONAL, AND ABSENT MEANS NO COURIER PRICE — the zone and district rates
+     answer, exactly as they did before couriers priced anything. A courier
+     needs a title, a value and a weight per line, all of which are Catalog's;
+     a caller that cannot supply them must not get a half-described parcel
+     quoted at a courier and billed to a customer. */
+  catalog?: CatalogPort,
+): Promise<ShippingOffer> {
+  const none = (): ShippingOffer => ({ options: [], refusal: null });
   const address = await getAddress(db, cartId, 'shipping');
   // NO OPTIONS WITHOUT AN ADDRESS. A shop that shows domestic delivery prices
   // before it knows the destination shows a number that goes up at the last
   // step, which is when a customer abandons.
-  if (!address) return [];
+  if (!address) return none();
   // AND NONE TO A REFUSED DISTRICT. `putAddresses` already refuses these, but
   // the owner can switch a district off while a cart is mid-checkout; an empty
   // list is the honest answer, and the freeze backs it with a hard refusal.
   const ruling = await districtRuling(db, config, address.district ?? null);
-  if (ruling.refused) return [];
+  if (ruling.refused) return none();
   // AND NONE OUTSIDE THE SERVED REGIONS, for the same reason: the restriction
   // can be added while a cart is mid-checkout, and an empty list is the honest
   // answer until the shopper changes the address.
-  if (outsideServiceRegion(config, address)) return [];
-  return shippingOptionsFor(
-    zoneFor(config.zones, address.countryCode, address.region),
-    config.storeCurrency,
-  ).map((option) => districtPriced(option, ruling));
+  if (serviceRefusalFor(config, address)) return none();
+  const zone = zoneFor(config.zones, address.countryCode, address.region);
+  /* THE COURIER PRICES DELIVERY WHENEVER ONE IS SWITCHED ON, and the zone and
+     district rates below become what the shop charges when it cannot be reached
+     — `null` is every failure a courier can have (`courier-rates.ts`). */
+  const courier = catalog
+    ? await courierShippingOptions(db, {
+        lines: await listLines(db, cartId),
+        address,
+        currency: config.storeCurrency,
+        taxable: zone.shippingTaxable,
+        catalog,
+      })
+    : null;
+  if (courier?.kind === 'quoted') return { options: courier.options, refusal: null };
+  /* A COURIER'S REFUSAL IS NOT FALLEN BACK FROM. It has already said it will
+     not carry this parcel, so pricing it at the shop's own flat rate would
+     sell a delivery nobody can perform - see `CourierOutcome`. */
+  if (courier?.kind === 'refused') {
+    return { options: [], refusal: { code: courier.code, message: courier.message } };
+  }
+  return {
+    options: shippingOptionsFor(zone, config.storeCurrency).map((option) =>
+      districtPriced(option, ruling),
+    ),
+    refusal: null,
+  };
+}
+
+/**
+ * The options alone.
+ *
+ * KEPT AS ITS OWN FUNCTION rather than folded into `shippingOffer`'s callers,
+ * because every caller that predates international shipping wants exactly this
+ * and gains nothing from learning a second shape.
+ */
+export async function shippingOptionsForCart(
+  db: Db,
+  config: CheckoutConfig,
+  cartId: string,
+  catalog?: CatalogPort,
+): Promise<ShippingQuote[]> {
+  return (await shippingOffer(db, config, cartId, catalog)).options;
 }
 
 export async function setShipping(
   db: Db,
   config: CheckoutConfig,
   a: { cartId: string; optionId: string; baseRevision?: number },
+  /* Same contract as `shippingOptionsForCart`: absent means the courier is not
+     consulted, so a courier option id would simply not resolve and be refused. */
+  catalog?: CatalogPort,
 ): Promise<ShippingQuote> {
   const address = await getAddress(db, a.cartId, 'shipping');
   if (!address) throw new BadRequestError('shipping_address');
   const ruling = await districtRuling(db, config, address.district ?? null);
   if (ruling.refused) throw new BadRequestError('outside_delivery_area');
-  if (outsideServiceRegion(config, address)) {
-    throw new BadRequestError('outside_service_region');
-  }
+  const shippingRefusal = serviceRefusalFor(config, address);
+  if (shippingRefusal) throw refusalError(shippingRefusal);
   const zone = zoneFor(config.zones, address.countryCode, address.region);
-  const option = shippingOptionById(zone, config.storeCurrency, a.optionId);
+
+  /* A COURIER OPTION IS RE-QUOTED HERE, NEVER READ OFF THE REQUEST. Its id
+     carries the amount, and this one arrived over HTTP — so the only thing
+     trusted from it is that the shopper meant the courier. The price written to
+     the cart is the one this server has just been quoted itself. */
+  let option: ShippingQuote | null;
+  if (isCourierOptionId(a.optionId)) {
+    const courier = catalog
+      ? await courierShippingOptions(db, {
+          lines: await listLines(db, a.cartId),
+          address,
+          currency: config.storeCurrency,
+          taxable: zone.shippingTaxable,
+          catalog,
+        })
+      : null;
+    /* A refusal resolves to no option, and the `shipping_option` refusal below
+       is the right answer to a client asking for one the courier declined. */
+    option = courier?.kind === 'quoted' ? (courier.options[0] ?? null) : null;
+  } else {
+    option = shippingOptionById(zone, config.storeCurrency, a.optionId);
+  }
   // An option from ANOTHER zone is refused rather than honoured: accepting the
   // UK next-day price for a parcel to France is a real loss on every order.
   if (!option) throw new BadRequestError('shipping_option');
@@ -671,7 +833,10 @@ export async function setShipping(
   // Re-priced on the way OUT, not on the way in: the cart stores the option ID
   // and the freeze re-derives the amount, so what matters is that the number
   // shown here is the number the freeze will reach — same ruling, same result.
-  return districtPriced(option, ruling);
+  /* A COURIER'S PRICE IS ALREADY THE PRICE. The district override exists to
+     correct a zone's flat rate for one area; a quote for this exact basket to
+     this exact state is not a flat rate and has nothing to correct. */
+  return isCourierOptionId(option.id) ? option : districtPriced(option, ruling);
 }
 
 // ---------------------------------------------------------------------- start
@@ -803,6 +968,7 @@ type PriceOutcome =
       totals: FrozenTotals;
       frozenLines: StoredCheckoutLine[];
       redemption: FrozenRedemption | null;
+      offers: AddOnOffer[];
     }
   | { ok: false; reason: 'empty_cart' }
   | { ok: false; reason: 'no_shipping_address' }
@@ -812,6 +978,11 @@ type PriceOutcome =
    *  that one names a district the customer picked from a list, and in simple
    *  mode there is no list. */
   | { ok: false; reason: 'outside_service_region' }
+  /** The address's country is outside `served_countries` (migration 1060). Its
+   *  own reason for the same reason again: "we don't ship to Canada" and "we
+   *  don't deliver to Kano yet" are different sentences with different next
+   *  steps, and only one of them is fixed by editing the address. */
+  | { ok: false; reason: 'outside_service_country' }
   | { ok: false; reason: 'unresolved_lines'; variantIds: string[] }
   /**
    * The cart's discount code no longer applies (admin#100 Part B).
@@ -878,21 +1049,45 @@ async function priceCart(
   // answer would be a refund.
   const districts = await districtRuling(db, config, address.district ?? null);
   if (districts.refused) return { ok: false, reason: 'outside_delivery_area' };
-  // AND THE REGION RESTRICTION, ruled on again for the identical reason: an
-  // owner can add one while this cart sits at the payment step, and the freeze
-  // is the last instant a refusal costs nothing rather than a refund.
-  if (outsideServiceRegion(config, address)) {
-    return { ok: false, reason: 'outside_service_region' };
+  // AND WHERE THE SHOP SHIPS, ruled on again for the identical reason: an owner
+  // can narrow the country or region list while this cart sits at the payment
+  // step, and the freeze is the last instant a refusal costs nothing rather
+  // than a refund.
+  const refusal = serviceRefusalFor(config, address);
+  if (refusal) {
+    return {
+      ok: false,
+      reason: refusal === 'country' ? 'outside_service_country' : 'outside_service_region',
+    };
   }
 
   const zone = zoneFor(config.zones, address.countryCode, address.region);
-  const chosen = cart.shippingOptionId
-    ? shippingOptionById(zone, config.storeCurrency, cart.shippingOptionId)
-    : null;
+
+  /* A COURIER-PRICED OPTION CARRIES ITS OWN AMOUNT in the id `setShipping`
+     wrote (`courier-rates.ts`), and that is what makes this re-derivable with
+     no second call to the courier at the payment step. The alternative —
+     re-quoting here — would put a network call in the money path and let the
+     number move after the shopper had agreed to it, which is the exact drift
+     `putAddresses` stores the zone to avoid. */
+  const storedOptionId = cart.shippingOptionId;
+  const courierMinor = storedOptionId ? amountFromCourierOptionId(storedOptionId) : null;
+  let chosen: ShippingQuote | null = null;
+  if (storedOptionId && courierMinor != null) {
+    chosen = {
+      id: storedOptionId,
+      label: courierLabel(storedOptionId),
+      amount: money(courierMinor, config.storeCurrency),
+      taxable: zone.shippingTaxable,
+    };
+  } else if (storedOptionId) {
+    chosen = shippingOptionById(zone, config.storeCurrency, storedOptionId);
+  }
   // The district's flat rate replaces the zone amount HERE, before the totals
   // engine runs — so the frozen number, the only number ever charged, is the
-  // district one. `setShipping` showed the customer this same figure.
-  const shipping = chosen ? districtPriced(chosen, districts) : null;
+  // district one. `setShipping` showed the customer this same figure. A
+  // courier's own quote is left alone, for the reason `setShipping` gives.
+  const shipping =
+    chosen == null ? null : courierMinor != null ? chosen : districtPriced(chosen, districts);
 
   /*
    * ONE `quote` PER LINE, and the result is carried forward rather than
@@ -1005,8 +1200,32 @@ async function priceCart(
     discount: null,
   });
 
-  const redemption = undiscounted.ok
-    ? await quoteRedemption(db, config, cart, undiscounted.totals.grandTotal.amount, redeemPoints)
+  /*
+   * THE ADD-ONS, evaluated on the subtotal the ladder left, before points are
+   * quoted — so a charged add-on is inside the base the points cap measures.
+   * An unanswered ask is not in `applied` (owner: skip, never refuse).
+   */
+  const addOns = await evaluateCartAddOns(db, config.addOns, {
+    cart,
+    quotes,
+    address,
+    subtotalMinor: undiscounted.ok ? undiscounted.totals.subtotal.amount : 0,
+  });
+  const base =
+    addOns.applied.length > 0
+      ? computeTotals({
+          currency: cart.currency,
+          lines: totalsLines,
+          shipping,
+          tax,
+          adjustments: [],
+          discount: null,
+          addOns: addOns.applied,
+        })
+      : undiscounted;
+
+  const redemption = base.ok
+    ? await quoteRedemption(db, config, cart, base.totals.grandTotal.amount, redeemPoints)
     : null;
 
   /*
@@ -1027,8 +1246,9 @@ async function priceCart(
           tax,
           adjustments: redemption ? [redemption.quote.adjustment] : [],
           discount,
+          addOns: addOns.applied,
         })
-      : undiscounted;
+      : base;
 
   if (!computed.ok) {
     if (computed.reason === 'unresolved_lines') {
@@ -1048,7 +1268,7 @@ async function priceCart(
     throw new Error(`cart ${cart.id} has an unusable currency`);
   }
 
-  return { ok: true, totals: computed.totals, frozenLines, redemption };
+  return { ok: true, totals: computed.totals, frozenLines, redemption, offers: addOns.offers };
 }
 
 /**
@@ -1155,7 +1375,7 @@ export interface PreviewRedemption {
 }
 
 export type PreviewOutcome =
-  | { ok: true; totals: FrozenTotals; redemption: PreviewRedemption | null }
+  | { ok: true; totals: FrozenTotals; redemption: PreviewRedemption | null; addOns: AddOnOffer[] }
   | PricingRefusal;
 
 /**
@@ -1212,6 +1432,7 @@ export async function previewCheckout(
           balanceAfter: quote.balanceAfter,
         }
       : null,
+    addOns: priced.offers,
   };
 }
 
@@ -1526,6 +1747,7 @@ async function buildCompletedPayload(
       : {
           code: String(code),
           amountMinor: Math.abs(frozenTotalsRow?.discountTotal.amount ?? 0),
+          shippingWaivedMinor: Math.abs(frozenTotalsRow?.shippingWaived.amount ?? 0),
         };
 
   /*

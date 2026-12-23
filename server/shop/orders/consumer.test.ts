@@ -26,6 +26,7 @@ import { migratedDb, resetOrderTables } from './test/harness';
 import type { RawCtx } from './test/harness';
 import {
   CHECKOUT,
+  CURRENCY,
   CUSTOMER_A,
   T0,
   checkoutCompleted,
@@ -175,6 +176,66 @@ describe('checkout.completed creates the order', () => {
       shippingTotal: 1,
       taxTotal: 1,
       grandTotal: 5400,
+    });
+  });
+
+  it('lands the add-ons on the order and in shop_order_add_ons, in order', async () => {
+    await drive([
+      checkoutCompleted({
+        totals: {
+          subtotal: 4500, shippingTotal: 500, taxTotal: 400, grandTotal: 5550, addOnTotal: 150,
+          addOns: [
+            { id: 'ado_box', title: 'Gift box', mode: 'chosen', amount: 150, listPrice: 150 },
+            { id: 'ado_note', title: 'Note', mode: 'included', amount: 0, listPrice: 50 },
+          ],
+        },
+      }),
+    ]);
+    const read = await readOrderByCheckout(ctx.db, CHECKOUT);
+    expect(read?.order.addOnTotal).toBe(150);
+    expect(read?.addOns.map((a) => [a.position, a.addOnId, a.mode, a.amount, a.listPrice, a.currency])).toEqual([
+      [0, 'ado_box', 'chosen', 150, 150, CURRENCY],
+      [1, 'ado_note', 'included', 0, 50, CURRENCY],
+    ]);
+    /* An event written before 0960 carries no unit_amount, units or basis, and
+       every one of them meant one unit charged once for the order. */
+    expect(read?.addOns.map((a) => [a.unitAmount, a.units, a.basis])).toEqual([
+      [150, 1, 'order'],
+      [0, 1, 'order'],
+    ]);
+  });
+
+  /*
+   * THE ROW THE MIGRATION EXISTS FOR. Before 0960 every one of these numbers
+   * was refused by a CHECK: add_on_total >= 0, amount >= 0, and a mode column
+   * that knew two words. This test writes them through the real consumer into
+   * the real table, so the constraints are exercised rather than described.
+   */
+  it('takes a REMOVED add-on, negative amount and all, into shop_order_add_ons', async () => {
+    await drive([
+      checkoutCompleted({
+        totals: {
+          subtotal: 4500, shippingTotal: 500, taxTotal: 400, grandTotal: 3400, addOnTotal: -2000,
+          addOns: [
+            {
+              id: 'ado_pack', title: 'Packaging', mode: 'removed',
+              amount: -2000, listPrice: 500, unitAmount: -500, units: 4, basis: 'item',
+            },
+          ],
+        },
+      }),
+    ]);
+    const read = await readOrderByCheckout(ctx.db, CHECKOUT);
+    expect(read?.order.addOnTotal).toBe(-2000);
+    expect(read?.addOns).toHaveLength(1);
+    expect(read?.addOns[0]).toMatchObject({
+      addOnId: 'ado_pack',
+      mode: 'removed',
+      amount: -2000,
+      listPrice: 500,
+      unitAmount: -500,
+      units: 4,
+      basis: 'item',
     });
   });
 });

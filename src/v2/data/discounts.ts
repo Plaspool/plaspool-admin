@@ -15,9 +15,13 @@ import { marketingApi, type Discount } from '../../data/api-marketing';
  * CREATE IS A DISCRIMINATED UNION, not a wide object. The `percent` branch
  * carries `percentBps` and MUST NOT carry `amountMinor` or `currency`; the
  * `fixed_amount` branch is the mirror and its `currency` is required beside the
- * amount. The route's schema is `.strict()`, so sending a key from the wrong
- * branch is a 400 rather than a field quietly ignored — which is why the two
- * drafts below are separate types and never merged for convenience.
+ * amount. The `free_shipping` branch carries `shippingCapMinor` — absent means
+ * waive the whole delivery charge — and its `currency` is required WHENEVER A CAP
+ * IS SET and useless without one (`routes.ts`'s refinement, because `port.ts`
+ * judges the cap against the cart's currency). The route's schema is `.strict()`,
+ * so sending a key from the wrong branch is a 400 rather than a field quietly
+ * ignored — which is why the three drafts below are separate types and never
+ * merged for convenience.
  *
  * PATCH CANNOT CHANGE WHAT A CODE IS WORTH. There is no `code`, `kind`,
  * `percentBps`, `amountMinor` or `currency` in the patch body, and the server
@@ -55,7 +59,18 @@ export interface FixedDraft {
   note?: string | null;
 }
 
-export type DiscountDraft = PercentDraft | FixedDraft;
+export interface FreeShippingDraft {
+  kind: 'free_shipping';
+  code: string;
+  shippingCapMinor?: number;
+  currency?: string;
+  startsAt?: number | null;
+  endsAt?: number | null;
+  maxRedemptions?: number | null;
+  note?: string | null;
+}
+
+export type DiscountDraft = PercentDraft | FixedDraft | FreeShippingDraft;
 
 export const discountsApi = {
   list: (signal?: AbortSignal) => marketingApi.listDiscounts(signal),
@@ -95,6 +110,8 @@ export const discountsApi = {
  *  alphanumerics, hyphens and underscores. Mirrored from the route so the form
  *  can refuse locally instead of round-tripping to a 400. */
 export const CODE_PATTERN = /^[A-Z0-9][A-Z0-9_-]{2,31}$/;
+
+export const SHIPPING_CAP_MINOR_MAX = 2_147_483_647;
 
 export function normaliseCode(input: string): string {
   return input.trim().toUpperCase();

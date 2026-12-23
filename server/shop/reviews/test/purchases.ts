@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import type { Db } from '../../../db/client';
+import { LAUNCH_AT } from '../../../../shared/commerce/era';
 
 /**
  * A REAL PURCHASE, built out of real rows — the fixture every review test now
@@ -63,6 +64,12 @@ export async function givePurchase(
        exists rather than a made-up uuid. `category` and `revision` are NOT NULL
        with no default and are the two columns this fixture forgot on its first
        run — see the header about exactly this brittleness. */
+    /*
+     * The conflict target names the partial index that actually guards this row:
+     * `slug` is unique per launch era (migration 1340), and the fixture stamps
+     * 2023, so the arbiter is the pre-launch half. A bare `ON CONFLICT (slug)`
+     * no longer infers anything and would fail with 42P10 rather than skip.
+     */
     await db.execute(sql`
       INSERT INTO shop_products
         (id, slug, title, description, description_text, status, category,
@@ -71,11 +78,11 @@ export async function givePurchase(
               ${JSON.stringify({ type: 'doc', content: [] })}::jsonb, ${''},
               'active', 'test', ${now}, ${now},
               (SELECT id FROM users ORDER BY created_at LIMIT 1), 1)
-      ON CONFLICT (slug) DO NOTHING`);
+      ON CONFLICT (slug) WHERE created_at < ${LAUNCH_AT} DO NOTHING`);
     /* The slug may already exist from an earlier call in the same file; take
        whichever id actually holds it rather than the one just generated. */
     const found = await db.execute(sql`
-      SELECT id FROM shop_products WHERE slug = ${opts.slug}`);
+      SELECT id FROM shop_products WHERE slug = ${opts.slug} AND created_at < ${LAUNCH_AT}`);
     productId = String(found.rows[0]!.id);
   }
 

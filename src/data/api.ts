@@ -10,6 +10,8 @@ import {
   StaleWriteError,
 } from './errors';
 import type { NotFeaturableReason } from './errors';
+import { readSettings } from './settings';
+import { ERA_HEADER } from '../../shared/commerce/era';
 import type {
   AuthUser,
   Bundle,
@@ -38,7 +40,12 @@ import type {
  * whole of what this file decides is: which request, and which error class.
  */
 
-const API_BASE = '/api';
+/**
+ * Exported for the one caller that cannot go through `apiFetch`: a printable
+ * document gets a URL handed to an `<a>` rather than a parsed body — see
+ * `api-shop.ts#parcelPdfUrl`. Every other path stays inside this file's `url()`.
+ */
+export const API_BASE = '/api';
 
 // ------------------------------------------------------------ session expiry
 
@@ -208,6 +215,15 @@ function toError(res: Response, body: unknown, opts: RequestOptions): ApiError {
  * is a `__Host-` cookie; without it the browser sends nothing, every route
  * answers 401, and the app looks like it has been logged out while the cookie
  * is sitting in the jar.
+ *
+ * `x-plaspool-era` is on every request for the same kind of reason: the era is a
+ * property of the SCREEN, not of the call. Sent from here rather than passed in by
+ * each caller, a page cannot ask its orders for launch and its totals for
+ * pre-launch — which is what a per-endpoint argument invites, and the disagreement
+ * would be invisible because both answers are real data. Read from the settings
+ * document at request time rather than cached in a module variable, so a tab that
+ * was open when another tab flipped the switcher cannot keep minting requests under
+ * the era it booted with.
  */
 export async function apiFetch<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   const hasBody = opts.body !== undefined;
@@ -216,7 +232,10 @@ export async function apiFetch<T>(path: string, opts: RequestOptions = {}): Prom
     res = await fetch(url(path, opts.query), {
       method: opts.method ?? 'GET',
       credentials: 'include',
-      headers: hasBody ? { 'content-type': 'application/json' } : undefined,
+      headers: {
+        [ERA_HEADER]: readSettings().era,
+        ...(hasBody ? { 'content-type': 'application/json' } : undefined),
+      },
       body: hasBody ? JSON.stringify(opts.body) : undefined,
       signal: opts.signal,
     });

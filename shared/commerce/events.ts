@@ -110,8 +110,35 @@ interface PaymentEventBase extends AmountFields {
  */
 export type PaymentAuthorizedPayload = PaymentEventBase;
 
-/** The money has been taken. This is the one Orders acts on. */
-export type PaymentCapturedPayload = PaymentEventBase;
+/**
+ * WHAT THE GATEWAY WAS ASKED FOR (migration 1140). `amount`/`currency` on the
+ * event stay the naira grand total — the order's authoritative figure — and
+ * this says what was actually charged. For a naira payment `currency` is NGN,
+ * `amount` equals the naira total and `breakdown` is null.
+ *
+ * `breakdown` IS EVIDENCE, NOT A CONTRACT: it is `ChargeBreakdown`
+ * (`shared/commerce/fx.ts`) when Payments wrote it, but Orders only stores and
+ * shows it, so it is typed as an opaque object here rather than re-validated
+ * component by component.
+ */
+export interface PaymentCharge {
+  currency: string;
+  /** Minor units OF `currency` — per its own exponent, never assumed /100. */
+  amount: number;
+  ratesRevision: number | null;
+  country: string | null;
+  breakdown: Record<string, unknown> | null;
+}
+
+/**
+ * The money has been taken. This is the one Orders acts on.
+ *
+ * `charge` is OPTIONAL: every intent created before migration 1140 emits no
+ * such key, and those events are still in the outbox.
+ */
+export interface PaymentCapturedPayload extends PaymentEventBase {
+  charge?: PaymentCharge;
+}
 
 export interface PaymentFailedPayload extends PaymentEventBase {
   /**
@@ -285,6 +312,24 @@ export interface AddressSnapshot {
    */
   district?: string | null;
   /**
+   * THE COURIER'S DELIVERY ZONE — the place name the customer CHOSE from the
+   * active courier's own list (migration 1020), never parsed out of `city` and
+   * never a replacement for it.
+   *
+   * Terminal validates `city` against its per-country list and refuses anything
+   * else with a 400 that kills the whole quote; "Gwarinpa" is not on its list
+   * and "Maitama" is. So the zone travels here and the customer's own words
+   * stay in `city`, `line1` and `line2` — which is what a rider reads, and what
+   * Fez (which validates no city at all) is still sent.
+   *
+   * OPTIONAL for the same reason `district` and `location` are: every event
+   * serialized before migration 1020 lacks the property and a replayed payload
+   * must not become invalid retroactively. Absent and null mean the same thing
+   * — no zone named — and both fall back to `city`, which is exactly how every
+   * order behaved before this field existed.
+   */
+  routingCity?: string | null;
+  /**
    * WHERE THE DOOR IS — the pin a shopper optionally shared (migration 0780).
    *
    * OPTIONAL for the same reason `district` is: every event serialized before
@@ -449,7 +494,7 @@ export interface CheckoutCompletedPayload {
    * in the former, and re-deriving it later would mean re-running an allocation
    * against a cart that no longer exists.
    */
-  discount?: { code: string; amountMinor: number } | null;
+  discount?: { code: string; amountMinor: number; shippingWaivedMinor?: number | null } | null;
   /** Epoch-ms, from the same clock reading as the state change that caused it. */
   occurredAt: number;
 }
@@ -491,6 +536,20 @@ export interface FrozenTotalsShape {
   shipping: { id: string; label: string; amount: AmountFields; taxable: boolean } | null;
   tax: { zone: string; label: string; rateBps: number };
   adjustments: Array<{ code: string; label: string; amount: AmountFields }>;
+  /** OPTIONAL — absent on every payload frozen before add-ons shipped. Same seam as the bulk fields. */
+  addOns?: Array<{
+    id: string;
+    title: string;
+    mode: 'chosen' | 'included' | 'removed';
+    listPrice: AmountFields;
+    /** Signed per-unit price and the count (0960). Absent on every pre-0960 payload. */
+    unitAmount?: AmountFields;
+    units?: number;
+    basis?: 'order' | 'item';
+    /** Signed. Negative only when mode is 'removed'. */
+    amount: AmountFields;
+  }>;
+  addOnTotal?: AmountFields;
   subtotal: AmountFields;
   adjustmentTotal: AmountFields;
   shippingTotal: AmountFields;

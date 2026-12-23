@@ -1,8 +1,10 @@
 import { sql } from 'drizzle-orm';
-import { toEpochMs } from '../../db/client';
+import { toEpochMs, toEpochMsOrNull } from '../../db/client';
 import type { Db } from '../../db/client';
 import { EMAIL_ATTEMPT_LIMIT } from '../orders/repo/emails';
+import { eraBounds, eraScope, type Era } from '../era';
 import type { OrderStatus } from '../orders/repo/orders';
+import { MONEY_EXPRESSIONS, MONEY_FIELDS, readMoney, type AnalyticsMoney } from './analytics';
 import {
   DEFAULT_LOW_STOCK_THRESHOLD,
   listInventory,
@@ -63,10 +65,17 @@ export interface OrderStatusTotal {
 
 export interface RevenueWindow {
   currency: string;
-  /** All three are MINOR UNITS, net of refunds, over orders that were paid. */
-  last24h: number;
-  last7d: number;
-  last30d: number;
+  /**
+   * Each window is the full money split (minor units, over orders paid in the
+   * window): `sales` is ITEM PRICES — the subtotals — and delivery, VAT,
+   * discounts, what was charged, what was refunded and the net all have their
+   * own name. These used to be one `number` each, the net, and the Home tile
+   * printed that as "Revenue" — so a 28,000 order with 3,000 delivery read as
+   * 31,000 of sales (owner, 2026-09-06). Same shape as the analytics screen.
+   */
+  last24h: AnalyticsMoney;
+  last7d: AnalyticsMoney;
+  last30d: AnalyticsMoney;
 }
 
 export interface EmailBacklog {
@@ -76,6 +85,16 @@ export interface EmailBacklog {
   stuck: number;
   /** Delivered. Counted so "0 pending" can be told from "no email ever". */
   sent: number;
+  /**
+   * When the oldest still-waiting intent was written, or `null` if none is.
+   *
+   * THE COUNT ALONE CANNOT SAY WHETHER THE QUEUE IS MOVING. `pending` goes
+   * above zero after every order and back to zero on the next sweep, so a
+   * reader shown "2 waiting" learns nothing, and an alert keyed on it fires on
+   * the happy path until people stop reading it. An AGE separates the ordinary
+   * minute from a queue that nothing is draining.
+   */
+  oldestPendingAt: number | null;
 }
 
 export interface LatestOrder {
@@ -105,6 +124,13 @@ export interface StatsQuery {
   /** Passed in rather than read from the clock, so the windows are testable. */
   now: number;
   threshold?: number;
+  /**
+   * Which era the tiles count. REQUIRED, for the reason `listAllOrders` gives:
+   * the Home tiles are the numbers an operator quotes, and a default that quietly
+   * chose the archive would put a year of pre-launch orders behind a tile labelled
+   * as the live shop.
+   */
+  era: Era;
 }
 
 /**
@@ -124,13 +150,14 @@ export interface StatsQuery {
  * The six statuses are a closed set the client already knows (`OrderStatus`), so
  * rendering a zero for an absent row is one line there and a lie here.
  */
-async function ordersByStatus(db: Db): Promise<OrderStatusTotal[]> {
+async function ordersByStatus(db: Db, era: Era): Promise<OrderStatusTotal[]> {
   const res = await db.execute(sql`
     SELECT o.status                  AS status,
            o.currency                AS currency,
            count(*)::int             AS count,
            sum(o.grand_total)::bigint AS total
       FROM shop_orders o
+     WHERE ${eraScope('o.placed_at', era)}
      GROUP BY o.status, o.currency
      ORDER BY o.status ASC, o.currency ASC`);
   return res.rows.map((row) => ({
@@ -160,26 +187,52 @@ async function ordersByStatus(db: Db): Promise<OrderStatusTotal[]> {
  * nets to zero rather than disappearing, which is what makes a refunded day's
  * revenue go DOWN instead of the order silently leaving the count.
  *
+ * EVERY FIELD OF THE SPLIT, PER WINDOW, from the one `MONEY_EXPRESSIONS` map
+ * the analytics screen sums with — 7 fields × 3 windows, each a `FILTER`ed
+ * aggregate over the same 30-day scan. A refund is order-level money and
+ * nets only `net`; `sales` stays what the items sold for.
+ *
  * ONE PASS OVER THE 30-DAY SET, WITH `FILTER` NARROWING IT TWICE. The `WHERE`
  * bounds the scan to the widest window; the two narrower ones are aggregate
  * filters over the same rows rather than two more queries.
  */
-async function revenue(db: Db, now: number): Promise<RevenueWindow[]> {
-  const net = sql.raw('sum(o.grand_total - o.refunded_total)');
+async function revenue(db: Db, now: number, era: Era): Promise<RevenueWindow[]> {
+  /*
+   * CLAMPED TO THE ERA, THE SAME WAY `shopAnalytics` clamps its window: a trailing
+   * window cannot reach back past the instant this era began, and the widest
+   * window's `WHERE` also carries the era's end so the two narrower `FILTER`s
+   * inherit it. In the launch era before the store has traded, all three windows
+   * collapse onto the same short span — which is the honest answer, and the one
+   * the switcher exists to show.
+   */
+  const bounds = eraBounds(era, now);
+  const windows = [
+    { suffix: '_24h', since: Math.max(now - DAY_MS, bounds.from) },
+    { suffix: '_7d', since: Math.max(now - 7 * DAY_MS, bounds.from) },
+    { suffix: '_30d', since: Math.max(now - 30 * DAY_MS, bounds.from) },
+  ];
+  const columns = sql.join(
+    windows.flatMap((w) =>
+      MONEY_FIELDS.map(
+        (f) =>
+          /* Quoted: see `MONEY_COLUMNS` — Postgres folds an unquoted alias. */
+          sql`COALESCE(sum(${sql.raw(MONEY_EXPRESSIONS[f])}) FILTER (WHERE o.paid_at >= ${w.since}), 0)::bigint AS ${sql.raw(`"${f}${w.suffix}"`)}`,
+      ),
+    ),
+    sql.raw(', '),
+  );
   const res = await db.execute(sql`
-    SELECT o.currency AS currency,
-           COALESCE(${net} FILTER (WHERE o.paid_at >= ${now - DAY_MS}), 0)::bigint      AS last24h,
-           COALESCE(${net} FILTER (WHERE o.paid_at >= ${now - 7 * DAY_MS}), 0)::bigint  AS last7d,
-           COALESCE(${net}, 0)::bigint                                                  AS last30d
+    SELECT o.currency AS currency, ${columns}
       FROM shop_orders o
-     WHERE o.paid_at IS NOT NULL AND o.paid_at >= ${now - 30 * DAY_MS}
+     WHERE o.paid_at IS NOT NULL AND o.paid_at >= ${windows[2].since}
+       AND o.paid_at < ${bounds.to}
      GROUP BY o.currency
      ORDER BY o.currency ASC`);
   return res.rows.map((row) => ({
     currency: String(row.currency),
-    last24h: Number(row.last24h),
-    last7d: Number(row.last7d),
-    last30d: Number(row.last30d),
+    last24h: readMoney(row, '_24h'),
+    last7d: readMoney(row, '_7d'),
+    last30d: readMoney(row, '_30d'),
   }));
 }
 
@@ -209,13 +262,30 @@ async function emailBacklog(db: Db): Promise<EmailBacklog> {
                               AND e.attempts <  ${EMAIL_ATTEMPT_LIMIT})::int AS pending,
            count(*) FILTER (WHERE e.sent_at IS NULL AND e.dismissed_at IS NULL
                               AND e.attempts >= ${EMAIL_ATTEMPT_LIMIT})::int AS stuck,
-           count(*) FILTER (WHERE e.sent_at IS NOT NULL)::int                AS sent
+           count(*) FILTER (WHERE e.sent_at IS NOT NULL)::int                AS sent,
+           /* THE AGE OF THE OLDEST THING STILL WAITING, which is the only way to
+            * tell a queue that is MOVING from one that is not. A count cannot:
+            * pending is briefly non-zero after every single order, so an alert
+            * on the count alone fires on the happy path and teaches the reader
+            * to ignore it. Measured 2026-09-08 on the preview host, where three
+            * intents sat at attempts = 0 indefinitely because nothing there
+            * calls the sweep — a state indistinguishable, by count, from an
+            * order placed one second ago.
+            *
+            * Column names are BARE in here on purpose: a backtick inside a
+            * sql template literal closes it, and the error it produces names
+            * neither SQL nor the backtick (CLAUDE.md §5). */
+           min(e.created_at) FILTER (WHERE e.sent_at IS NULL AND e.dismissed_at IS NULL
+                              AND e.attempts <  ${EMAIL_ATTEMPT_LIMIT})      AS oldest_pending_at
       FROM shop_order_email_intents e`);
   const row = res.rows[0];
   return {
     pending: Number(row.pending),
     stuck: Number(row.stuck),
     sent: Number(row.sent),
+    /* NULL whenever `pending` is 0 — an empty queue has no oldest member, and
+     * `toEpochMsOrNull` keeps that distinct from the epoch. */
+    oldestPendingAt: toEpochMsOrNull(row.oldest_pending_at),
   };
 }
 
@@ -237,10 +307,11 @@ async function emailBacklog(db: Db): Promise<EmailBacklog> {
  *     and HANDOFF §2 A4 explicitly allocates none to this work. Recorded here so
  *     it is a known cost rather than a surprise.
  */
-async function latestOrders(db: Db): Promise<LatestOrder[]> {
+async function latestOrders(db: Db, era: Era): Promise<LatestOrder[]> {
   const res = await db.execute(sql`
     SELECT o.id, o.order_number, o.email, o.status, o.currency, o.grand_total, o.placed_at
       FROM shop_orders o
+     WHERE ${eraScope('o.placed_at', era)}
      ORDER BY o.placed_at DESC, o.id ASC
      LIMIT ${LATEST_ORDER_COUNT}`);
   return res.rows.map((row) => ({
@@ -275,15 +346,15 @@ export async function shopStats(db: Db, q: StatsQuery): Promise<ShopStats> {
   const lowStockThreshold = q.threshold ?? DEFAULT_LOW_STOCK_THRESHOLD;
 
   const [statuses, revenues, low, emails, latest] = await Promise.all([
-    ordersByStatus(db),
-    revenue(db, q.now),
+    ordersByStatus(db, q.era),
+    revenue(db, q.now, q.era),
     listInventory(db, {
       belowOnly: true,
       threshold: lowStockThreshold,
       limit: LOW_STOCK_PREVIEW,
     }),
     emailBacklog(db),
-    latestOrders(db),
+    latestOrders(db, q.era),
   ]);
 
   return {

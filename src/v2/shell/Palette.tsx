@@ -215,7 +215,11 @@ export function Palette({ open, onClose }: { open: boolean; onClose: () => void 
           meta:
             d.kind === 'percent'
               ? `${((d.percentBps ?? 0) / 100).toFixed((d.percentBps ?? 0) % 100 === 0 ? 0 : 2)}% off`
-              : money(d.amountMinor ?? 0, d.currency ?? 'NGN'),
+              : d.kind === 'free_shipping'
+                ? d.shippingCapMinor === null
+                  ? 'Free delivery'
+                  : `Up to ${money(d.shippingCapMinor, d.currency ?? 'NGN')} off delivery`
+                : money(d.amountMinor ?? 0, d.currency ?? 'NGN'),
           to: '/discounts',
         }));
       if (hits.length) result.push({ label: 'Discounts', hits });

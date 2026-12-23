@@ -21,6 +21,7 @@ import { CHECKOUT, T0, checkoutCompleted, insertEvents, paymentCaptured } from '
 import { sweepCommerceEvents, type ConsumerDeps } from './repo/consumer';
 import { markOrderPaid, readOrder, readOrderByCheckout } from './repo/orders';
 import { createFulfillment, shipFulfillment } from './repo/fulfillments';
+import { recordCourierBooking } from './repo/courier';
 import { EMAIL_ATTEMPT_LIMIT, listIntents, sweepEmailIntents } from './repo/emails';
 import {
   LoggingMailer,
@@ -342,6 +343,25 @@ describe('what the customer would read', () => {
     expect(confirmation.body).toContain('Enamel Mug');
   });
 
+  it('lists the add-ons under the goods, and says Included for a free one', async () => {
+    await insertEvents(ctx.db, [
+      checkoutCompleted({
+        totals: {
+          subtotal: 4500, shippingTotal: 500, taxTotal: 400, grandTotal: 5550, addOnTotal: 150,
+          addOns: [
+            { id: 'ado_box', title: 'Gift box', mode: 'chosen', amount: 150, listPrice: 150 },
+            { id: 'ado_note', title: 'Note', mode: 'included', amount: 0, listPrice: 50 },
+          ],
+        },
+      }),
+    ]);
+    await sweepCommerceEvents(ctx.db, { origin: null }, NOW);
+    const read = await readOrderByCheckout(ctx.db, CHECKOUT);
+    const [placed] = (await listIntents(ctx.db, read!.order.id)).filter((i) => i.kind === 'placed');
+    expect(placed?.body).toContain('1 × Gift box (Add-on) — 1.50 USD');
+    expect(placed?.body).toContain('1 × Note (Included) — Included');
+  });
+
   it('carries a guest access link whose token opens THAT order and no other', async () => {
     const read = await paidOrderWithLink();
     const mailer = new LoggingMailer();
@@ -426,6 +446,62 @@ describe('what the customer would read', () => {
     expect(shipment!.body).toContain('Logo T-Shirt');
     // The mug is still in the warehouse. Telling the customer otherwise is a support call.
     expect(shipment!.body).not.toContain('Enamel Mug');
+    /* A parcel shipped by hand has no tracking PAGE, only a number — the panel
+     * is exactly the two rows it has always been. */
+    expect(shipment!.body).not.toContain('Track:');
+  });
+
+  /**
+   * THE TRACKING LINK, AND WHY THIS TEST GOES THROUGH THE REPOSITORY AND NOT
+   * THROUGH `renderShipment` ALONE.
+   *
+   * `tracking_url` is written by the courier (migration 0980) and read by the
+   * ship transition; a unit test on the renderer would pass with `shipTransition`
+   * never passing the field along, which is the seam this feature actually adds.
+   * So the courier books the parcel, the parcel ships, and the assertion is on
+   * the message a customer would receive.
+   */
+  it('a courier-booked parcel puts the tracking PAGE in the shipment mail', async () => {
+    const read = await paidOrderWithLink();
+    const fulfillment = await createFulfillment(
+      ctx.db,
+      read.order.id,
+      { lines: [{ orderLineId: read.lines[1].id, qty: 1 }], carrier: null, trackingNumber: null },
+      ACTOR,
+      NOW,
+    );
+    await recordCourierBooking(ctx.db, fulfillment.id, {
+      provider: 'fez',
+      providerRef: 'ASAC9',
+      carrier: 'Fez Delivery',
+      trackingNumber: 'ASAC9',
+      trackingUrl: 'https://t.test/x',
+      labelUrl: null,
+      costMinor: 645000,
+      rawStatus: 'Pending Pick-Up',
+      state: 'booked',
+      now: NOW,
+      actorId: ACTOR,
+      message: 'Booked with Fez Delivery',
+    });
+    await shipFulfillment(ctx.db, fulfillment.id, NOW, null, ACTOR);
+
+    const mailer = new LoggingMailer();
+    await sweepEmailIntents(ctx.db, mailer, NOW + 100);
+    const shipment = mailer.sent.find((m) => m.subject.includes('has shipped'));
+    expect(shipment).toBeDefined();
+    expect(shipment!.body).toContain('Track: https://t.test/x');
+    // The two rows that were always there are untouched by the third.
+    expect(shipment!.body).toContain('Fez Delivery');
+    expect(shipment!.body).toContain('ASAC9');
+    expect(shipment!.html).toContain('https://t.test/x');
+    /*
+     * AND IT IS AN ANCHOR, not a line of text that happens to be a URL.
+     * Outlook renders mail through Word, which does not auto-linkify a bare
+     * URL — so the one row in this email whose entire job is "click here to
+     * see where your parcel is" arrived as something to retype by hand.
+     */
+    expect(shipment!.html).toContain('href="https://t.test/x"');
   });
 });
 

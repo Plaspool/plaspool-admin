@@ -20,6 +20,11 @@ vi.setConfig({ testTimeout: 20_000 });
  *    stores basis points; the person types a percent. A stored 750 must read
  *    as 7.5, and a typed 12.5 must travel as 1250 — each direction wrong by
  *    a factor of 100 is the failure that ships quietly.
+ *  - **A zone names three states in its row and keeps the rest behind "+N".**
+ *    Rest of Nigeria carries 35, and joined on one line they made the zone
+ *    column wider than the screen. The "+N" lists the rest on hover, PINS on
+ *    click (touch has no hover), and is its own click rather than the row's —
+ *    the row would otherwise open its delivery-options modal.
  *
  * `fetch` IS STUBBED, NOT `../../data/api-shop`, for the reason the rewards
  * suite gives: the path, the method and the body are the three things most
@@ -164,8 +169,30 @@ const restZone: ShopShippingZone = {
   ],
 };
 
-function withZones(): void {
-  when(ZONES, { items: [namedZone, restZone] });
+/* Rest of Nigeria as production has it: every state the two named zones do
+   not — 35 names. Three show; the other 32 sit behind the "+32". */
+const wideZone: ShopShippingZone = {
+  id: 'zone_rest_ng',
+  label: 'Rest of Nigeria',
+  countries: ['NG'],
+  regions: [
+    'Kaduna', 'Abia', 'Borno', 'Adamawa', 'Akwa Ibom', 'Anambra', 'Bauchi', 'Bayelsa', 'Benue',
+    'Cross River', 'Delta', 'Ebonyi', 'Edo', 'Ekiti', 'Enugu', 'Gombe', 'Imo', 'Jigawa', 'Kano',
+    'Katsina', 'Kebbi', 'Kogi', 'Kwara', 'Nasarawa', 'Niger', 'Ogun', 'Ondo', 'Osun', 'Oyo',
+    'Plateau', 'Rivers', 'Sokoto', 'Taraba', 'Yobe', 'Zamfara',
+  ],
+  taxRateBps: 750,
+  taxLabel: 'VAT',
+  shippingTaxable: false,
+  isFallback: false,
+  position: 2,
+  options: [
+    { id: 'opt_rest_ng', zoneId: 'zone_rest_ng', label: 'Standard', amountMinor: 1_000_000, estimate: '3–5 days', position: 0 },
+  ],
+};
+
+function withZones(extra: ShopShippingZone[] = []): void {
+  when(ZONES, { items: [namedZone, restZone, ...extra] });
 }
 
 function mount() {
@@ -188,6 +215,123 @@ async function openMenu(
 }
 
 // ============================================================================
+
+const SETTINGS = '/api/shop/admin/delivery-settings';
+
+function withSettings(servedCountries: string[], revision = 3): void {
+  when(SETTINGS, (_url, init) => ({
+    body: {
+      settings: {
+        addressMode: 'district',
+        locationOffered: false,
+        servedRegions: null,
+        /* A PATCH answers with what it was asked to store, so the card's
+           optimistic-free "render what came back" path is what gets driven. */
+        servedCountries:
+          (init.method ?? 'GET') === 'PATCH'
+            ? ((JSON.parse(String(init.body)) as { servedCountries?: string[] }).servedCountries ??
+              servedCountries)
+            : servedCountries,
+        revision: (init.method ?? 'GET') === 'PATCH' ? revision + 1 : revision,
+        updatedAt: 0,
+      },
+    },
+  }));
+}
+
+/**
+ * WHERE WE SHIP — the switch that opens international selling (migration 1060).
+ *
+ * The country list was a hardcoded constant until 1060, so the storefront
+ * disabled Continue for every foreign address no matter which zones existed.
+ * What matters on this card is therefore not that it renders, but that the
+ * BODY it sends is the list the server will store — and that it says out loud
+ * when a country has no delivery price, since an unzoned country quotes the
+ * catch-all's deliberately punitive international rate.
+ */
+describe('where we ship', () => {
+  it('lists the countries the shop serves, by name rather than by code', async () => {
+    withZones();
+    withSettings(['NG', 'GB']);
+    mount();
+
+    expect(await screen.findByText('Nigeria')).toBeTruthy();
+    expect(await screen.findByText('United Kingdom')).toBeTruthy();
+  });
+
+  it('sends the whole new list when a country is added', async () => {
+    const user = userEvent.setup();
+    withZones();
+    withSettings(['NG']);
+    mount();
+
+    await screen.findByText('Nigeria');
+    await user.selectOptions(await screen.findByLabelText('Add a country'), 'GH');
+
+    await waitFor(() => expect(bodiesOf(SETTINGS, 'PATCH')).toHaveLength(1));
+    /* The WHOLE list, not a delta — `servedCountries` replaces, and a patch
+       carrying only the new country would silently close the shop's home
+       market. And the CAS revision, so a second tab cannot overwrite this. */
+    expect(bodiesOf(SETTINGS, 'PATCH')[0]).toEqual({
+      expectedRevision: 3,
+      servedCountries: ['NG', 'GH'],
+    });
+  });
+
+  it('sends the list without the one removed', async () => {
+    const user = userEvent.setup();
+    withZones();
+    withSettings(['NG', 'GB']);
+    mount();
+
+    await user.click(await screen.findByRole('button', { name: 'Stop shipping to United Kingdom' }));
+
+    await waitFor(() => expect(bodiesOf(SETTINGS, 'PATCH')).toHaveLength(1));
+    expect(bodiesOf(SETTINGS, 'PATCH')[0]).toMatchObject({ servedCountries: ['NG'] });
+  });
+
+  /*
+   * NIGERIA CANNOT BE REMOVED, and the reason is not sentiment. The FIRST
+   * country in the list is what `serviceRefusal` treats as home when deciding
+   * whether the `served_regions` restriction applies, so dragging Nigeria out
+   * would silently re-scope a Nigerian state list onto whichever country
+   * sorted first.
+   */
+  it('offers no way to remove the home country', async () => {
+    withZones();
+    withSettings(['NG', 'GB']);
+    mount();
+
+    await screen.findByText('Nigeria');
+    expect(screen.queryByRole('button', { name: 'Stop shipping to Nigeria' })).toBeNull();
+  });
+
+  /*
+   * THE MISTAKE WORTH NAMING. Adding a country does not price it: with no zone
+   * of its own it falls to the catch-all, seeded at the punitive international
+   * rate so a forgotten price fails safe rather than giving away shipping.
+   */
+  it('warns when a served country has no zone naming it', async () => {
+    withZones();
+    withSettings(['NG', 'GB']);
+    mount();
+
+    const warning = await screen.findByText(/no delivery price/i);
+    expect(warning).toBeTruthy();
+    expect((await screen.findByText(/United Kingdom.*no zone of its own/is)).textContent).toContain(
+      'United Kingdom',
+    );
+  });
+
+  it('stays quiet when every served country is priced', async () => {
+    withZones([{ ...namedZone, id: 'zone_uk', label: 'UK', countries: ['GB'], regions: [] }]);
+    withSettings(['NG', 'GB']);
+    mount();
+
+    await screen.findByText('United Kingdom');
+    expect(screen.queryByText(/no delivery price/i)).toBeNull();
+  });
+});
 
 describe('the zones screen', () => {
   it('offers no Delete on the only fallback zone’s row', async () => {
@@ -290,5 +434,56 @@ describe('the zones screen', () => {
       shippingTaxable: false,
       isFallback: false,
     });
+  });
+
+  it('names three states in the row and keeps the rest behind +N', async () => {
+    const user = userEvent.setup();
+    withZones([wideZone]);
+    mount();
+
+    const title = await screen.findByText('Rest of Nigeria');
+    const row = title.closest('tr');
+    if (row === null) throw new Error('no row for Rest of Nigeria');
+
+    /* Three by name, then the count — never the whole list, which is what
+       stretched the table past the screen. */
+    expect(row.textContent).toContain('Kaduna, Abia, Borno');
+    expect(row.textContent).not.toContain('Adamawa');
+    const more = within(row as HTMLElement).getByRole('button', { name: 'Show the other 32 states' });
+    expect(more.textContent).toBe('+32');
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    // A zone that fits needs no button, and the catch-all keeps its sentence.
+    const lagos = (await screen.findByText('Lagos deliveries')).closest('tr') as HTMLElement;
+    expect(within(lagos).queryByRole('button', { name: /Show the other/ })).toBeNull();
+    expect(screen.getByText('Anywhere not covered by another zone')).toBeTruthy();
+
+    // Hover lists the rest — the hidden 32, and none of the three already shown.
+    await user.hover(more);
+    const tip = await screen.findByRole('tooltip');
+    expect(tip.textContent).toContain('32 more states in Rest of Nigeria');
+    expect(tip.textContent).toContain('Adamawa');
+    expect(tip.textContent).toContain('Zamfara');
+    expect(tip.textContent).not.toContain('Kaduna');
+    expect(more.getAttribute('aria-expanded')).toBe('true');
+
+    // …and leaving takes it away again.
+    await user.unhover(more);
+    await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
+    expect(more.getAttribute('aria-expanded')).toBe('false');
+
+    /* A click PINS it — touch has no hover — and is the button's click, not
+       the row's: the row would otherwise open its delivery-options modal. */
+    await user.click(more);
+    expect(await screen.findByRole('tooltip')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await user.unhover(more);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(screen.getByRole('tooltip')).toBeTruthy();
+
+    // Escape closes it and hands focus back to the button.
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
+    expect(document.activeElement).toBe(more);
   });
 });

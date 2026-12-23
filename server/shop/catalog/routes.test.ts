@@ -792,6 +792,59 @@ describe('compare-at, cost and SEO (owner queue 2026-08-25; migrations 0400/0420
     expect('costMinor' in listed!.variants[0]).toBe(false);
   });
 
+  /**
+   * THE SHIPPING WEIGHT IS ADMIN-ONLY (migration 1180), for the reason the
+   * 0420 comment gives about cost: a column added to `Variant` joins the
+   * storefront wire silently, so the strip has to be ASSERTED rather than
+   * intended. The DISPLAYED weight stays — it is the spool size on the product
+   * page, and removing it would break what the storefront draws today.
+   */
+  it('keeps the shipping weight off the storefront while the displayed weight stays', async () => {
+    const created = await createProduct('Packed Heavier');
+    const variantRes = await http.post(`/api/shop/admin/products/${created.id}/variants`, {
+      sku: 'PACKED-1',
+      onHand: 5,
+      weightGrams: 1250,
+      shippingWeightGrams: 1400,
+    });
+    expect(variantRes.status).toBe(201);
+    const { variant } = await json<{ variant: { id: string } }>(variantRes);
+    /* A variant with no current price is not sellable, so it would not appear
+       on the storefront at all and the assertions below would pass vacuously. */
+    expect(
+      (await http.put(`/api/shop/admin/variants/${variant.id}/price`, {
+        amount: 500_000,
+        currency: 'NGN',
+      })).status,
+    ).toBe(200);
+    expect((await http.post(`/api/shop/admin/products/${created.id}/publish`)).status).toBe(200);
+
+    // The admin read keeps it: the edit modal is what it exists for.
+    const adminDetail = await json<{
+      product: { variants: { weightGrams: number; shippingWeightGrams: number }[] };
+    }>(await http.get(`/api/shop/admin/products/${created.id}`));
+    expect(adminDetail.product.variants[0]).toMatchObject({
+      weightGrams: 1250,
+      shippingWeightGrams: 1400,
+    });
+
+    const page = await json<{ product: { variants: Record<string, unknown>[] } }>(
+      await http.get(`/api/shop/products/${created.slug}`),
+    );
+    expect(page.product.variants[0]).toMatchObject({ weightGrams: 1250 });
+    /* Absent as a KEY, not null — a client cannot even see that it exists. */
+    expect('shippingWeightGrams' in page.product.variants[0]!).toBe(false);
+
+    // And the storefront LIST, which serialises through the same mapper.
+    const list = await json<{ items: { id: string; variants: Record<string, unknown>[] }[] }>(
+      await http.get('/api/shop/products'),
+    );
+    const listed = list.items.find((p) => p.id === created.id);
+    expect(listed).toBeDefined();
+    expect(listed!.variants[0]).toMatchObject({ weightGrams: 1250 });
+    expect('shippingWeightGrams' in listed!.variants[0]!).toBe(false);
+  });
+
   it('sets and clears both variant fields through PATCH, refusing junk', async () => {
     const created = await createProduct('Margins');
     const { variant } = await json<{ variant: { id: string } }>(
@@ -865,6 +918,69 @@ describe('compare-at, cost and SEO (owner queue 2026-08-25; migrations 0400/0420
     expect((await http.patch(`/api/shop/admin/variants/${variant.id}`, {})).status).toBe(400);
   });
 
+  /**
+   * THE TWO WEIGHTS ON THE WIRE (migration 1180), through the real app.
+   *
+   * The admin has to be able to tell "delivery uses the weight I display" from
+   * "delivery uses this other number", so the field is served UNRESOLVED — the
+   * COALESCE belongs to the courier reads, not to the edit screen. A route
+   * that answered the resolved weight would make the modal pre-fill an
+   * override onto every variant that has never had one.
+   */
+  it('sets, serves and clears the shipping weight without touching the displayed one', async () => {
+    const created = await createProduct('Two Weights');
+    const variantRes = await http.post(`/api/shop/admin/products/${created.id}/variants`, {
+      sku: 'TWO-W-1',
+      weightGrams: 1250,
+      shippingWeightGrams: 1400,
+    });
+    expect(variantRes.status).toBe(201);
+    /* One read of the body — `json` consumes it, and a second call is a
+       "Body has already been read" TypeError, not a failed assertion. */
+    const { variant } = await json<{
+      variant: { id: string; weightGrams: number | null; shippingWeightGrams: number | null };
+    }>(variantRes);
+    expect(variant).toMatchObject({ weightGrams: 1250, shippingWeightGrams: 1400 });
+
+    /* Absent on create means "no override", NOT "copy the displayed weight". */
+    const plainRes = await http.post(`/api/shop/admin/products/${created.id}/variants`, {
+      sku: 'TWO-W-2',
+      weightGrams: 1250,
+    });
+    expect(await json(plainRes)).toMatchObject({
+      variant: { weightGrams: 1250, shippingWeightGrams: null },
+    });
+
+    /* Changing the shipping weight leaves the shop's own number alone — the
+       whole reason the column exists. */
+    const patched = await http.patch(`/api/shop/admin/variants/${variant.id}`, {
+      shippingWeightGrams: 1600,
+    });
+    expect(patched.status).toBe(200);
+    expect(await json(patched)).toMatchObject({
+      variant: { weightGrams: 1250, shippingWeightGrams: 1600 },
+    });
+
+    /* `null` CLEARS it, so delivery rejoins the displayed weight. */
+    const cleared = await http.patch(`/api/shop/admin/variants/${variant.id}`, {
+      shippingWeightGrams: null,
+    });
+    expect(await json(cleared)).toMatchObject({
+      variant: { weightGrams: 1250, shippingWeightGrams: null },
+    });
+
+    /* Grams, not kilograms, and not a decimal: the column is int4 and a `1.5`
+       reaching it would be rounded by the driver rather than refused. */
+    expect(
+      (await http.patch(`/api/shop/admin/variants/${variant.id}`, { shippingWeightGrams: 1.5 }))
+        .status,
+    ).toBe(400);
+    expect(
+      (await http.patch(`/api/shop/admin/variants/${variant.id}`, { shippingWeightGrams: -1 }))
+        .status,
+    ).toBe(400);
+  });
+
   it('saves, serves and clears SEO copy, normalising the empty string to NULL', async () => {
     const createRes = await http.post('/api/shop/admin/products', {
       title: 'Meta Spool',
@@ -925,5 +1041,133 @@ describe('compare-at, cost and SEO (owner queue 2026-08-25; migrations 0400/0420
       patch: { seoTitle: 'x'.repeat(301) },
     });
     expect(tooLong.status).toBe(400);
+  });
+});
+
+describe('nothing goes on sale without something to sell', () => {
+  beforeAll(login);
+
+  let sellable = 0;
+
+  async function addVariant(
+    productId: string,
+    o: { onHand?: number; backorderable?: boolean; priced?: boolean } = {},
+  ): Promise<string> {
+    sellable += 1;
+    const res = await http.post(`/api/shop/admin/products/${productId}/variants`, {
+      sku: `SELL-${sellable}`,
+      onHand: o.onHand ?? 0,
+      backorderable: o.backorderable ?? false,
+    });
+    expect(res.status).toBe(201);
+    const { variant } = await json<{ variant: { id: string } }>(res);
+    if (o.priced !== false) {
+      expect(
+        (
+          await http.put(`/api/shop/admin/variants/${variant.id}/price`, {
+            amount: 199_900,
+            currency: 'NGN',
+          })
+        ).status,
+      ).toBe(200);
+    }
+    return variant.id;
+  }
+
+  async function draft(
+    title: string,
+    o: { onHand?: number; backorderable?: boolean; priced?: boolean } = {},
+  ): Promise<{ id: string; variantId: string }> {
+    const created = await createProduct(title);
+    const variantId = await addVariant(created.id, o);
+    return { id: created.id, variantId };
+  }
+
+  const statusOf = async (id: string): Promise<string> => {
+    const res = await http.get(`/api/shop/admin/products/${id}`);
+    expect(res.status).toBe(200);
+    return (await json<{ product: { status: string } }>(res)).product.status;
+  };
+
+  const sellOut = async (variantId: string, onHand: number): Promise<void> => {
+    expect(
+      (await http.post(`/api/shop/admin/inventory/${variantId}/adjust`, { delta: -onHand })).status,
+    ).toBe(200);
+  };
+
+  it('publishes a variant that has stock', async () => {
+    const { id } = await draft('Stocked Spool', { onHand: 4 });
+    expect((await http.post(`/api/shop/admin/products/${id}/publish`)).status).toBe(200);
+    expect(await statusOf(id)).toBe('active');
+  });
+
+  it('refuses a priced variant with nothing on the shelf, and names the reason', async () => {
+    const { id } = await draft('Empty Spool', { onHand: 0 });
+    const res = await http.post(`/api/shop/admin/products/${id}/publish`);
+    expect(res.status).toBe(409);
+    expect(await json<{ error: string; operation: string; reason: string }>(res)).toMatchObject({
+      error: 'precondition_failed',
+      operation: 'publish',
+      reason: 'no_stock',
+    });
+    expect(await statusOf(id)).toBe('draft');
+  });
+
+  it('refuses a variant that has stock but no price', async () => {
+    const { id } = await draft('Unpriced Spool', { onHand: 6, priced: false });
+    const res = await http.post(`/api/shop/admin/products/${id}/publish`);
+    expect(res.status).toBe(409);
+    expect((await json<{ reason: string }>(res)).reason).toBe('no_price');
+  });
+
+  it('publishes a sold-out variant that is backorderable', async () => {
+    const { id } = await draft('Backorder Spool', { onHand: 0, backorderable: true });
+    expect((await http.post(`/api/shop/admin/products/${id}/publish`)).status).toBe(200);
+  });
+
+  it('publishes when one variant of several can still be honoured', async () => {
+    const created = await createProduct('Half Empty Spool');
+    await addVariant(created.id, { onHand: 0 });
+    await addVariant(created.id, { onHand: 2 });
+    expect((await http.post(`/api/shop/admin/products/${created.id}/publish`)).status).toBe(200);
+  });
+
+  it('publishes a product that has no variants yet', async () => {
+    // The exemption, on purpose: nothing is set up rather than set up and empty,
+    // and a shopper cannot buy a product with no options in the first place.
+    const created = await createProduct('Bare Spool');
+    expect((await http.post(`/api/shop/admin/products/${created.id}/publish`)).status).toBe(200);
+  });
+
+  it('refuses to put a product back on sale once it has sold through', async () => {
+    const { id, variantId } = await draft('Sold Through Spool', { onHand: 3 });
+    expect((await http.post(`/api/shop/admin/products/${id}/publish`)).status).toBe(200);
+    await sellOut(variantId, 3);
+    expect((await http.post(`/api/shop/admin/products/${id}/unpublish`)).status).toBe(200);
+
+    const res = await http.post(`/api/shop/admin/products/${id}/publish`);
+    expect(res.status).toBe(409);
+    expect((await json<{ reason: string }>(res)).reason).toBe('no_stock');
+    expect(await statusOf(id)).toBe('draft');
+  });
+
+  it('refuses a restore that would return a sold-out product to sale', async () => {
+    const { id, variantId } = await draft('Trashed Sold Out Spool', { onHand: 1 });
+    expect((await http.post(`/api/shop/admin/products/${id}/publish`)).status).toBe(200);
+    await sellOut(variantId, 1);
+    expect((await http.del(`/api/shop/admin/products/${id}`)).status).toBe(200);
+
+    const res = await http.post(`/api/shop/admin/products/${id}/restore`);
+    expect(res.status).toBe(409);
+    expect(
+      await json<{ operation: string; reason: string }>(res),
+    ).toMatchObject({ operation: 'restore', reason: 'no_stock' });
+  });
+
+  it('restores a trashed draft without looking at the shelf', async () => {
+    const { id } = await draft('Trashed Draft Spool', { onHand: 0 });
+    expect((await http.del(`/api/shop/admin/products/${id}`)).status).toBe(200);
+    expect((await http.post(`/api/shop/admin/products/${id}/restore`)).status).toBe(200);
+    expect(await statusOf(id)).toBe('draft');
   });
 });

@@ -108,3 +108,41 @@ export class VariantPreconditionFailedError extends PreconditionFailedError {
     this.variant = variant;
   }
 }
+
+export type SellabilityRefusal = 'no_price' | 'no_stock';
+
+/**
+ * Going on sale refused because there is nothing to sell: the product has
+ * variants, and none of them can be bought.
+ *
+ * A SUBCLASS OF THE LIFECYCLE REFUSAL RATHER THAN A NEW SHAPE. It is the same
+ * answer — a permanent refusal that will still be true on retry, with the
+ * product that refused — and `reason` is the one thing a form needs to say which
+ * of the two sentences to show: an unpriced variant needs a price, an unstocked
+ * one needs stock or the backorder flag.
+ *
+ * A product with NO variants is never refused. Nothing has been set up yet, and
+ * a shopper cannot buy a product with no options in the first place.
+ */
+export class NotSellableError extends ProductPreconditionFailedError {
+  readonly reason: SellabilityRefusal;
+
+  constructor(operation: string, product: Product, reason: SellabilityRefusal) {
+    super(operation, product);
+    this.name = 'NotSellableError';
+    this.reason = reason;
+  }
+}
+
+import type { AddOn } from './add-ons/repo';
+
+/** A stale add-on save, carrying the current row so the editor can offer "load theirs". */
+export class StaleAddOnWriteError extends StaleWriteError {
+  readonly addOn: AddOn | null;
+
+  constructor(expected: number, actual: number, addOn: AddOn | null) {
+    super(expected, actual, null as Post | null);
+    this.name = 'StaleAddOnWriteError';
+    this.addOn = addOn;
+  }
+}

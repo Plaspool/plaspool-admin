@@ -68,6 +68,10 @@ export const SYSTEM_TEMPLATE_STAGES: Record<string, string> = {
   'order.cancellation': 'Ends the order — cancelled',
   'order.refund': 'Ends the order — refunded',
   'order.refund_failed': 'Refund failed — needs a manual refund',
+  /* Staff-facing, like `catalog.export` at the foot of this map, and prefixed
+     the same way: an operator scanning the list has no other way to tell a
+     message that emails US from one that emails a customer. */
+  'order.staff_alert': 'Staff — new order to pack',
   'account.welcome': 'Account — new subscriber',
   'account.invite': 'Account — invited to the admin',
   /* `account.password_reset` had a label here until Clerk became the only
@@ -75,6 +79,13 @@ export const SYSTEM_TEMPLATE_STAGES: Record<string, string> = {
      a stale label precisely so this map cannot outlive the message. */
   'return.awarded': 'Return inspected — points awarded',
   'return.rejected': 'Return inspected — nothing accepted',
+  'review.invite': 'Review — invited after delivery',
+  'review.approved': 'Review — published',
+  'rewards.credit': 'Rewards — balance credited by hand',
+  /* Staff-facing, unlike everything above it, and the label says so because the
+     list gives the operator no other way to tell: a template that emails US
+     reads exactly like one that emails a customer. */
+  'catalog.export': 'Staff — product export ready',
 };
 
 /** True for a template the application itself sends from. */
@@ -218,6 +229,14 @@ export type BroadcastStatus = 'draft' | 'sending' | 'sent' | 'failed';
 export interface EmailBroadcast {
   id: string;
   templateId: string;
+  /**
+   * WHO this broadcast was for (migration 1000). `'all_subscribers'` is
+   * every non-suppressed row in `email_subscribers` — what every broadcast
+   * meant before the "Not bought yet" screen existed, and still the default:
+   * every existing call to `createBroadcast` sends no `audience` and gets
+   * this. `'picked'` means an explicit address list was named instead.
+   */
+  audienceKind: 'all_subscribers' | 'picked';
   subject: string;
   html: string;
   text: string;
@@ -379,11 +398,20 @@ export const emailApi = {
    * behind a separate confirmation. The two are split precisely so the screen
    * can show a real recipient count for this exact broadcast before anybody
    * agrees to anything.
+   *
+   * `audience` IS OPTIONAL AND MUST STAY THAT WAY. Absent, the server enrols
+   * every subscriber — the path every broadcast this shop has ever sent has
+   * taken, and every existing caller still takes it unchanged. Naming one
+   * picks the "Not bought yet" screen's own selection instead, capped at 2000
+   * addresses server-side.
    */
-  async createBroadcast(templateId: string): Promise<EmailBroadcast> {
+  async createBroadcast(
+    templateId: string,
+    audience?: { kind: 'picked'; emails: string[] },
+  ): Promise<EmailBroadcast> {
     const res = await apiFetch<{ broadcast: EmailBroadcast }>('/admin/email/broadcasts', {
       method: 'POST',
-      body: { templateId },
+      body: { templateId, ...(audience ? { audience } : {}) },
       subject: 'Broadcast',
     });
     return res.broadcast;

@@ -101,7 +101,7 @@ export async function hit(
   const row = res.rows[0];
   const count = Number(row.count);
   // `toEpochMs`, not the raw column: PGlite parses int8 to a number and
-  // `@neondatabase/serverless` hands back a string, so `start + windowMs` would
+  // `postgres-js` hands back a string, so `start + windowMs` would
   // be arithmetic in tests and string concatenation in production.
   const start = toEpochMs(row.window_start);
   const retryAfter = Math.max(1, Math.ceil((start + windowMs - now) / 1000));

@@ -103,14 +103,18 @@ export async function sweepMarketingEmailIntents(
     }
 
     try {
-      /* THE STORED COLUMNS, COPIED. `toMessage` is the only way from a row to a
-       * transport in this subsystem, so a letter cannot be re-worded at delivery
-       * time out of labels that have been renamed since (spec D2d). */
-      await mailer.send(toMessage(intent));
-      await db.execute(sql`
-        UPDATE marketing_email_intents
-           SET sent_at = ${now}, last_error = NULL
-         WHERE id = ${intent.id} AND sent_at IS NULL`);
+      if (mailer.enqueue) {
+        await mailer.enqueue({ kind: 'marketing_intent', intentId: intent.id });
+      } else {
+        await mailer.send({
+          ...toMessage(intent),
+          idempotencyKey: `marketing-intent:${intent.id}`,
+        });
+        await db.execute(sql`
+          UPDATE marketing_email_intents
+             SET sent_at = ${now}, last_error = NULL
+           WHERE id = ${intent.id} AND sent_at IS NULL`);
+      }
       summary.sent += 1;
     } catch (err: unknown) {
       /*

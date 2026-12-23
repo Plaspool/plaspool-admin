@@ -2,8 +2,10 @@ import { MailNotConfiguredError } from '../mail/port';
 import {
   AlreadyAwardedError,
   AreaInUseError,
+  AudienceInUseError,
   BelowMinimumError,
   DuplicateAreaError,
+  DuplicateAudienceError,
   DuplicateCodeError,
   DuplicateProgramKeyError,
   InsufficientBalanceError,
@@ -43,7 +45,7 @@ export interface Rendered {
 }
 
 /**
- * Spec §Error catalogue, as a function — the eleven marketing rows plus the one
+ * Spec §Error catalogue, as a function — the sixteen marketing rows plus the one
  * shared error whose global rendering is wrong for this subsystem.
  *
  * THE CODES AND THE PAYLOAD KEYS ARE A FROZEN CONTRACT, not a convention. Every
@@ -97,8 +99,9 @@ export function renderMarketingError(err: unknown): Rendered | null {
 
   /*
    * The shared `stale_write` shape with the entity under its own name —
-   * `program`, `settings`, `request`, `banner` or `discount` — because marketing
-   * has five revisioned entities and none of them is a `post`. Same arrangement
+   * `program`, `settings`, `request`, `banner`, `audience`, `discount` or `area` —
+   * because marketing has seven revisioned entities and none of them is a `post`.
+   * Same arrangement
    * as `StaleProductWriteError` in `server/shop/app.ts`, one entity wider.
    */
   if (err instanceof StaleMarketingWriteError) {
@@ -203,6 +206,14 @@ export function renderMarketingError(err: unknown): Rendered | null {
       status: 409,
       body: { error: 'duplicate_area', region: err.region, name: err.areaName },
     };
+  }
+
+  if (err instanceof AudienceInUseError) {
+    return { status: 409, body: { error: 'audience_in_use', banners: err.banners } };
+  }
+
+  if (err instanceof DuplicateAudienceError) {
+    return { status: 409, body: { error: 'duplicate_audience', name: err.duplicate } };
   }
 
   /*

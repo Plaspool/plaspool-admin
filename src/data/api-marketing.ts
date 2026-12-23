@@ -714,6 +714,62 @@ export function settingsLabels(s: MarketingSettings): ProgramLabels {
   };
 }
 
+// ----------------------------------------------------------------- audiences
+
+/**
+ * Declared a second time rather than imported from `server/marketing/schema.ts`,
+ * the way `Banner`'s placement union already is: this module is the wire contract
+ * and it pulls in no server code. THE COST IS A THIRD PLACE TO REMEMBER — a new
+ * kind lands in `AUDIENCE_KINDS` and here, or the picker offers a bucket the
+ * server refuses.
+ */
+export type AudienceKind =
+  | 'everyone'
+  | 'signed_in'
+  | 'signed_in_not_educator'
+  | 'subscribed'
+  | 'not_subscribed'
+  | 'has_basket'
+  | 'has_ordered';
+
+/**
+ * A bucket, as the list and the picker both need it.
+ *
+ * `memberCount` and `bannerCount` arrive on every row, including the one the
+ * detail screen already knows, because the delete guard's whole message is a
+ * number: "four banners aim at this" is an instruction and "cannot delete" is a
+ * wall. `members` comes on the single-audience read and on the row a write
+ * returns, never on the list: a list carrying every address in every bucket is
+ * a directory of customer emails handed to a browser that will not show them.
+ */
+export interface Audience {
+  id: string;
+  name: string;
+  kind: AudienceKind;
+  memberCount: number;
+  bannerCount: number;
+  revision: number;
+  createdAt: number;
+  updatedAt: number;
+  members?: string[];
+}
+
+export interface AudienceDraft {
+  name: string;
+  kind: AudienceKind;
+  members?: string[];
+}
+
+/** `members` is optional AND the empty array means something: absent leaves the
+ *  list alone, `[]` clears it. Sent RAW, like `BannerPatch` — not because
+ *  `filled()` would eat the empty array (it does not, it drops only `undefined`
+ *  and `''`), but because it would eat a blank name, and that has to come back as
+ *  a 400 the operator can see rather than a rename that quietly did nothing. */
+export interface AudiencePatch extends Partial<Omit<AudienceDraft, 'members'>> {
+  members?: string[];
+  expectedRevision: number;
+}
+
 // ------------------------------------------------------------------- banners
 
 export interface Banner {
@@ -728,6 +784,12 @@ export interface Banner {
   startsAt: number | null;
   endsAt: number | null;
   priority: number;
+  /** Null means no bucket is required to see it. Only a POPUP can carry an aim —
+   *  the server refuses the pair, because no reader honours a targeted bar. The
+   *  bucket's name does not travel here. */
+  audienceId: string | null;
+  /** The RAW blob id. Only admin sees this; the public shape sends a URL. */
+  imageId: string | null;
   revision: number;
   createdAt: number;
   updatedAt: number;
@@ -742,6 +804,8 @@ export interface BannerDraft {
   startsAt?: number | null;
   endsAt?: number | null;
   priority?: number;
+  audienceId?: string | null;
+  imageId?: string | null;
 }
 
 export interface BannerPatch extends Partial<BannerDraft> {
@@ -755,10 +819,11 @@ export interface BannerPatch extends Partial<BannerDraft> {
 export interface Discount {
   id: string;
   code: string;
-  kind: 'percent' | 'fixed_amount';
+  kind: 'percent' | 'fixed_amount' | 'free_shipping';
   percentBps: number | null;
   amountMinor: number | null;
   currency: string | null;
+  shippingCapMinor: number | null;
   status: 'active' | 'disabled';
   startsAt: number | null;
   endsAt: number | null;
@@ -1053,6 +1118,73 @@ export const marketingApi = {
     return body.area;
   },
 
+  // ------------------------------------------------------------- audiences
+  /** Lists the buckets, alphabetically, with both counts and no addresses. */
+  async listAudiences(signal?: AbortSignal): Promise<Audience[]> {
+    const res = await apiFetch<{ audiences: Audience[] }>(`${BASE}/audiences`, { signal });
+    return res.audiences ?? [];
+  },
+
+  /** One bucket WITH its members — the only read that returns addresses. */
+  async getAudience(id: string): Promise<Audience> {
+    const res = await apiFetch<{ audience: Audience }>(`${BASE}/audiences/${seg(id)}`, {
+      id,
+      subject: 'Audience',
+    });
+    return res.audience;
+  },
+
+  /** 201, and it lands with the members it was given. A second bucket whose
+   *  name matches in any casing is 409 `{error:'duplicate_audience', name}`,
+   *  which is the whole reason the unique index is on the folded name rather
+   *  than on a `.trim()` nobody can enforce twice. */
+  async createAudience(draft: AudienceDraft): Promise<Audience> {
+    const res = await apiFetch<{ audience: Audience }>(`${BASE}/audiences`, {
+      method: 'POST',
+      body: draft,
+      subject: 'Audience',
+    });
+    return res.audience;
+  },
+
+  /**
+   * CAS, and the winning row travels back under `audience` so the screen can
+   * render what it collided with instead of refetching.
+   *
+   * SENT RAW rather than through `filled()`: the pruner would keep
+   * `members: []`, but it would drop a blank `name`, and a rename to nothing has
+   * to come back as a 400 naming the field rather than a key that never left the
+   * browser. The same rule the program, settings and banner patches follow.
+   */
+  async patchAudience(id: string, patch: AudiencePatch): Promise<Audience> {
+    const res = await apiFetch<{ audience: Audience }>(`${BASE}/audiences/${seg(id)}`, {
+      method: 'PATCH',
+      body: patch,
+      id,
+      subject: 'Audience',
+    });
+    return res.audience;
+  },
+
+  /**
+   * `{ok: true}` on success, and 409 `{error:'audience_in_use', banners}` — a
+   * COUNT, not rows — while a banner still aims at the bucket. Unlike an area,
+   * nothing is stranded by the refusal: the banners keep their rows and keep not
+   * showing, so the count is a to-do list rather than a rescue plan.
+   *
+   * `expectedRevision` rides in the body, the way every destructive write on
+   * this surface asks for it — a bucket deleted by the person who was looking
+   * at it five minutes ago is the accident that guard is for.
+   */
+  async deleteAudience(id: string, expectedRevision: number): Promise<void> {
+    await apiFetch<{ ok: true }>(`${BASE}/audiences/${seg(id)}`, {
+      method: 'DELETE',
+      body: { expectedRevision },
+      id,
+      subject: 'Audience',
+    });
+  },
+
   /**
    * #6.4. The board's multi-select.
    *
@@ -1308,8 +1440,8 @@ export const marketingApi = {
   },
 
   // ------------------------------------------------------------- discounts
-  /** #24. The model exists ahead of its screen; `/marketing/discounts` is an
-   *  honest placeholder that fetches nothing, so nothing calls this yet. */
+  /** #24. The v2 Discounts screen lists through this, and the order consumer is
+   *  what moves `redeemedCount` — no route here writes that counter. */
   async listDiscounts(signal?: AbortSignal): Promise<Discount[]> {
     const res = await apiFetch<{ discounts: Discount[] }>(`${BASE}/discounts`, { signal });
     return res.discounts ?? [];

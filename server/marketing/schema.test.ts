@@ -563,7 +563,11 @@ describe('migration 0011 is applied', () => {
         marketing_discount_codes_code_ck:
           "CHECK (((code = upper(code)) AND (code ~ '^[A-Z0-9][A-Z0-9_-]{2,31}$'::text)))",
         marketing_discount_codes_kind_ck:
-          "CHECK ((kind = ANY (ARRAY['percent'::text, 'fixed_amount'::text])))",
+          "CHECK ((kind = ANY (ARRAY['percent'::text, 'fixed_amount'::text, 'free_shipping'::text])))",
+        marketing_discount_codes_shipping_cap_ck:
+          'CHECK (((shipping_cap_minor IS NULL) OR (shipping_cap_minor > 0)))',
+        marketing_discount_codes_shipping_cap_kind_ck:
+          "CHECK (((shipping_cap_minor IS NULL) OR (kind = 'free_shipping'::text)))",
         marketing_discount_codes_percent_ck:
           'CHECK (((percent_bps IS NULL) OR ((percent_bps >= 1) AND (percent_bps <= 10000))))',
         marketing_discount_codes_amount_ck:
