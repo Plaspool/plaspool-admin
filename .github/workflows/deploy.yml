@@ -1,0 +1,66 @@
+name: Deploy to Cloudflare
+
+on:
+  push:
+    branches: [develop, master]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy admin -> ${{ github.ref_name == 'master' && 'production' || 'staging' }}
+    runs-on: ubuntu-latest
+    environment: ${{ github.ref_name == 'master' && 'production' || 'staging' }}
+    env:
+      DEPLOY_ENV: ${{ github.ref_name == 'master' && 'production' || 'staging' }}
+      WRANGLER_ENV: ${{ github.ref_name == 'master' && 'prod' || 'dev' }}
+    steps:
+      - name: Enforce deploy branch
+        shell: bash
+        run: |
+          if [ "${GITHUB_REF_NAME}" != "master" ] && [ "${GITHUB_REF_NAME}" != "develop" ]; then
+            echo "Deploy only runs from master (production) or develop (staging). Got: ${GITHUB_REF_NAME}" >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - run: npm ci
+
+      - name: Run Postgres migrations
+        shell: bash
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
+          APP_ORIGINS: ${{ github.ref_name == 'master' && 'https://admin.plaspool.com,https://plaspool.com' || 'https://admin.dev.plaspool.com,https://dev.plaspool.com' }}
+          NODE_EXTRA_CA_CERTS: server/db/supabase-root-ca.pem
+        run: |
+          set -euo pipefail
+          if [ -z "$DATABASE_URL" ]; then
+            echo "DATABASE_URL secret is not set for ${DEPLOY_ENV}" >&2
+            exit 1
+          fi
+          if [ -z "$SESSION_SECRET" ]; then
+            echo "SESSION_SECRET secret is not set for ${DEPLOY_ENV}" >&2
+            exit 1
+          fi
+          npm run db:migrate
+
+      - name: Build admin
+        env:
+          VITE_CLERK_PUBLISHABLE_KEY: ${{ vars.VITE_CLERK_PUBLISHABLE_KEY }}
+        run: npm run build
+
+      - name: Deploy Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler deploy --env "$WRANGLER_ENV"
