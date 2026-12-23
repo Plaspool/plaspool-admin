@@ -182,7 +182,9 @@ export function chargeBreakdown(totals: BreakdownTotals, rates: ChargeRates): Ch
   push('discount', null, totals.discountTotal?.amount ?? 0, base);
   for (const adj of totals.adjustments) push('adjustment', adj.code, adj.amount.amount, base);
   for (const addOn of totals.addOns ?? []) push('addOn', addOn.id, addOn.amount.amount, base);
-  push('shipping', null, totals.shipping ? totals.shipping.amount.amount : (totals.shippingTotal?.amount ?? 0), base);
+  // The CHARGED shipping, not the quote: a `free_shipping` waiver is already out
+  // of `grandTotal`, and the components below must sum to it.
+  push('shipping', null, totals.shippingTotal?.amount ?? (totals.shipping ? totals.shipping.amount.amount : 0), base);
   push('tax', null, totals.taxTotal.amount, base);
 
   const ngnSum = components.reduce((s, c) => s + c.ngnMinor, 0);

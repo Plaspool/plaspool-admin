@@ -408,9 +408,14 @@ export function computeTotals(input: TotalsInput): TotalsResult {
   // 4 — the delivery CHARGED is the quote less any `free_shipping` waiver.
   // `districtPriced()` has already repriced the quote, and VAT follows the waiver.
   const shippingQuote = input.shipping ? input.shipping.amount : zero(currency);
-  const capMinor = discount?.kind === 'free_shipping' ? (discount.cap?.amount ?? null) : null;
+  /* `cap: null` means "waive the whole quote", and it is only read when the kind
+   * IS a waiver — no code must not imply a free delivery. */
   const waiverMinor =
-    capMinor === null ? shippingQuote.amount : Math.min(capMinor, shippingQuote.amount);
+    discount?.kind !== 'free_shipping'
+      ? 0
+      : discount.cap === null
+        ? shippingQuote.amount
+        : Math.min(discount.cap.amount, shippingQuote.amount);
   const shippingTotal = money(shippingQuote.amount - waiverMinor, currency);
   const shippingWaived = waiverMinor === 0 ? zero(currency) : money(-waiverMinor, currency);
   const shippingTax =
