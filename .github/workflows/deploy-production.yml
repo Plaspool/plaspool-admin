@@ -1,0 +1,128 @@
+# Production deploy — plaspool-admin-prod, served at admin.plaspool.com.
+#
+# MANUAL ONLY, and this is the one place where "deploy on merge" is deliberately
+# not honoured. Two reasons, both checked against this repo rather than assumed:
+#
+# 1. MIGRATION ORDERING. Migrations here are hand-written and hand-applied, and a
+#    merged migration reaches the database BEFORE the code that reads it only if a
+#    human carries it. Deploy on merge ships a schema-dependent feature against a
+#    database it has not touched — the outage already recorded in production.yml,
+#    where order reads answered `42703 undefined_column`. The `migrations_applied`
+#    input has no default on purpose: somebody has to state the schema is ready in
+#    the same breath as asking for the deploy.
+#
+# 2. ENV.PROD ON master IS NOT DEPLOYABLE YET. `wrangler.jsonc` still declares the
+#    prod Hyperdrive binding as `"id": "REPLACE_WITH_HYPERDRIVE_CONFIG_ID"`
+#    (wrangler.jsonc:60). The real id exists only as an uncommitted edit in a
+#    working tree. A deploy with that placeholder uploads a Worker whose database
+#    binding points at nothing and promotes it into live traffic on admin.plaspool.com
+#    — a successful green run that takes the admin down. The Preflight step below
+#    is what turns that into an immediate red one.
+#
+# WHEN TO AUTOMATE THIS: after the Hyperdrive id is committed and the placeholder
+# is gone, this file can gain a `push: branches: [master]` trigger. Keep the
+# migrations gate either way. Make that a deliberate edit, not a reflex.
+#
+# NOTE ON THE STALE WARNING IN cf-deploy.ts: its `--yes` guard says attaching
+# admin.plaspool.com "takes the host over from Vercel". That rationale has
+# expired — both admin hosts are already served by Workers (the health endpoint
+# answers with `Server: cloudflare` and a `cfWorker` Server-Timing, and no
+# `x-vercel-*`). The guard still earns its keep, but as protection for reason 2
+# rather than for a cutover.
+#
+# SECRETS (GitHub Environment `production`):
+#   CLOUDFLARE_API_TOKEN   needs Zone > Workers Routes > Write on plaspool.com,
+#                          because env.prod declares admin.plaspool.com as a
+#                          custom_domain.
+#   CLOUDFLARE_ACCOUNT_ID  7ac74d56d05d9484e1bd7f3dc1db866b
+#   ADMIN_ENV_FILE         the entire contents of `.env.admin-prod`, pasted as-is.
+name: Deploy production
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch or commit to deploy'
+        required: true
+        default: master
+      migrations_applied:
+        description: 'Migrations for this commit are already applied to the production database'
+        required: true
+        type: choice
+        options: ['no', 'yes']
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  production:
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      # The button is the feature, so it has to be pressed. No default value on
+      # the input above means an empty dispatch cannot slip past this either.
+      - name: Refuse unless migrations are confirmed
+        run: |
+          if [ "${{ inputs.migrations_applied }}" != "yes" ]; then
+            echo "migrations_applied is '${{ inputs.migrations_applied }}', not 'yes'."
+            echo "Nothing was deployed. Apply the migrations first, then re-run."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - run: npm ci
+
+      - name: Materialise the environment file
+        run: printf '%s\n' "$ADMIN_ENV_FILE" > .env.admin-prod
+        env:
+          ADMIN_ENV_FILE: ${{ secrets.ADMIN_ENV_FILE }}
+
+      # See reason 2. This runs before the build so the answer costs ten seconds,
+      # not eight minutes.
+      - name: Preflight
+        run: |
+          set -euo pipefail
+          if grep -q 'REPLACE_WITH_' wrangler.jsonc; then
+            echo "Refusing to deploy: wrangler.jsonc has a placeholder binding id."
+            grep -n 'REPLACE_WITH_' wrangler.jsonc
+            exit 1
+          fi
+          if [ ! -s .env.admin-prod ]; then
+            echo "ADMIN_ENV_FILE is empty or unset in the production environment"
+            exit 1
+          fi
+          for key in SESSION_SECRET CLERK_SECRET_KEY PAYSTACK_SECRET_KEY; do
+            if ! grep -Eq "^(export )?${key}=" .env.admin-prod; then
+              echo ".env.admin-prod is missing ${key}"
+              exit 1
+            fi
+          done
+
+      - name: Deploy (--env prod)
+        run: npm run cf:deploy -- --env prod --yes
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      # Same reasoning as staging, with the production database behind it: assert
+      # the health endpoint actually answers, and print it, so a log shows what the
+      # live Worker said rather than only that the upload succeeded.
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          body=$(mktemp)
+          code=$(curl -sS -o "$body" -w '%{http_code}' https://admin.plaspool.com/api/health)
+          echo "admin.plaspool.com/api/health -> $code"
+          head -c 400 "$body"; echo
+          test "$code" = "200"

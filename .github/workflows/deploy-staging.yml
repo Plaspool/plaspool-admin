@@ -1,0 +1,108 @@
+# Staging deploy — plaspool-admin-dev, served at admin.dev.plaspool.com.
+#
+# AUTO ON MERGE TO master. That is the correct shape for THIS repo: there is no
+# `develop` branch here (only the storefront has one), so master is the only
+# shared integration branch, and `env.dev` is the only environment a merge can
+# reach safely. dev has its own Hyperdrive and its own database, so if a merged
+# migration has not been applied there yet, the blast radius is a broken dev host
+# — which is what a staging environment exists to absorb.
+#
+# PRODUCTION IS SEPARATE AND STAYS MANUAL. See deploy-production.yml: prod's
+# Hyperdrive id on master is still a placeholder, and the ordering hazard that
+# production.yml documents (`42703 undefined_column`) applies to the prod
+# database, not the dev one. Note that the placeholder therefore lives in the
+# SAME FILE a staging deploy reads, which is why no step here greps for it -- it
+# would redden every dev deploy over a binding dev does not use.
+#
+# SECRETS (GitHub Environment `staging`, so they are scoped and auditable rather
+# than repo-wide):
+#   CLOUDFLARE_API_TOKEN   account-owned token. `env.dev` declares
+#                          admin.dev.plaspool.com as a custom_domain and Wrangler
+#                          re-syncs routes on every deploy, so the token needs
+#                          Zone > Workers Routes > Write on the plaspool.com zone
+#                          in addition to the "Edit Cloudflare Workers" template.
+#   CLOUDFLARE_ACCOUNT_ID  7ac74d56d05d9484e1bd7f3dc1db866b
+#   ADMIN_ENV_FILE         the entire contents of `.env.admin-dev`, pasted as-is.
+#
+# WHY ONE BLOB INSTEAD OF ONE SECRET PER KEY. `scripts/cf-deploy.ts` does not
+# read individual variables — it reads a FILE. It exits if `.env.admin-dev`
+# (or `.env.cloudflare`, or `.env.admin-dev.local`) is missing, then uses that
+# file both to populate build-time `VITE_*` variables and to decide which keys
+# count as secrets (`NOT_A_SECRET`, `isNoise`, `isRedacted`). Writing one secret
+# back to one file keeps CI on the same code path as a laptop. A per-key list
+# here would be a second copy of that decision, and the first thing to drift.
+name: Deploy staging
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch or commit to deploy'
+        required: true
+        default: master
+
+concurrency:
+  group: staging-deploy
+  cancel-in-progress: false
+
+jobs:
+  staging:
+    runs-on: ubuntu-latest
+    environment: staging
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - run: npm ci
+
+      # `.env*` is gitignored (.gitignore:64), so this file cannot be committed by
+      # accident, and it lives only in this job's ephemeral workspace.
+      - name: Materialise the environment file
+        run: printf '%s\n' "$ADMIN_ENV_FILE" > .env.admin-dev
+        env:
+          ADMIN_ENV_FILE: ${{ secrets.ADMIN_ENV_FILE }}
+
+      # Fail before a seven-minute build, not after it. An unset ADMIN_ENV_FILE
+      # does not error — cf-deploy.ts happily parses a zero-variable file, prints
+      # "secrets 0", and deploys a Worker that cannot sign a session.
+      - name: Preflight
+        run: |
+          set -euo pipefail
+          if [ ! -s .env.admin-dev ]; then
+            echo "ADMIN_ENV_FILE is empty or unset in the staging environment"
+            exit 1
+          fi
+          for key in SESSION_SECRET CLERK_SECRET_KEY APP_ORIGINS; do
+            if ! grep -Eq "^(export )?${key}=" .env.admin-dev; then
+              echo ".env.admin-dev is missing ${key}"
+              exit 1
+            fi
+          done
+
+      - name: Deploy (--env dev)
+        run: npm run cf:deploy -- --env dev
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      # Wrangler exiting 0 means the version was promoted. This proves the Worker
+      # actually boots and reaches Hyperdrive — a missing SESSION_SECRET or a dead
+      # binding both look like a successful deploy from the upload log.
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          body=$(mktemp)
+          code=$(curl -sS -o "$body" -w '%{http_code}' https://admin.dev.plaspool.com/api/health)
+          echo "admin.dev.plaspool.com/api/health -> $code"
+          head -c 400 "$body"; echo
+          test "$code" = "200"

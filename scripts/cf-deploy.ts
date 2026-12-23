@@ -5,7 +5,8 @@
     npm run cf:deploy:stage                      # dev environment
     npm run cf:deploy:prod                       # prod environment
     npm run cf:deploy -- --secrets               # push bindings first
-    npm run cf:deploy -- --env dev --check       # print the plan, run nothing
+    npm run cf:deploy -- --env dev --check        # print the plan, run nothing
+    npm run cf:deploy -- --env dev --secrets-only # push secrets, ship no build
 */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -80,6 +81,11 @@ const check = argv.includes('--check');
 const pushSecrets = argv.includes('--secrets');
 const skipBuild = argv.includes('--no-build');
 const confirmed = argv.includes('--yes');
+/* Rotate a credential without shipping a branch. `--secrets` already pushes, but
+ * only as a prelude to a build and deploy, so a secret refresh used to cost a
+ * whole release. Each put still promotes a version — see the note in
+ * .github/workflows/sync-secrets.yml about why that is not in the deploy path. */
+const secretsOnly = argv.includes('--secrets-only');
 
 if (!['dev', 'prod'].includes(envName)) {
   console.error(`\n  x unknown environment "${envName}" — expected dev or prod\n`);
@@ -128,7 +134,7 @@ if (check) {
   process.exit(0);
 }
 
-if (pushSecrets) {
+if (pushSecrets || secretsOnly) {
   for (const [key, value] of secrets) {
     process.stdout.write(`  secret      ${key} (${value.length}) ... `);
     try {
@@ -139,6 +145,11 @@ if (pushSecrets) {
       throw err;
     }
   }
+}
+
+if (secretsOnly) {
+  console.log('\n  --secrets-only: no build, no deploy.\n');
+  process.exit(0);
 }
 
 if (!skipBuild) {
