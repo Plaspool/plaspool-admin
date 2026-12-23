@@ -90,6 +90,7 @@ export const NAV: NavEntry[] = [
       { to: '/content/posts', label: 'Blog posts' },
       { to: '/content/featured', label: 'Featured' },
       { to: '/content/banners', label: 'Banners' },
+      { to: '/content/audiences', label: 'Audiences' },
     ],
   },
   { to: '/marketing', label: 'Marketing', icon: <Megaphone /> },

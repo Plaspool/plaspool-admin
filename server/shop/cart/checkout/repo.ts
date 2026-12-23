@@ -1747,6 +1747,7 @@ async function buildCompletedPayload(
       : {
           code: String(code),
           amountMinor: Math.abs(frozenTotalsRow?.discountTotal.amount ?? 0),
+          shippingWaivedMinor: Math.abs(frozenTotalsRow?.shippingWaived.amount ?? 0),
         };
 
   /*

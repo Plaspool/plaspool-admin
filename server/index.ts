@@ -42,6 +42,7 @@ import { checkoutPort } from './shop/cart/port';
 import { drainCommerceEvents } from './shop/orders/repo/consumer';
 import { resolveShopCustomer } from './shop/cart/identity/customers';
 import { shopCors } from './shop/cart/cors';
+import { assertCronRequest } from './shop/cart/cron-auth';
 import { paymentPort } from './shop/payments/port';
 import { drainPaymentEvents } from './shop/payments/webhook';
 import { syncPaymentIntents } from './shop/payments/sync';
@@ -876,6 +877,7 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
     `${API_PREFIX}${MARKETING_PREFIX}`,
     marketingApp({
       mailer: deps.mailer,
+      assertCron: assertCronRequest,
       /*
        * THE CUSTOMER HALF OF SPOOLPOINTS (admin#2). `/me/points` and
        * `/me/points/ledger` let a signed-in shopper read their own balance and
@@ -888,12 +890,13 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
        * is the identical resolver `registerOrdersDefaults` gets, so a session
        * slides its expiry the same way on every customer-facing route.
        *
-       * `shopCors()` IS SCOPED BY THE RECEIVING ROUTER TO `/me/points/*` AND
-       * `/me/returns/*`, AND NOTHING ELSE. It is passed rather than applied at
-       * the marketing app's root deliberately: that app is almost entirely
-       * operator routes, and giving them a credentialed cross-origin surface as
-       * a side effect of adding the customer-facing ones is the widening
-       * `server/shop/orders/routes.ts` examined and refused to make.
+       * `shopCors()` IS SCOPED BY THE RECEIVING ROUTER TO `/me/points/*`,
+       * `/me/returns/*` AND `/me/banners/*`, AND NOTHING ELSE. It is passed
+       * rather than applied at the marketing app's root deliberately: that app
+       * is almost entirely operator routes, and giving them a credentialed
+       * cross-origin surface as a side effect of adding the customer-facing ones
+       * is the widening `server/shop/orders/routes.ts` examined and refused to
+       * make.
        */
       customer: resolveShopCustomer,
       cors: shopCors<AppEnv>(),

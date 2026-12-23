@@ -1144,13 +1144,42 @@ export async function claimRecipient(
 
 /** Delivered. The broadcast's counter moves in its own statement — see the note on
  * `sent_count` in migration 0008 for why the counter exists at all. */
+export async function getPendingRecipient(
+  db: Db,
+  recipientId: string,
+  broadcastId: string,
+): Promise<ClaimedRecipient | null> {
+  const res = await db.execute(sql`
+    SELECT r.id, r.subscriber_id, r.attempts,
+           s.email, s.name, s.token, s.unsubscribed_at
+      FROM email_broadcast_recipients r
+      JOIN email_subscribers s ON s.id = r.subscriber_id
+     WHERE r.id = ${recipientId}::uuid
+       AND r.broadcast_id = ${broadcastId}::uuid
+       AND r.status = 'pending'`);
+  const row = res.rows[0];
+  if (!row) return null;
+  return {
+    id: String(row.id),
+    subscriberId: String(row.subscriber_id),
+    attempts: Number(row.attempts),
+    email: String(row.email),
+    name: row.name == null ? null : String(row.name),
+    token: String(row.token),
+    unsubscribedAt: toEpochMsOrNull(row.unsubscribed_at),
+  };
+}
+
 export async function markRecipientSent(db: Db, id: string, broadcastId: string, now: number) {
-  await db.execute(sql`
+  const res = await db.execute(sql`
     UPDATE email_broadcast_recipients
        SET status = 'sent', sent_at = ${now}, last_error = NULL
-     WHERE id = ${id}::uuid AND status = 'pending'`);
-  await db.execute(sql`
-    UPDATE email_broadcasts SET sent_count = sent_count + 1 WHERE id = ${broadcastId}::uuid`);
+     WHERE id = ${id}::uuid AND status = 'pending'
+    RETURNING id`);
+  if (res.rows.length > 0) {
+    await db.execute(sql`
+      UPDATE email_broadcasts SET sent_count = sent_count + 1 WHERE id = ${broadcastId}::uuid`);
+  }
 }
 
 /**
@@ -1172,11 +1201,12 @@ export async function markRecipientFailed(
   detail: string,
   terminal: boolean,
 ): Promise<void> {
-  await db.execute(sql`
+  const res = await db.execute(sql`
     UPDATE email_broadcast_recipients
        SET last_error = ${detail}, status = ${terminal ? 'failed' : 'pending'}
-     WHERE id = ${id}::uuid AND status = 'pending'`);
-  if (terminal) {
+     WHERE id = ${id}::uuid AND status = 'pending'
+    RETURNING id`);
+  if (terminal && res.rows.length > 0) {
     await db.execute(sql`
       UPDATE email_broadcasts SET failed_count = failed_count + 1
        WHERE id = ${broadcastId}::uuid`);

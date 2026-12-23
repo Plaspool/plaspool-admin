@@ -29,6 +29,11 @@ export type AnalyticsDays = 7 | 30 | 90 | 365;
 /** The server's default window, `Number(q.days ?? '30')` in the route. */
 export const ANALYTICS_DEFAULT_DAYS: AnalyticsDays = 30;
 
+/** The selector's neutral choice — the whole store, no filter on the wire. */
+export const ANALYTICS_ALL = 'all';
+/** Sentinel the client sends for the null-key (Uncategorised) bucket. */
+export const ANALYTICS_UNCATEGORISED = '__uncategorised__';
+
 /**
  * The money split every window and every day carries, minor units, over paid
  * orders. SALES ARE ITEM PRICES: the screen used to print the grand total
@@ -42,6 +47,9 @@ export interface AnalyticsMoney {
   /** Codes and points, zero or negative. */
   discounts: number;
   delivery: number;
+  /** Delivery a `free_shipping` code gave up: the quote before it is
+   *  `delivery + deliveryWaived`. Absent on a server older than migration 1400. */
+  deliveryWaived?: number;
   tax: number;
   /** What customers actually paid: the grand totals. */
   charged: number;
@@ -111,10 +119,36 @@ export interface AnalyticsProfit {
   estimatedUnits: number;
 }
 
+/**
+ * Item sales by the category the product belonged to when it sold (migration
+ * 1380). `key` is the lowercased name and null for uncategorised. The cost
+ * fields follow `AnalyticsProductRow`: an older line has no frozen cost and
+ * uses the variant's today, counted in `estimatedUnits`, and an older line has
+ * no frozen category either — `fallbackUnits` counts the units being reported
+ * under the product's category TODAY.
+ */
+export interface AnalyticsCategoryRow {
+  key: string | null;
+  name: string | null;
+  units: number;
+  gross: number;
+  costedUnits?: number;
+  costedGross?: number;
+  cost?: number;
+  estimatedUnits?: number;
+  fallbackUnits?: number;
+}
+
 export interface ShopAnalytics {
   /** The one instant every window below was measured from. */
   generatedAt: number;
   days: number;
+  /** The category the body was scoped to; null/absent means the whole store. */
+  categoryFilter?: string | null;
+  /** Display name for `categoryFilter`; null when it is Uncategorised. */
+  categoryName?: string | null;
+  /** True when a category filter made the order-level money an allocation. */
+  moneyAllocated?: boolean;
   totals: AnalyticsMoney & {
     orders: number;
     items: number;
@@ -131,6 +165,8 @@ export interface ShopAnalytics {
   manualByMethod: AnalyticsBreakdownRow[];
   /** Every seller in the window, best first, capped at 200 server-side. */
   topProducts: AnalyticsProductRow[];
+  /** Absent from a server older than this change — read it defensively. */
+  byCategory?: AnalyticsCategoryRow[];
 }
 
 /**
@@ -146,11 +182,20 @@ export const analyticsApi = {
    * `GET /api/shop/admin/analytics`. At the server's own default the `days`
    * param is OMITTED, not echoed — the wire carries only what differs from
    * the default, so the route's answer is its default and never a client's
-   * copy of it.
+   * copy of it. `category` follows the same rule: the whole-store choice
+   * (`ANALYTICS_ALL`) sends nothing, a chosen key (or the Uncategorised
+   * sentinel) scopes every order figure by allocation server-side.
    */
-  async get(days: AnalyticsDays, signal?: AbortSignal): Promise<ShopAnalytics> {
+  async get(
+    days: AnalyticsDays,
+    category?: string | null,
+    signal?: AbortSignal,
+  ): Promise<ShopAnalytics> {
     return apiFetch<ShopAnalytics>(`${BASE}/analytics`, {
-      query: { days: days === ANALYTICS_DEFAULT_DAYS ? undefined : String(days) },
+      query: {
+        days: days === ANALYTICS_DEFAULT_DAYS ? undefined : String(days),
+        category: category && category !== ANALYTICS_ALL ? category : undefined,
+      },
       signal,
     });
   },

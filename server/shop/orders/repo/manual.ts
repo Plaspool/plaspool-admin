@@ -280,7 +280,8 @@ export async function createManualOrder(
             subtotal, shipping_total, tax_total, grand_total, add_on_total,
             status, shipping_address, billing_address, placed_at, paid_at, fulfilled_at,
             revision, source_event_id, checkout_id,
-            source, payment_method, payment_reference, sales_channel, staff_note, stock_taken)
+            source, payment_method, payment_reference, sales_channel, staff_note, stock_taken,
+            shipping_waived)
           VALUES (
             ${orderId}, ${orderNumber}, ${customerId}::text, ${input.customer.email ?? ''}, ${SHOP_CURRENCY},
             ${subtotal}, ${input.shippingAmount}, ${input.taxAmount}, ${grandTotal}, 0,
@@ -288,19 +289,21 @@ export async function createManualOrder(
             ${input.soldAt}, ${input.soldAt}, ${input.soldAt},
             1, ${`manual:${orderId}`}, ${`manual:${orderId}`},
             'manual', ${input.paymentMethod}, ${input.paymentReference}::text, ${input.salesChannel}::text,
-            ${input.note}::text, ${input.takeFromStock})
+            ${input.note}::text, ${input.takeFromStock}, 0)
           RETURNING id
         ), ins_lines AS (
           -- Already handed over, so every unit is sent out: fulfilled_qty equals qty.
           INSERT INTO shop_order_lines (id, order_id, line_no, variant_id, sku, title,
                                         option_values, qty, unit_amount, line_total,
-                                        fulfilled_qty, image_id, unit_cost_minor)
+                                        fulfilled_qty, image_id, unit_cost_minor, category_name)
           SELECT l.id, ord.id, l.line_no, l.variant_id, l.sku, l.title,
-                 l.option_values, l.qty, l.unit_amount, l.line_total, l.qty, v.image_id, v.cost_minor
+                 l.option_values, l.qty, l.unit_amount, l.line_total, l.qty, v.image_id, v.cost_minor,
+                 NULLIF(p.category, '')
             FROM ord, jsonb_to_recordset(${jsonb(lineRows(lines, 0))}) AS l(
                    id text, line_no integer, variant_id text, sku text, title text,
                    option_values jsonb, qty integer, unit_amount integer, line_total integer)
             LEFT JOIN shop_variants v ON v.id = l.variant_id
+            LEFT JOIN shop_products p ON p.id = v.product_id
           RETURNING 1
         ), timeline AS (
           INSERT INTO shop_order_events (id, order_id, type, message, occurred_at, actor_id)
@@ -370,6 +373,7 @@ export async function updateManualOrder(
          SET customer_id = ${customerId}::text,
              email = ${input.customer.email ?? ''},
              subtotal = ${subtotal}, shipping_total = ${input.shippingAmount},
+             shipping_waived = 0,
              tax_total = ${input.taxAmount}, grand_total = ${grandTotal},
              shipping_address = ${jsonb(address)}, billing_address = ${jsonb(address)},
              placed_at = ${input.soldAt}, paid_at = ${input.soldAt}, fulfilled_at = ${input.soldAt},
@@ -390,13 +394,15 @@ export async function updateManualOrder(
     ), ins_lines AS (
       INSERT INTO shop_order_lines (id, order_id, line_no, variant_id, sku, title,
                                     option_values, qty, unit_amount, line_total,
-                                    fulfilled_qty, image_id, unit_cost_minor)
+                                    fulfilled_qty, image_id, unit_cost_minor, category_name)
       SELECT l.id, upd.id, l.line_no + (SELECT n FROM offset_no), l.variant_id, l.sku, l.title,
-             l.option_values, l.qty, l.unit_amount, l.line_total, l.qty, v.image_id, v.cost_minor
+             l.option_values, l.qty, l.unit_amount, l.line_total, l.qty, v.image_id, v.cost_minor,
+             NULLIF(p.category, '')
         FROM upd, jsonb_to_recordset(${jsonb(lineRows(lines, 0))}) AS l(
                id text, line_no integer, variant_id text, sku text, title text,
                option_values jsonb, qty integer, unit_amount integer, line_total integer)
         LEFT JOIN shop_variants v ON v.id = l.variant_id
+        LEFT JOIN shop_products p ON p.id = v.product_id
       RETURNING 1
     ), timeline AS (
       INSERT INTO shop_order_events (id, order_id, type, message, occurred_at, actor_id)

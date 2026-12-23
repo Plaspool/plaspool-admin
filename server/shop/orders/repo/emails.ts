@@ -59,7 +59,7 @@ export interface EmailIntent {
   dismissedAt: number | null;
 }
 
-function rowToIntent(row: Record<string, unknown>): EmailIntent {
+export function rowToIntent(row: Record<string, unknown>): EmailIntent {
   return {
     id: String(row.id),
     orderId: String(row.order_id),
@@ -76,7 +76,7 @@ function rowToIntent(row: Record<string, unknown>): EmailIntent {
   };
 }
 
-const INTENT_COLUMNS = sql.raw(
+export const INTENT_COLUMNS = sql.raw(
   'id, order_id, kind, to_email, subject, body, html, created_at, sent_at, attempts, last_error, dismissed_at',
 );
 
@@ -256,16 +256,21 @@ export async function sweepEmailIntents(
     }
 
     try {
-      await mailer.send({
-        to: intent.to,
-        subject: intent.subject,
-        body: intent.body,
-        html: intent.html,
-      });
-      await db.execute(sql`
-        UPDATE shop_order_email_intents
-           SET sent_at = ${now}, last_error = NULL
-         WHERE id = ${intent.id} AND sent_at IS NULL`);
+      if (mailer.enqueue) {
+        await mailer.enqueue({ kind: 'shop_order_intent', intentId: intent.id });
+      } else {
+        await mailer.send({
+          to: intent.to,
+          subject: intent.subject,
+          body: intent.body,
+          html: intent.html,
+          idempotencyKey: `shop-order-intent:${intent.id}`,
+        });
+        await db.execute(sql`
+          UPDATE shop_order_email_intents
+             SET sent_at = ${now}, last_error = NULL
+           WHERE id = ${intent.id} AND sent_at IS NULL`);
+      }
       summary.sent += 1;
     } catch (err: unknown) {
       /*

@@ -3,7 +3,9 @@ import type { MiddlewareHandler } from 'hono';
 import { toResponse } from '../middleware/errors';
 import { renderMarketingError } from './wire';
 import { routes as areaRoutes } from './areas/routes';
+import { routes as audienceRoutes } from './audiences/routes';
 import { routes as bannerRoutes } from './banners/routes';
+import { createCustomerBannerRoutes } from './banners/customer';
 import { routes as discountRoutes } from './discounts/routes';
 import { createLedgerRoutes } from './ledger/routes';
 import { createCustomerPointsRoutes } from './ledger/customer';
@@ -57,6 +59,7 @@ export interface MarketingAppDeps {
    * a return and award the points — it just has mail waiting.
    */
   mailer?: Mailer;
+  assertCron?: (authorization: string | undefined) => void;
 
   /**
    * Who is signed in as a SHOPPER, for `/me/points` (admin#2).
@@ -254,6 +257,11 @@ export function marketingApp(deps: MarketingAppDeps = {}): Hono<AppEnv> {
     createCustomerReturnRoutes({ customer: deps.customer, cors: deps.cors }),
   );
 
+  marketing.route(
+    '/',
+    createCustomerBannerRoutes({ customer: deps.customer, cors: deps.cors }),
+  );
+
   /*
    * NOTIFY — contract #27. The outbox's only caller: the sweep the admin's own
    * inspection fires, because nothing schedules one (spec D6).
@@ -267,7 +275,9 @@ export function marketingApp(deps: MarketingAppDeps = {}): Hono<AppEnv> {
    * `/sweep` is disjoint from every path above, so the order does not matter
    * here either.
    */
-  marketing.route('/', createNotifyRoutes({ mailer: deps.mailer }));
+  marketing.route('/', createNotifyRoutes({ mailer: deps.mailer, assertCron: deps.assertCron }));
+
+  marketing.route('/', audienceRoutes);
 
   /*
    * BANNERS — contract #21-23. The admin half of the only thing in this
@@ -284,9 +294,9 @@ export function marketingApp(deps: MarketingAppDeps = {}): Hono<AppEnv> {
   marketing.route('/', bannerRoutes);
 
   /*
-   * DISCOUNTS — contract #24-26. The model, landing ahead of the surface that
-   * will redeem it: `computeTotals` never sees one of these rows in v1 and the
-   * Discounts screen is an honest placeholder (spec D1).
+   * DISCOUNTS — contract #24-26. The model landed ahead of the surface that
+   * redeems it: `priceCart()` validates a cart's code at checkout and the order
+   * consumer counts the redemption, so a row here is live money (spec D1).
    *
    * MOUNTED ANYWAY, rather than held back until something redeems a code,
    * because the routes are what make the model real: an unreachable table is a

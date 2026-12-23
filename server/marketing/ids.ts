@@ -59,5 +59,6 @@ export const ID = {
   ledger: 'pts_',
   emailIntent: 'mmi_',
   banner: 'bnr_',
+  audience: 'aud_',
   discount: 'dsc_',
 } as const;

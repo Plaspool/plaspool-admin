@@ -2,8 +2,10 @@ import { useMemo, useState } from 'react';
 import { BarChart3, Lock } from 'lucide-react';
 import {
   analyticsApi,
+  ANALYTICS_ALL,
   ANALYTICS_CURRENCY,
   ANALYTICS_DEFAULT_DAYS,
+  ANALYTICS_UNCATEGORISED,
   type AnalyticsBreakdownRow,
   type AnalyticsDay,
   type AnalyticsDays,
@@ -17,7 +19,7 @@ import { PageHeader } from '../ui/Page';
 import { Banner, Button, ButtonLink, EmptyState } from '../ui/primitives';
 import { Card } from '../ui/Card';
 import { Defs, type DefRow } from '../ui/Defs';
-import { Segmented } from '../ui/Field';
+import { Segmented, SelectField } from '../ui/Field';
 import { EChart } from '../ui/EChart';
 import { paymentMethodLabel, salesChannelLabel } from './manual-order-copy';
 
@@ -266,16 +268,22 @@ function NoAnalytics({ backTo, title }: { backTo?: string; title: string }) {
 export default function Analytics() {
   const allowed = useAnalyticsAccess();
   const [days, setDays] = useState<AnalyticsDays>(ANALYTICS_DEFAULT_DAYS);
+  const [category, setCategory] = useState<string>(ANALYTICS_ALL);
   const { data, error, loading, reload } = useAsync(
-    (signal) => (allowed ? analyticsApi.get(days, signal) : Promise.resolve(null)),
-    [days, allowed],
+    (signal) =>
+      allowed ? analyticsApi.get(days, category, signal) : Promise.resolve(null),
+    [days, category, allowed],
   );
-
-  if (!allowed) return <NoAnalytics title="Analytics" />;
 
   const calendar = useMemo(() => (data ? fillCalendar(data) : []), [data]);
   const colours = seriesColours();
   const accent = colours.sales;
+
+  /* Whether the current body is a category allocation. Every default path
+     leaves these false, so the screen reads exactly as it did before the
+     selector existed. */
+  const allocated = data?.moneyAllocated === true;
+  const activeName = data?.categoryName ?? 'Uncategorised';
 
   /* ── the daily bars ─────────────────────────────────────────────────────
      Y is MAJOR units (minor / 100) so the axis reads as naira. THREE series
@@ -508,7 +516,9 @@ export default function Analytics() {
     {
       label: 'Paid orders',
       value: totals === null ? null : String(totals.orders),
-      hint: 'Paid in this period',
+      hint: allocated
+        ? `Paid orders containing ${activeName === 'Uncategorised' ? 'uncategorised items' : activeName} — categories overlap.`
+        : 'Paid in this period',
     },
     {
       label: 'Average order',
@@ -523,7 +533,7 @@ export default function Analytics() {
     {
       label: 'Items sold',
       value: totals === null ? null : String(totals.items),
-      hint: 'Items across all paid orders',
+      hint: allocated ? 'Items of this category in paid orders' : 'Items across all paid orders',
     },
   ] as const;
 
@@ -603,20 +613,78 @@ export default function Analytics() {
           },
         ];
 
+  /* ── sales by category ───────────────────────────────────────────────────
+     The category each item was sold under, frozen on the order line when it
+     sold (migration 1380), so renaming a category never restates the past.
+     Item prices only — delivery, VAT and refunds belong to the order — and the
+     rows need not add up to the headline, which is read off the order
+     subtotal rather than off the lines. */
+  const categories = data?.byCategory ?? [];
+  const categoryGross = categories.reduce((sum, row) => sum + row.gross, 0);
+  const categoryFallbackUnits = categories.reduce((sum, row) => sum + (row.fallbackUnits ?? 0), 0);
+  const categoryRows: DefRow[] = categories.map((row) => {
+    const share = categoryGross === 0 ? null : (row.gross / categoryGross) * 100;
+    return {
+      label: (
+        <>
+          {row.name ?? 'Uncategorised'}{' '}
+          <span className="muted">
+            · {row.units} {row.units === 1 ? 'unit' : 'units'}
+          </span>
+        </>
+      ),
+      value: (
+        <span className="num">
+          {money(row.gross, ANALYTICS_CURRENCY)}
+          {share === null ? null : <span className="muted"> · {share.toFixed(1)}%</span>}
+        </span>
+      ),
+    };
+  });
+
+  /* The access gate renders last, not first. Returning here from the top of the
+     component would leave every useMemo below it conditional, and React requires
+     the hook order to be identical on every render. `useAsync` already skips the
+     fetch when `allowed` is false, so all the `data === null` paths below are the
+     ones that already render the skeletons. */
+  if (!allowed) return <NoAnalytics title="Analytics" />;
+
   return (
     <div className="page">
       <PageHeader
         icon={<BarChart3 />}
         title="Analytics"
-        subtitle={`The last ${days} days, taken straight from real orders.`}
+        subtitle={`The last ${days} days, taken straight from real orders${
+          allocated ? `, for ${activeName === 'Uncategorised' ? 'uncategorised items' : activeName}.` : '.'
+        }`}
         actions={
-          <Segmented
-            collapse
-            label="Range"
-            value={String(days) as (typeof RANGES)[number]['value']}
-            options={RANGES}
-            onChange={(next) => setDays(Number(next) as AnalyticsDays)}
-          />
+          <>
+            {categories.length > 1 ? (
+              <SelectField
+                label="Category"
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                style={{ minWidth: '11rem' }}
+              >
+                <option value={ANALYTICS_ALL}>All categories</option>
+                {categories.map((row) => (
+                  <option
+                    key={row.key ?? ANALYTICS_UNCATEGORISED}
+                    value={row.key ?? ANALYTICS_UNCATEGORISED}
+                  >
+                    {row.name ?? 'Uncategorised'}
+                  </option>
+                ))}
+              </SelectField>
+            ) : null}
+            <Segmented
+              collapse
+              label="Range"
+              value={String(days) as (typeof RANGES)[number]['value']}
+              options={RANGES}
+              onChange={(next) => setDays(Number(next) as AnalyticsDays)}
+            />
+          </>
         }
       />
 
@@ -710,6 +778,9 @@ export default function Analytics() {
                   <p className="muted" style={{ fontSize: 'var(--t-xs)', marginTop: 'var(--s3)' }}>
                     Product sales are item prices after bulk discounts. A refund comes off the
                     whole order, so it only lowers what was collected.
+                    {allocated
+                      ? ' Delivery, VAT, discounts and refunds are allocated across categories by item value (≈) and rounded, so they may differ a little from the whole-store total.'
+                      : ''}
                   </p>
                 </>
               )}
@@ -735,8 +806,9 @@ export default function Analytics() {
               )}
               {!showSkeletons && statusRows.length > 0 ? (
                 <p className="muted" style={{ fontSize: 'var(--t-xs)' }}>
-                  Every order placed in the window, cancellations included — the pipeline, not
-                  just the wins.
+                  {allocated
+                    ? `Orders containing ${activeName === 'Uncategorised' ? 'uncategorised items' : activeName} placed in the window, cancellations included — an order in more than one category is counted in each.`
+                    : 'Every order placed in the window, cancellations included — the pipeline, not just the wins.'}
                 </p>
               ) : null}
             </Card>
@@ -747,11 +819,39 @@ export default function Analytics() {
                 <p className="muted" style={{ fontSize: 'var(--t-xs)', marginTop: 'var(--s3)' }}>
                   {manualShare}% of the money in this window was recorded by hand. A sale counts
                   on the day it was SOLD, not the day it was typed in.
+                  {allocated
+                    ? ' Under a category, an order that sold more than one is counted toward each it contains.'
+                    : ''}
                 </p>
                 <Breakdown title="How those sales came in" rows={data?.manualByChannel ?? []} label={salesChannelLabel} />
                 <Breakdown title="How they were paid" rows={data?.manualByMethod ?? []} label={paymentMethodLabel} />
               </Card>
             ) : null}
+
+            <Card title="Sales by category">
+              {showSkeletons ? (
+                <span
+                  className="skel"
+                  style={{ width: '100%', height: '16rem' }}
+                  aria-hidden="true"
+                />
+              ) : categoryRows.length === 0 ? (
+                <p className="muted" style={{ fontSize: 'var(--t-md)' }}>
+                  Nothing sold in this window yet.
+                </p>
+              ) : (
+                <Defs rows={categoryRows} />
+              )}
+              {!showSkeletons ? (
+                <p className="muted" style={{ fontSize: 'var(--t-xs)', marginTop: 'var(--s3)' }}>
+                  Item prices only — delivery, VAT and refunds stay on the order. Share is of the
+                  items in this card.
+                  {categoryFallbackUnits > 0
+                    ? ` ${categoryFallbackUnits} ${categoryFallbackUnits === 1 ? 'unit was' : 'units were'} sold before categories were saved on orders, so ${categoryFallbackUnits === 1 ? 'it uses' : 'they use'} today’s category.`
+                    : ''}
+                </p>
+              ) : null}
+            </Card>
 
             <Card
               title="Best sellers"

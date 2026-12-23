@@ -422,6 +422,7 @@ export class LogisticsError extends Error {
   readonly code: LogisticsErrorCode;
   readonly status: number | undefined;
   readonly detail: unknown;
+  readonly meta: Record<string, unknown> | undefined;
   /**
    * A packaging record the adapter DID create before this call failed — the
    * same id `QuoteResult.packagingRef` carries on the way out, taking the same
@@ -442,13 +443,14 @@ export class LogisticsError extends Error {
   constructor(
     code: LogisticsErrorCode,
     message: string,
-    opts: { status?: number; detail?: unknown; packagingRef?: string } = {},
+    opts: { status?: number; detail?: unknown; packagingRef?: string; meta?: Record<string, unknown> } = {},
   ) {
     super(message);
     this.name = 'LogisticsError';
     this.code = code;
     this.status = opts.status;
     this.detail = opts.detail;
+    this.meta = opts.meta;
     this.packagingRef = opts.packagingRef;
   }
 }

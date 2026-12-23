@@ -486,3 +486,60 @@ describe('where sales came from', () => {
     expect(screen.queryByText('Where sales came from')).toBeNull();
   });
 });
+
+describe('sales by category', () => {
+  /** 6,000,000 + 3,000,000 + 1,000,000 = 10,000,000 of item money. */
+  const CATEGORIES = [
+    { key: 'filament', name: 'Filament', units: 6, gross: 6_000_000, fallbackUnits: 0 },
+    { key: 'resin', name: 'Resin', units: 2, gross: 3_000_000, fallbackUnits: 1 },
+    { key: null, name: null, units: 1, gross: 1_000_000, fallbackUnits: 0 },
+  ];
+
+  async function card(): Promise<HTMLElement> {
+    const found = (await screen.findByText('Sales by category')).closest('.card');
+    if (!found) throw new Error('no category card');
+    return found as HTMLElement;
+  }
+
+  it('prints each category with its units, its money and its share of the card', async () => {
+    when(ANALYTICS, { ...BODY, byCategory: CATEGORIES });
+    mount();
+    const text = norm((await card()).textContent ?? '');
+
+    expect(text).toContain('Filament');
+    expect(text).toContain('· 6 units');
+    expect(text).toContain(norm(money(6_000_000, 'NGN')));
+    expect(text).toContain('60.0%');
+    expect(text).toContain('30.0%');
+    // The null key is an ordinary answer, printed rather than hidden.
+    expect(text).toContain('Uncategorised');
+    expect(text).toContain('10.0%');
+    // Item money only, and the share is of this card, not of the headline.
+    expect(text).toContain('Item prices only');
+    expect(text).toContain('Share is of the items in this card');
+  });
+
+  it('names how many units fall back to today’s category, and only when some do', async () => {
+    when(ANALYTICS, { ...BODY, byCategory: CATEGORIES });
+    mount();
+    const text = norm((await card()).textContent ?? '');
+    expect(text).toContain('1 unit was sold before categories were saved on orders');
+
+    when(ANALYTICS, {
+      ...BODY,
+      byCategory: CATEGORIES.map((r) => ({ ...r, fallbackUnits: 0 })),
+    });
+    cleanup();
+    mount();
+    const quiet = norm((await card()).textContent ?? '');
+    expect(quiet).not.toContain('before categories were saved on orders');
+  });
+
+  it('says nothing sold rather than drawing an empty list, for a server that sends no categories', async () => {
+    withAnalytics();
+    mount();
+    const found = await card();
+    expect(within(found).getByText('Nothing sold in this window yet.')).toBeTruthy();
+    expect(found.querySelector('.defs')).toBeNull();
+  });
+});

@@ -572,6 +572,27 @@
                     {
                         "idx":  81,
                         "version":  "7",
+                        "when":  1786600005910,
+                        "tag":  "1360_marketing_audiences",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  82,
+                        "version":  "7",
+                        "when":  1786600005920,
+                        "tag":  "1380_order_line_category",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  83,
+                        "version":  "7",
+                        "when":  1786600006000,
+                        "tag":  "1400_free_shipping_discounts",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  84,
+                        "version":  "7",
                         "when":  1797465600000,
                         "tag":  "1360_travella_provider",
                         "breakpoints":  true
