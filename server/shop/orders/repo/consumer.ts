@@ -321,7 +321,7 @@ async function countDiscountUse(
      * `ORDER_COLUMNS` is an explicit list and a campaign's code is not something
      * an order page needs. */
     const res = await db.execute(sql`
-      SELECT discount_code, discount_amount_minor, currency, order_number
+      SELECT discount_code, discount_amount_minor, shipping_waived, currency, order_number
         FROM shop_orders WHERE id = ${orderId}`);
     const row = res.rows[0];
     if (!row || row.discount_code == null) return null;
@@ -333,6 +333,10 @@ async function countDiscountUse(
       /* Off this order's own row. Migration 0820's CHECK pairs the two columns,
        * so a non-null code guarantees a non-null amount. */
       amountMinor: Number(row.discount_amount_minor ?? 0),
+      /* POSITIVE either way: the column stores the amount waived rather than the
+       * money it moved, and the engine's negative Money is abs()'d on the way
+       * onto `checkout.completed`. Nothing in the types keeps it that way. */
+      shippingWaivedMinor: Number(row.shipping_waived ?? 0),
       currency: String(row.currency),
       now: Date.now(),
     });
