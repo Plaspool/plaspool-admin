@@ -99,6 +99,9 @@ const PERCENT_BPS = z.number().int().min(1).max(10_000);
  *  major-unit field here would be the one place it did not. */
 const AMOUNT_MINOR = z.number().int().min(1).max(INT4_MAX);
 
+/** `> 0` in the column, and minor units — the most a waiver may take off delivery. */
+const SHIPPING_CAP_MINOR = z.number().int().min(1).max(INT4_MAX);
+
 /**
  * SHAPE-CHECKED HERE AND NOT ONLY IN THE COLUMN, the `PriceBody` precedent that
  * `../settings/routes.ts` also follows: `str().length(3)` alone accepts `"ngn"`,
@@ -175,6 +178,17 @@ const CreateDiscountBody = z.discriminatedUnion('kind', [
        *  until it says 500 of what, and the column's CHECK ties the two
        *  together. */
       currency: CURRENCY,
+    })
+    .strict(),
+  z
+    .object({
+      ...CommonFields,
+      kind: z.literal('free_shipping'),
+      /** Absent means waive the whole delivery charge. */
+      shippingCapMinor: SHIPPING_CAP_MINOR.optional(),
+      /** Needed with a cap, useless without one — `repo.ts#createDiscount` refuses
+       *  the pairing, because `port.ts` judges it against the cart. */
+      currency: CURRENCY.optional(),
     })
     .strict(),
 ]);

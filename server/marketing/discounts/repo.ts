@@ -35,7 +35,7 @@ import type { Db } from '../../db/client';
  * ═══════════════════════════════════════════════════════════════════════════
  */
 
-export type DiscountKind = 'percent' | 'fixed_amount';
+export type DiscountKind = 'percent' | 'fixed_amount' | 'free_shipping';
 export type DiscountStatus = 'active' | 'disabled';
 
 /** Contract §Types `Discount`, and the frozen wire shape of #24-26. */
@@ -48,9 +48,14 @@ export interface Discount {
   percentBps: number | null;
   /** Minor units off the total. Null on a `percent` code. */
   amountMinor: number | null;
-  /** ISO 4217, and only meaningful beside `amountMinor`: "500 off" is not a
-   *  price until it says 500 of what. */
+  /** ISO 4217, and only meaningful beside a price: beside `amountMinor`, or
+   *  beside a `free_shipping` cap. "500 off" is not a price until it says 500 of
+   *  what. */
   currency: string | null;
+  /** Minor units of delivery a `free_shipping` code caps its waiver at. Null
+   *  means waive the whole charge; meaningless on every other kind, which
+   *  `marketing_discount_codes_shipping_cap_kind_ck` holds in the column. */
+  shippingCapMinor: number | null;
   status: DiscountStatus;
   /** Epoch ms. Null means "from the moment it is active". */
   startsAt: number | null;
@@ -89,6 +94,7 @@ export type DiscountDraft = {
 } & (
   | { kind: 'percent'; percentBps: number }
   | { kind: 'fixed_amount'; amountMinor: number; currency: string }
+  | { kind: 'free_shipping'; shippingCapMinor?: number; currency?: string }
 );
 
 /**
@@ -126,7 +132,7 @@ const CODE_UQ = 'marketing_discount_codes_code_uq';
 
 /** Bare names, so one list serves a `SELECT` and a `RETURNING`. */
 const DISCOUNT_COLUMNS = sql.raw(
-  `id, code, kind, percent_bps, amount_minor, currency, status,
+  `id, code, kind, percent_bps, amount_minor, currency, shipping_cap_minor, status,
    starts_at, ends_at, max_redemptions, redeemed_count, note,
    revision, created_at, updated_at`,
 );
@@ -139,6 +145,7 @@ function rowToDiscount(row: Record<string, unknown>): Discount {
     percentBps: row.percent_bps == null ? null : Number(row.percent_bps),
     amountMinor: row.amount_minor == null ? null : Number(row.amount_minor),
     currency: row.currency == null ? null : String(row.currency),
+    shippingCapMinor: row.shipping_cap_minor == null ? null : Number(row.shipping_cap_minor),
     status: row.status as DiscountStatus,
     // `toEpochMsOrNull` and not `Number`: these are `bigint` columns, which the
     // Neon driver hands back as STRINGS and PGlite is configured to imitate. A
@@ -265,17 +272,26 @@ export async function createDiscount(
    */
   const percentBps = draft.kind === 'percent' ? draft.percentBps : null;
   const amountMinor = draft.kind === 'fixed_amount' ? draft.amountMinor : null;
-  const currency = draft.kind === 'fixed_amount' ? draft.currency : null;
+  const shippingCapMinor =
+    draft.kind === 'free_shipping' ? (draft.shippingCapMinor ?? null) : null;
+  const capCurrency =
+    draft.kind === 'free_shipping' && shippingCapMinor !== null
+      ? (draft.currency ?? null)
+      : null;
+  // A cap is a price, so it needs the currency `port.ts#refuse` judges against the cart's.
+  if (shippingCapMinor !== null && capCurrency === null) throw new BadRequestError('currency');
+  const currency = draft.kind === 'fixed_amount' ? draft.currency : capCurrency;
 
   const id = newId(ID.discount);
   try {
     const res = await db.execute(sql`
       INSERT INTO marketing_discount_codes
-        (id, code, kind, percent_bps, amount_minor, currency,
+        (id, code, kind, percent_bps, amount_minor, currency, shipping_cap_minor,
          starts_at, ends_at, max_redemptions, note,
          created_at, updated_at, created_by)
       VALUES (${id}, ${draft.code}, ${draft.kind}, ${percentBps}, ${amountMinor},
-              ${currency}, ${startsAt}, ${endsAt}, ${draft.maxRedemptions ?? null},
+              ${currency}, ${shippingCapMinor}, ${startsAt}, ${endsAt},
+              ${draft.maxRedemptions ?? null},
               ${draft.note ?? null}, ${opts.now}, ${opts.now}, ${opts.actorId}::uuid)
       RETURNING ${DISCOUNT_COLUMNS}`);
     return rowToDiscount(res.rows[0]);
