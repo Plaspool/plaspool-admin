@@ -8,6 +8,7 @@
 		"nodejs_compat_populate_process_env"
 	],
 	"upload_source_maps": true,
+	"keep_vars": true,
 	"workers_dev": false,
 	"alias": {
 		"@aws-sdk/xml-builder": "@aws-sdk/xml-builder/dist-cjs/index.js"
@@ -44,6 +45,34 @@
 				"APP_ORIGINS": "https://admin.dev.plaspool.com,https://dev.plaspool.com",
 				"STOREFRONT_ORIGIN": "https://dev.plaspool.com",
 				"NODE_ENV": "production"
+			},
+			"queues": {
+				"producers": [
+					{
+						"binding": "EMAIL_QUEUE",
+						"queue": "plaspool-email-dev"
+					}
+				],
+				"consumers": [
+					{
+						"queue": "plaspool-email-dev",
+						"max_batch_size": 10,
+						"max_batch_timeout": 5,
+						"max_retries": 3,
+						"dead_letter_queue": "plaspool-email-dev-dlq"
+					},
+					{
+						"queue": "plaspool-email-dev-dlq",
+						"max_batch_size": 10,
+						"max_batch_timeout": 30,
+						"max_retries": 0
+					}
+				]
+			},
+			"triggers": {
+				"crons": [
+					"*/5 * * * *"
+				]
 			}
 		},
 		"prod": {
@@ -65,10 +94,32 @@
 				"STOREFRONT_ORIGIN": "https://plaspool.com",
 				"NODE_ENV": "production"
 			},
+			"queues": {
+				"producers": [
+					{
+						"binding": "EMAIL_QUEUE",
+						"queue": "plaspool-email-prod"
+					}
+				],
+				"consumers": [
+					{
+						"queue": "plaspool-email-prod",
+						"max_batch_size": 10,
+						"max_batch_timeout": 5,
+						"max_retries": 3,
+						"dead_letter_queue": "plaspool-email-prod-dlq"
+					},
+					{
+						"queue": "plaspool-email-prod-dlq",
+						"max_batch_size": 10,
+						"max_batch_timeout": 30,
+						"max_retries": 0
+					}
+				]
+			},
 			"triggers": {
 				"crons": [
-					"17 4 * * *",
-					"41 5 * * *"
+					"*/5 * * * *"
 				]
 			}
 		}

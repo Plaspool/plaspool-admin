@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { requireAuth } from '../../middleware/session';
+import { UnauthenticatedError } from '../../middleware/errors';
 import { resendMailer } from '../../mail/resend';
 import { currentDb } from '../../app-env';
 import { sweepMarketingEmailIntents } from './sweep';
@@ -43,6 +44,7 @@ import type { Mailer } from '../../mail/port';
 export interface NotifyRoutesDeps {
   /** Optional; the factory defaults to the real transport, which is lazy. */
   mailer?: Mailer;
+  assertCron?: (authorization: string | undefined) => void;
 }
 
 export function createNotifyRoutes(deps: NotifyRoutesDeps = {}): Hono<AppEnv> {
@@ -56,6 +58,14 @@ export function createNotifyRoutes(deps: NotifyRoutesDeps = {}): Hono<AppEnv> {
    * demands no mail configuration.
    */
   const mailer = deps.mailer ?? resendMailer();
+
+  routes.get('/sweep', async (c) => {
+    if (!deps.assertCron) throw new UnauthenticatedError();
+    deps.assertCron(c.req.header('Authorization'));
+    mailer.assertConfigured?.();
+    const summary = await sweepMarketingEmailIntents(currentDb(c), mailer, Date.now());
+    return c.json(summary);
+  });
 
   routes.post('/sweep', requireAuth(), async (c) => {
     /*

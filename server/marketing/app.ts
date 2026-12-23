@@ -59,6 +59,7 @@ export interface MarketingAppDeps {
    * a return and award the points — it just has mail waiting.
    */
   mailer?: Mailer;
+  assertCron?: (authorization: string | undefined) => void;
 
   /**
    * Who is signed in as a SHOPPER, for `/me/points` (admin#2).
@@ -274,7 +275,7 @@ export function marketingApp(deps: MarketingAppDeps = {}): Hono<AppEnv> {
    * `/sweep` is disjoint from every path above, so the order does not matter
    * here either.
    */
-  marketing.route('/', createNotifyRoutes({ mailer: deps.mailer }));
+  marketing.route('/', createNotifyRoutes({ mailer: deps.mailer, assertCron: deps.assertCron }));
 
   marketing.route('/', audienceRoutes);
 
