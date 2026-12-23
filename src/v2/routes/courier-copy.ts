@@ -215,6 +215,14 @@ export const COURIER_COPY = {
       addressLine: 'Test address line',
       city: 'Test city',
       region: 'Test state',
+      /**
+       * Said once for both boxes, because the honest version of "where did these
+       * names come from" matters here: Travella publishes no list of places it
+       * serves, so these suggestions are the SHOP's own table and not the
+       * courier's. Without that sentence a row that matches looks like an
+       * accepted list and one that doesn't looks like a refusal.
+       */
+      placeHint: 'The city and state boxes suggest from the places this shop already knows. The courier publishes no list of its own, so any other name still works.',
       postalCode: 'Test postal code',
       weight: 'Test weight in grams',
       weightHint: 'Leave blank for 1 kg.',

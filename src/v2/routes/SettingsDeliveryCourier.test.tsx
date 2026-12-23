@@ -452,6 +452,46 @@ describe('Settings → Delivery courier', () => {
       expect(within(out).getByText('2 days')).toBeTruthy();
     });
 
+    /**
+     * The pair, not the name. Travella publishes no list of places it serves and
+     * prices on two free-text boxes, so nothing on the courier's side stops
+     * `Victoria Island` being sent against the ship-from state — and this shop's
+     * own stored addresses are full of exactly that shape. Taking a row off the
+     * city list has to move the state box with it, or the suggestions are
+     * decoration.
+     */
+    it('taking a suggested city sets the state that belongs to it', async () => {
+      const user = userEvent.setup();
+      when(SETTINGS, onTerminal);
+      when(DIAG, {
+        check: 'quote',
+        ok: false,
+        summary: 'No courier priced this lane.',
+        detail: { provider: 'terminal', weightGrams: 1000, code: 'no_options', status: 200 },
+      });
+      mount();
+      await user.type(await screen.findByLabelText('Test address line'), '2 Adeola Odeku');
+      await user.type(screen.getByLabelText('Test city'), 'victoria');
+
+      const row = screen
+        .queryAllByRole('option')
+        .find((o) => o.querySelector('.sselect__label')?.textContent === 'Victoria Island');
+      expect(row).toBeTruthy();
+      await user.click(row!);
+
+      /* It was `FCT`, inherited from the ship-from address, which is the default
+         and not a decision. */
+      expect((screen.getByLabelText('Test state') as HTMLInputElement).value).toBe('Lagos');
+
+      await user.click(screen.getByRole('button', { name: 'Ask for a test price' }));
+      await waitFor(() => expect(bodiesOf(DIAG, 'POST')).toHaveLength(1));
+      expect(bodiesOf(DIAG, 'POST')[0]).toEqual({
+        check: 'quote',
+        provider: 'terminal',
+        to: { line1: '2 Adeola Odeku', city: 'Victoria Island', region: 'Lagos' },
+      });
+    });
+
     it('prints a refusal in the courier’s own words, with the names it will accept', async () => {
       const user = userEvent.setup();
       when(SETTINGS, onTerminal);

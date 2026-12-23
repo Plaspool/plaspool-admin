@@ -19,6 +19,7 @@ import { PageHeader } from '../ui/Page';
 import { Badge, Banner, Button, EmptyState } from '../ui/primitives';
 import { Card } from '../ui/Card';
 import { AffixField, TextField } from '../ui/Field';
+import { ComboBox } from '../ui/ComboBox';
 import { Modal } from '../ui/Modal';
 import { useToast } from '../ui/Toast';
 import {
@@ -31,6 +32,7 @@ import {
   QUOTES_AGAINST_THE_BOX,
   SWITCH_EXTRA,
 } from './courier-copy';
+import { CITY_PLACES, REGION_PLACES, type CityPlace } from './deliveryPlaces';
 
 /**
  * DELIVERY COURIER — `/settings/delivery-courier`: who carries a parcel to the
@@ -863,17 +865,26 @@ export default function SettingsDeliveryCourier() {
                     />
                   </div>
                   <div style={{ flex: 1, minWidth: '8rem' }}>
-                    <TextField
+                    {/* A combobox and not a picker: Travella validates neither
+                        name, so a list could only ever suggest. Taking a row
+                        sets the STATE too, which is the pair this shop's own
+                        addresses get wrong — `Abuja` filed under `Lagos`. */}
+                    <ComboBox
                       label={D.city}
                       value={diagTo.city}
-                      onChange={(e) => setDiagTo((d) => ({ ...d, city: e.target.value }))}
+                      options={CITY_PLACES}
+                      onChange={(city) => setDiagTo((d) => ({ ...d, city }))}
+                      onPick={(place: CityPlace) =>
+                        setDiagTo((d) => ({ ...d, city: place.value, region: place.region }))
+                      }
                     />
                   </div>
                   <div style={{ flex: 1, minWidth: '8rem' }}>
-                    <TextField
+                    <ComboBox
                       label={D.region}
                       value={diagTo.region ?? shipFrom.region}
-                      onChange={(e) => setDiagTo((d) => ({ ...d, region: e.target.value }))}
+                      options={REGION_PLACES}
+                      onChange={(region) => setDiagTo((d) => ({ ...d, region }))}
                     />
                   </div>
                   <div style={{ flex: 1, minWidth: '8rem' }}>
@@ -893,6 +904,7 @@ export default function SettingsDeliveryCourier() {
                     />
                   </div>
                 </div>
+                <span className="field__hint">{D.placeHint}</span>
                 <div>
                   <Button busy={diagBusy.quote === true} onClick={() => askForPrice(testable)}>
                     {D.quote}
