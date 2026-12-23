@@ -111,9 +111,6 @@ export const discountsApi = {
  *  can refuse locally instead of round-tripping to a 400. */
 export const CODE_PATTERN = /^[A-Z0-9][A-Z0-9_-]{2,31}$/;
 
-/** The route's `SHIPPING_CAP_MINOR` upper bound (`INT4_MAX` in
- *  `server/marketing/discounts/routes.ts`), mirrored so an over-cap entry gets a
- *  sentence instead of a 400. */
 export const SHIPPING_CAP_MINOR_MAX = 2_147_483_647;
 
 export function normaliseCode(input: string): string {
