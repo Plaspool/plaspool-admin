@@ -21,9 +21,6 @@ import { useToast } from '../ui/Toast';
  * table, CHECKs, CRUD — but `priceCart()` validates the cart's code and applies
  * it at both preview and freeze, so a code created here changes what a shopper
  * pays, and the order consumer bumps `redeemed_count` when that order commits.
- * A `free_shipping` code takes the delivery charge off, at most its own cap,
- * and the waived amount is booked as its own money figure rather than folded
- * into the goods discount.
  *
  * v2 SHIPPED THE TABLE WITH A GAP NOTICE ABOVE IT; the owner had the notice
  * removed on 2026-08-31, accepting the storefront gap as their own knowledge

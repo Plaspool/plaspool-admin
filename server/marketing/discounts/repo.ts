@@ -7,7 +7,7 @@ import type { SQL } from 'drizzle-orm';
 import type { Db } from '../../db/client';
 
 /**
- * Discount codes — the MODEL, ahead of the surface that will redeem them.
+ * Discount codes — the MODEL, which landed ahead of the surface that redeems them.
  *
  * ═══════════════════════════════════════════════════════════════════════════
  * THE ONE THING THIS FILE EXISTS TO PROTECT: what a code is WORTH is decided
@@ -64,8 +64,7 @@ export interface Discount {
   endsAt: number | null;
   /** Null means unlimited. */
   maxRedemptions: number | null;
-  /** Maintained by the surface that will redeem these, which does not exist
-   *  yet: 0 on every row in v1, and no route here can write it. */
+  /** Maintained by the order consumer's redeem, never by a route in this file. */
   redeemedCount: number;
   note: string | null;
   revision: number;
@@ -347,11 +346,12 @@ const PATCHABLE = {
  * `server/shop/catalog/products.ts` both measured what that costs).
  *
  * THERE IS NO GUARD AGAINST LOWERING `max_redemptions` BELOW `redeemed_count`,
- * and that is a decision rather than an omission. Nothing increments the count
- * in v1, so the state cannot arise yet; when the redeeming surface lands it will
- * have to choose between refusing the edit and letting a cap mean "no more from
- * now on", and that choice belongs to the code that knows what a redemption is.
- * Inventing the rule here would freeze the wrong answer into a contract.
+ * and that is a decision rather than an omission. The count moves now, so the
+ * state is reachable, and the code that knows what a redemption is has answered it
+ * in effect: `refuse()` gates entry on `redeemed_count >= max_redemptions`, while
+ * `redeem()` bumps without consulting the cap — so a capped code stops taking new
+ * orders at once, and a cart frozen before the edit can still land past it. No
+ * clamp belongs here.
  */
 export async function patchDiscount(
   db: Db,
