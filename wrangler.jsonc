@@ -57,11 +57,12 @@
 			"hyperdrive": [
 				{
 					"binding": "HYPERDRIVE",
-					"id": "REPLACE_WITH_HYPERDRIVE_CONFIG_ID"
+					"id": "0f8fa588da5a4fc98be9f83200653a7d"
 				}
 			],
 			"vars": {
-				"APP_ORIGINS": "https://admin.plaspool.com",
+				"APP_ORIGINS": "https://admin.plaspool.com,https://plaspool.com",
+				"STOREFRONT_ORIGIN": "https://plaspool.com",
 				"NODE_ENV": "production"
 			},
 			"triggers": {
