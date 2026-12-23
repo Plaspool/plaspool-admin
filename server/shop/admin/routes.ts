@@ -125,7 +125,12 @@ const NoQueryParams = z.object({}).strict();
  * every value is a scan bound (`server/shop/admin/analytics.ts`).
  */
 const AnalyticsQueryParams = z
-  .object({ days: z.enum(ANALYTICS_RANGES).optional() })
+  .object({
+    days: z.enum(ANALYTICS_RANGES).optional(),
+    /* A resolved category key (or the Uncategorised sentinel); `all`/absent is
+     * the whole store. Free text, so bounded rather than enumerated. */
+    category: z.string().max(200).optional(),
+  })
   .strict();
 
 shopAdminRoutes.get('/admin/analytics', auth, async (c) => {
@@ -135,6 +140,7 @@ shopAdminRoutes.get('/admin/analytics', auth, async (c) => {
       now: Date.now(),
       days: Number(q.days ?? '30'),
       era: requestEra(c),
+      category: q.category,
     }),
   );
 });

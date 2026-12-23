@@ -7,7 +7,7 @@ import type { SQL } from 'drizzle-orm';
 import type { Db } from '../../db/client';
 
 /**
- * Discount codes — the MODEL, ahead of the surface that will redeem them.
+ * Discount codes — the MODEL, which landed ahead of the surface that redeems them.
  *
  * ═══════════════════════════════════════════════════════════════════════════
  * THE ONE THING THIS FILE EXISTS TO PROTECT: what a code is WORTH is decided
@@ -27,15 +27,13 @@ import type { Db } from '../../db/client';
  * is honest — the customer is told the code has expired. Quietly turning it from
  * 20% into 5% is not, and there is no route that can.
  *
- * v1 SHIPS CRUD AND NOTHING ELSE. `computeTotals` never sees these rows yet and
- * `redeemed_count` is therefore always 0 — the Discounts screen is an honest
- * placeholder (spec D1). The table exists now because the shape is knowable now,
- * and because adding columns to a table with rows in it is a migration while an
- * unused table costs nothing.
+ * CHECKOUT READS THESE ROWS NOW. `priceCart()` validates and applies a cart's code,
+ * and the order consumer bumps `redeemed_count` on commit, so the counter moves
+ * without any route in this file writing it (spec D1).
  * ═══════════════════════════════════════════════════════════════════════════
  */
 
-export type DiscountKind = 'percent' | 'fixed_amount';
+export type DiscountKind = 'percent' | 'fixed_amount' | 'free_shipping';
 export type DiscountStatus = 'active' | 'disabled';
 
 /** Contract §Types `Discount`, and the frozen wire shape of #24-26. */
@@ -48,9 +46,13 @@ export interface Discount {
   percentBps: number | null;
   /** Minor units off the total. Null on a `percent` code. */
   amountMinor: number | null;
-  /** ISO 4217, and only meaningful beside `amountMinor`: "500 off" is not a
-   *  price until it says 500 of what. */
+  /** ISO 4217, and only meaningful beside a price: beside `amountMinor`, or
+   *  beside a `free_shipping` cap. "500 off" is not a price until it says 500 of
+   *  what. */
   currency: string | null;
+  /** Minor units of delivery a `free_shipping` code caps its waiver at. Null
+   *  means waive the whole charge; meaningless on every other kind. */
+  shippingCapMinor: number | null;
   status: DiscountStatus;
   /** Epoch ms. Null means "from the moment it is active". */
   startsAt: number | null;
@@ -59,8 +61,7 @@ export interface Discount {
   endsAt: number | null;
   /** Null means unlimited. */
   maxRedemptions: number | null;
-  /** Maintained by the surface that will redeem these, which does not exist
-   *  yet: 0 on every row in v1, and no route here can write it. */
+  /** Maintained by the order consumer's redeem, never by a route in this file. */
   redeemedCount: number;
   note: string | null;
   revision: number;
@@ -89,6 +90,7 @@ export type DiscountDraft = {
 } & (
   | { kind: 'percent'; percentBps: number }
   | { kind: 'fixed_amount'; amountMinor: number; currency: string }
+  | { kind: 'free_shipping'; shippingCapMinor?: number; currency?: string }
 );
 
 /**
@@ -126,7 +128,7 @@ const CODE_UQ = 'marketing_discount_codes_code_uq';
 
 /** Bare names, so one list serves a `SELECT` and a `RETURNING`. */
 const DISCOUNT_COLUMNS = sql.raw(
-  `id, code, kind, percent_bps, amount_minor, currency, status,
+  `id, code, kind, percent_bps, amount_minor, currency, shipping_cap_minor, status,
    starts_at, ends_at, max_redemptions, redeemed_count, note,
    revision, created_at, updated_at`,
 );
@@ -139,6 +141,7 @@ function rowToDiscount(row: Record<string, unknown>): Discount {
     percentBps: row.percent_bps == null ? null : Number(row.percent_bps),
     amountMinor: row.amount_minor == null ? null : Number(row.amount_minor),
     currency: row.currency == null ? null : String(row.currency),
+    shippingCapMinor: row.shipping_cap_minor == null ? null : Number(row.shipping_cap_minor),
     status: row.status as DiscountStatus,
     // `toEpochMsOrNull` and not `Number`: these are `bigint` columns, which the
     // Neon driver hands back as STRINGS and PGlite is configured to imitate. A
@@ -244,9 +247,9 @@ export async function getDiscount(db: Db, id: string): Promise<Discount | null> 
  * THE DEFAULT STATUS IS `active`, unlike a banner's `draft`, and the difference
  * is deliberate rather than an oversight of the DDL. A banner is words shown to
  * every visitor whether they asked or not, so it is written, previewed and only
- * then switched on. A code does nothing until somebody types it — and in v1
- * nothing redeems one at all — so a create that landed disabled would be a
- * two-step for a row that cannot spend money either way.
+ * then switched on. A code does nothing until somebody types it, so a create that
+ * landed disabled would be a two-step for a row the operator meant to be live —
+ * and disabling is what the status field is for.
  */
 export async function createDiscount(
   db: Db,
@@ -265,17 +268,24 @@ export async function createDiscount(
    */
   const percentBps = draft.kind === 'percent' ? draft.percentBps : null;
   const amountMinor = draft.kind === 'fixed_amount' ? draft.amountMinor : null;
-  const currency = draft.kind === 'fixed_amount' ? draft.currency : null;
+  const shippingCapMinor =
+    draft.kind === 'free_shipping' ? (draft.shippingCapMinor ?? null) : null;
+  const capCurrency =
+    draft.kind === 'free_shipping' && shippingCapMinor !== null
+      ? (draft.currency ?? null)
+      : null;
+  const currency = draft.kind === 'fixed_amount' ? draft.currency : capCurrency;
 
   const id = newId(ID.discount);
   try {
     const res = await db.execute(sql`
       INSERT INTO marketing_discount_codes
-        (id, code, kind, percent_bps, amount_minor, currency,
+        (id, code, kind, percent_bps, amount_minor, currency, shipping_cap_minor,
          starts_at, ends_at, max_redemptions, note,
          created_at, updated_at, created_by)
       VALUES (${id}, ${draft.code}, ${draft.kind}, ${percentBps}, ${amountMinor},
-              ${currency}, ${startsAt}, ${endsAt}, ${draft.maxRedemptions ?? null},
+              ${currency}, ${shippingCapMinor}, ${startsAt}, ${endsAt},
+              ${draft.maxRedemptions ?? null},
               ${draft.note ?? null}, ${opts.now}, ${opts.now}, ${opts.actorId}::uuid)
       RETURNING ${DISCOUNT_COLUMNS}`);
     return rowToDiscount(res.rows[0]);
@@ -332,12 +342,9 @@ const PATCHABLE = {
  * stale value a CAS exists to distrust (`programs/repo.ts` and
  * `server/shop/catalog/products.ts` both measured what that costs).
  *
- * THERE IS NO GUARD AGAINST LOWERING `max_redemptions` BELOW `redeemed_count`,
- * and that is a decision rather than an omission. Nothing increments the count
- * in v1, so the state cannot arise yet; when the redeeming surface lands it will
- * have to choose between refusing the edit and letting a cap mean "no more from
- * now on", and that choice belongs to the code that knows what a redemption is.
- * Inventing the rule here would freeze the wrong answer into a contract.
+ * THERE IS NO GUARD AGAINST LOWERING `max_redemptions` BELOW `redeemed_count`:
+ * `refuse()` gates entry on the cap while `redeem()` bumps without consulting it, so
+ * a cart frozen before such an edit can still land past it. No clamp belongs here.
  */
 export async function patchDiscount(
   db: Db,

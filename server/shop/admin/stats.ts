@@ -215,7 +215,8 @@ async function revenue(db: Db, now: number, era: Era): Promise<RevenueWindow[]> 
     windows.flatMap((w) =>
       MONEY_FIELDS.map(
         (f) =>
-          sql`COALESCE(sum(${sql.raw(MONEY_EXPRESSIONS[f])}) FILTER (WHERE o.paid_at >= ${w.since}), 0)::bigint AS ${sql.raw(f + w.suffix)}`,
+          /* Quoted: see `MONEY_COLUMNS` — Postgres folds an unquoted alias. */
+          sql`COALESCE(sum(${sql.raw(MONEY_EXPRESSIONS[f])}) FILTER (WHERE o.paid_at >= ${w.since}), 0)::bigint AS ${sql.raw(`"${f}${w.suffix}"`)}`,
       ),
     ),
     sql.raw(', '),

@@ -46,9 +46,10 @@ import type {
 interface CodeRow {
   id: string;
   code: string;
-  kind: 'percent' | 'fixed_amount';
+  kind: 'percent' | 'fixed_amount' | 'free_shipping';
   percentBps: number | null;
   amountMinor: number | null;
+  shippingCapMinor: number | null;
   currency: string | null;
   status: string;
   startsAt: number | null;
@@ -86,18 +87,35 @@ function normalise(code: string): string {
  * in the SHARED module produces the identical string, so this is one convention
  * rather than a second implementation of it.
  */
-function labelFor(row: CodeRow): string {
+function labelFor(row: CodeRow, currency: string): string {
   if (row.kind === 'percent') {
     // `1000` → "10", `550` → "5.5". Division rather than a fixed decimal count,
     // so a half-percent rung does not print as "5.50% off".
     return `${(row.percentBps ?? 0) / 100}% off`;
   }
+  if (row.kind === 'free_shipping') {
+    if (row.shippingCapMinor == null) return 'Free delivery';
+    return `Free delivery up to ${formatMoney(
+      money(row.shippingCapMinor, row.currency ?? currency),
+    )}`;
+  }
   return `${formatMoney(money(row.amountMinor ?? 0, row.currency ?? ''))} off`;
 }
 
 /** The rule, in the shape the totals engine reads. */
-function ruleFor(row: CodeRow): CodeDiscount {
-  const label = labelFor(row);
+function ruleFor(row: CodeRow, currency: string): CodeDiscount {
+  const label = labelFor(row, currency);
+  if (row.kind === 'free_shipping') {
+    return {
+      code: row.code,
+      label,
+      kind: 'free_shipping',
+      cap:
+        row.shippingCapMinor == null
+          ? null
+          : money(row.shippingCapMinor, row.currency ?? currency),
+    };
+  }
   return row.kind === 'percent'
     ? { code: row.code, label, kind: 'percent', percentBps: row.percentBps ?? 0 }
     : {
@@ -123,11 +141,10 @@ function refuse(row: CodeRow, currency: string, now: number): DiscountRejection 
    * chose that so the two surfaces do not disagree about a campaign's last
    * minute, and a `<=` here is what keeps them agreeing. */
   if (row.endsAt !== null && now >= row.endsAt) return 'expired';
-  /* Only a fixed amount has a currency: "500 off" is not a price until it says
-   * 500 of what. A percentage is a percentage of whatever the cart is in, and
-   * refusing one on currency grounds would make every percent code
-   * single-currency for no reason a shopper could see. */
-  if (row.kind === 'fixed_amount' && row.currency !== currency) return 'currency_mismatch';
+  /* A code that stores a currency must match the cart's. A `percent` code stores
+   * NULL and stays currency-agnostic; a capped `free_shipping` code carries the
+   * cap's currency, and would otherwise price a waiver against a foreign quote. */
+  if (row.currency !== null && row.currency !== currency) return 'currency_mismatch';
   // Last, because it is the only one that can change between two requests.
   if (row.maxRedemptions !== null && row.redeemedCount >= row.maxRedemptions) {
     return 'limit_reached';
@@ -139,7 +156,8 @@ export function discountPort(db: Db): DiscountCodePort {
   return {
     async validate({ code, currency, now }): Promise<DiscountOutcome> {
       const res = await db.execute(sql`
-        SELECT id, code, kind, percent_bps, amount_minor, currency, status,
+        SELECT id, code, kind, percent_bps, amount_minor, currency,
+               shipping_cap_minor, status,
                starts_at, ends_at, max_redemptions, redeemed_count
           FROM marketing_discount_codes
          WHERE code = ${normalise(code)}`);
@@ -153,6 +171,8 @@ export function discountPort(db: Db): DiscountCodePort {
         percentBps: raw.percent_bps == null ? null : Number(raw.percent_bps),
         amountMinor: raw.amount_minor == null ? null : Number(raw.amount_minor),
         currency: raw.currency == null ? null : String(raw.currency),
+        shippingCapMinor:
+          raw.shipping_cap_minor == null ? null : Number(raw.shipping_cap_minor),
         status: String(raw.status),
         /* `Number`, not a bare comparison: `starts_at` and `ends_at` are bigint
          * columns, which the Neon driver hands back as STRINGS and PGlite is
@@ -166,10 +186,20 @@ export function discountPort(db: Db): DiscountCodePort {
       };
 
       const reason = refuse(row, currency, now);
-      return reason ? { ok: false, reason } : { ok: true, id: row.id, discount: ruleFor(row) };
+      return reason
+        ? { ok: false, reason }
+        : { ok: true, id: row.id, discount: ruleFor(row, currency) };
     },
 
-    async redeem({ orderId, orderNumber, code, amountMinor, currency, now }) {
+    async redeem({
+      orderId,
+      orderNumber,
+      code,
+      amountMinor,
+      shippingWaivedMinor = null,
+      currency,
+      now,
+    }) {
       try {
         /*
          * ═══ ONE STATEMENT, AND IT HAS TO BE ONE STATEMENT ═══
@@ -197,9 +227,10 @@ export function discountPort(db: Db): DiscountCodePort {
             SELECT id, code FROM marketing_discount_codes WHERE code = ${normalise(code)}
           ), ins AS (
             INSERT INTO marketing_discount_redemptions
-                   (order_id, discount_id, code, order_number, amount_minor, currency, redeemed_at)
+                   (order_id, discount_id, code, order_number, amount_minor, currency,
+                    shipping_waived_minor, redeemed_at)
             SELECT ${orderId}, target.id, target.code, ${orderNumber},
-                   ${amountMinor}, ${currency}, ${now}
+                   ${amountMinor}, ${currency}, ${shippingWaivedMinor}, ${now}
               FROM target
             ON CONFLICT (order_id) DO NOTHING
             RETURNING discount_id

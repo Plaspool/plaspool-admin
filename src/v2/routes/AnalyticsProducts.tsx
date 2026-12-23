@@ -48,7 +48,7 @@ export default function AnalyticsProducts() {
   const allowed = viewer !== null && hasDomain(viewer.role, 'analytics');
   const [days, setDays] = useState<AnalyticsDays>(ANALYTICS_DEFAULT_DAYS);
   const { data, error, loading, reload } = useAsync(
-    (signal) => (allowed ? analyticsApi.get(days, signal) : Promise.resolve(null)),
+    (signal) => (allowed ? analyticsApi.get(days, null, signal) : Promise.resolve(null)),
     [days, allowed],
   );
 

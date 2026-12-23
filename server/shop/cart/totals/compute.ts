@@ -258,11 +258,21 @@ export function computeTotals(input: TotalsInput): TotalsResult {
   }
   /* A `fixed_amount` code is a PRICE — "500 off" is not one until it says 500
    * of what — so it is checked exactly as the adjustments are. A `percent` has
-   * no currency to disagree about. */
+   * no currency to disagree about; a `free_shipping` cap has one. */
   if (input.discount?.kind === 'fixed_amount' && input.discount.amount.currency !== currency) {
     found.push({
       where: `discount:${input.discount.code}`,
       currency: input.discount.amount.currency,
+    });
+  }
+  if (
+    input.discount?.kind === 'free_shipping' &&
+    input.discount.cap !== null &&
+    input.discount.cap.currency !== currency
+  ) {
+    found.push({
+      where: `discount:${input.discount.code}`,
+      currency: input.discount.cap.currency,
     });
   }
   for (const addOn of input.addOns ?? []) {
@@ -359,7 +369,9 @@ export function computeTotals(input: TotalsInput): TotalsResult {
       ? priced.map(
           (line) => scale(line.lineTotal, discount.percentBps, BPS, TOTALS_ROUNDING).amount,
         )
-      : allocate(Math.min(discount.amount.amount, goodsTotal), goods);
+      : discount.kind === 'fixed_amount'
+        ? allocate(Math.min(discount.amount.amount, goodsTotal), goods)
+        : priced.map(() => 0);
 
   // 2 — the tax, per line, on the line as BOTH discounts left it.
   const lines: TotalsLine[] = priced.map((line, i) => {
@@ -393,8 +405,19 @@ export function computeTotals(input: TotalsInput): TotalsResult {
     currency,
   );
 
-  // 4
-  const shippingTotal = input.shipping ? input.shipping.amount : zero(currency);
+  // 4 — the delivery CHARGED is the quote less any `free_shipping` waiver.
+  // `districtPriced()` has already repriced the quote, and VAT follows the waiver.
+  const shippingQuote = input.shipping ? input.shipping.amount : zero(currency);
+  /* `cap: null` means "waive the whole quote", and it is only read when the kind
+   * IS a waiver — no code must not imply a free delivery. */
+  const waiverMinor =
+    discount?.kind !== 'free_shipping'
+      ? 0
+      : discount.cap === null
+        ? shippingQuote.amount
+        : Math.min(discount.cap.amount, shippingQuote.amount);
+  const shippingTotal = money(shippingQuote.amount - waiverMinor, currency);
+  const shippingWaived = waiverMinor === 0 ? zero(currency) : money(-waiverMinor, currency);
   const shippingTax =
     input.shipping && input.shipping.taxable
       ? scale(shippingTotal, rate, BPS, TOTALS_ROUNDING)
@@ -446,6 +469,7 @@ export function computeTotals(input: TotalsInput): TotalsResult {
     add(add(add(add(subtotal, discountTotal), adjustmentTotal), addOnTotal), shippingTotal),
     taxTotal,
   );
+  /* `shippingWaived` is not a summand: `shippingTotal` is already post-waiver. */
 
   return {
     ok: true,
@@ -460,6 +484,7 @@ export function computeTotals(input: TotalsInput): TotalsResult {
       addOnTotal,
       subtotal,
       discountTotal,
+      shippingWaived,
       adjustmentTotal,
       shippingTotal,
       taxTotal,
@@ -482,7 +507,9 @@ function rebuildDiscount(value: unknown, m: (v: unknown) => Money): CodeDiscount
   const label = String(raw.label);
   return raw.kind === 'fixed_amount'
     ? { code, label, kind: 'fixed_amount', amount: m(raw.amount) }
-    : { code, label, kind: 'percent', percentBps: Number(raw.percentBps) };
+    : raw.kind === 'free_shipping'
+      ? { code, label, kind: 'free_shipping', cap: raw.cap == null ? null : m(raw.cap) }
+      : { code, label, kind: 'percent', percentBps: Number(raw.percentBps) };
 }
 
 /**
@@ -607,6 +634,7 @@ export function parseFrozenTotals(value: unknown): FrozenTotals | null {
       addOnTotal: raw.addOnTotal === undefined ? zero(currency) : m(raw.addOnTotal),
       subtotal: m(raw.subtotal),
       discountTotal: raw.discountTotal === undefined ? zero(currency) : m(raw.discountTotal),
+      shippingWaived: raw.shippingWaived === undefined ? zero(currency) : m(raw.shippingWaived),
       adjustmentTotal: m(raw.adjustmentTotal),
       shippingTotal: m(raw.shippingTotal),
       taxTotal: m(raw.taxTotal),

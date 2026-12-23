@@ -2,8 +2,10 @@ import { useMemo, useState } from 'react';
 import { BarChart3, Lock } from 'lucide-react';
 import {
   analyticsApi,
+  ANALYTICS_ALL,
   ANALYTICS_CURRENCY,
   ANALYTICS_DEFAULT_DAYS,
+  ANALYTICS_UNCATEGORISED,
   type AnalyticsBreakdownRow,
   type AnalyticsDay,
   type AnalyticsDays,
@@ -17,7 +19,7 @@ import { PageHeader } from '../ui/Page';
 import { Banner, Button, ButtonLink, EmptyState } from '../ui/primitives';
 import { Card } from '../ui/Card';
 import { Defs, type DefRow } from '../ui/Defs';
-import { Segmented } from '../ui/Field';
+import { Segmented, SelectField } from '../ui/Field';
 import { EChart } from '../ui/EChart';
 import { paymentMethodLabel, salesChannelLabel } from './manual-order-copy';
 
@@ -266,14 +268,22 @@ function NoAnalytics({ backTo, title }: { backTo?: string; title: string }) {
 export default function Analytics() {
   const allowed = useAnalyticsAccess();
   const [days, setDays] = useState<AnalyticsDays>(ANALYTICS_DEFAULT_DAYS);
+  const [category, setCategory] = useState<string>(ANALYTICS_ALL);
   const { data, error, loading, reload } = useAsync(
-    (signal) => (allowed ? analyticsApi.get(days, signal) : Promise.resolve(null)),
-    [days, allowed],
+    (signal) =>
+      allowed ? analyticsApi.get(days, category, signal) : Promise.resolve(null),
+    [days, category, allowed],
   );
 
   const calendar = useMemo(() => (data ? fillCalendar(data) : []), [data]);
   const colours = seriesColours();
   const accent = colours.sales;
+
+  /* Whether the current body is a category allocation. Every default path
+     leaves these false, so the screen reads exactly as it did before the
+     selector existed. */
+  const allocated = data?.moneyAllocated === true;
+  const activeName = data?.categoryName ?? 'Uncategorised';
 
   /* ── the daily bars ─────────────────────────────────────────────────────
      Y is MAJOR units (minor / 100) so the axis reads as naira. THREE series
@@ -506,7 +516,9 @@ export default function Analytics() {
     {
       label: 'Paid orders',
       value: totals === null ? null : String(totals.orders),
-      hint: 'Paid in this period',
+      hint: allocated
+        ? `Paid orders containing ${activeName === 'Uncategorised' ? 'uncategorised items' : activeName} — categories overlap.`
+        : 'Paid in this period',
     },
     {
       label: 'Average order',
@@ -521,7 +533,7 @@ export default function Analytics() {
     {
       label: 'Items sold',
       value: totals === null ? null : String(totals.items),
-      hint: 'Items across all paid orders',
+      hint: allocated ? 'Items of this category in paid orders' : 'Items across all paid orders',
     },
   ] as const;
 
@@ -642,15 +654,37 @@ export default function Analytics() {
       <PageHeader
         icon={<BarChart3 />}
         title="Analytics"
-        subtitle={`The last ${days} days, taken straight from real orders.`}
+        subtitle={`The last ${days} days, taken straight from real orders${
+          allocated ? `, for ${activeName === 'Uncategorised' ? 'uncategorised items' : activeName}.` : '.'
+        }`}
         actions={
-          <Segmented
-            collapse
-            label="Range"
-            value={String(days) as (typeof RANGES)[number]['value']}
-            options={RANGES}
-            onChange={(next) => setDays(Number(next) as AnalyticsDays)}
-          />
+          <>
+            {categories.length > 1 ? (
+              <SelectField
+                label="Category"
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                style={{ minWidth: '11rem' }}
+              >
+                <option value={ANALYTICS_ALL}>All categories</option>
+                {categories.map((row) => (
+                  <option
+                    key={row.key ?? ANALYTICS_UNCATEGORISED}
+                    value={row.key ?? ANALYTICS_UNCATEGORISED}
+                  >
+                    {row.name ?? 'Uncategorised'}
+                  </option>
+                ))}
+              </SelectField>
+            ) : null}
+            <Segmented
+              collapse
+              label="Range"
+              value={String(days) as (typeof RANGES)[number]['value']}
+              options={RANGES}
+              onChange={(next) => setDays(Number(next) as AnalyticsDays)}
+            />
+          </>
         }
       />
 
@@ -744,6 +778,9 @@ export default function Analytics() {
                   <p className="muted" style={{ fontSize: 'var(--t-xs)', marginTop: 'var(--s3)' }}>
                     Product sales are item prices after bulk discounts. A refund comes off the
                     whole order, so it only lowers what was collected.
+                    {allocated
+                      ? ' Delivery, VAT, discounts and refunds are allocated across categories by item value (≈) and rounded, so they may differ a little from the whole-store total.'
+                      : ''}
                   </p>
                 </>
               )}
@@ -769,8 +806,9 @@ export default function Analytics() {
               )}
               {!showSkeletons && statusRows.length > 0 ? (
                 <p className="muted" style={{ fontSize: 'var(--t-xs)' }}>
-                  Every order placed in the window, cancellations included — the pipeline, not
-                  just the wins.
+                  {allocated
+                    ? `Orders containing ${activeName === 'Uncategorised' ? 'uncategorised items' : activeName} placed in the window, cancellations included — an order in more than one category is counted in each.`
+                    : 'Every order placed in the window, cancellations included — the pipeline, not just the wins.'}
                 </p>
               ) : null}
             </Card>
@@ -781,6 +819,9 @@ export default function Analytics() {
                 <p className="muted" style={{ fontSize: 'var(--t-xs)', marginTop: 'var(--s3)' }}>
                   {manualShare}% of the money in this window was recorded by hand. A sale counts
                   on the day it was SOLD, not the day it was typed in.
+                  {allocated
+                    ? ' Under a category, an order that sold more than one is counted toward each it contains.'
+                    : ''}
                 </p>
                 <Breakdown title="How those sales came in" rows={data?.manualByChannel ?? []} label={salesChannelLabel} />
                 <Breakdown title="How they were paid" rows={data?.manualByMethod ?? []} label={paymentMethodLabel} />

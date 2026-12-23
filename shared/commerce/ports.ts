@@ -218,15 +218,19 @@ export interface TotalsLine {
  * the part the arithmetic reads, and it is frozen into `FrozenTotals` so a
  * receipt can name what was applied years later.
  *
- * TWO KINDS, TWO SHAPES OF PROBLEM. A `percent` is already per line — every
+ * THREE KINDS, THREE SHAPES OF PROBLEM. A `percent` is already per line — every
  * line is scaled by the same rate and the rounded parts are summed, exactly as
  * tax is. A `fixed_amount` is genuinely cart-level and has to be ALLOCATED
  * across the lines, remainder and all; `code-discount.test.ts` pins that the
- * parts sum to the target rather than to the target minus a kobo.
+ * parts sum to the target rather than to the target minus a kobo. A
+ * `free_shipping` touches no line at all: it reduces the delivery charge, and it
+ * is the only arm whose value never appears in `discountTotal`.
  */
 export type CodeDiscount =
   | { code: string; label: string; kind: 'percent'; percentBps: number }
-  | { code: string; label: string; kind: 'fixed_amount'; amount: Money };
+  | { code: string; label: string; kind: 'fixed_amount'; amount: Money }
+  /** `cap` null waives the whole delivery quote, else it is the most taken off. */
+  | { code: string; label: string; kind: 'free_shipping'; cap: Money | null };
 
 /** A chosen delivery method and what it costs. Priced by Cart, not by Catalog. */
 export interface ShippingQuote {
@@ -358,6 +362,9 @@ export interface FrozenTotals {
   subtotal: Money;
   /** Σ codeDiscount. Negative, or zero when no code applies. */
   discountTotal: Money;
+  /** Σ shipping waiver, negative. NOT a summand of `grandTotal` — the money it
+   *  describes is already gone from `shippingTotal`. */
+  shippingWaived: Money;
   /** Σ adjustment amounts. Negative for a discount. Points, in practice. */
   adjustmentTotal: Money;
   /** The shipping amount, or zero when nothing is chosen yet. */

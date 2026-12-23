@@ -850,10 +850,10 @@ export const marketingAudienceMembers = pgTable(
 // ------------------------------------------------------------ discount codes
 
 /**
- * The MODEL, ahead of the surface that will redeem it. v1 ships CRUD and nothing
- * else — `computeTotals` never sees these rows yet, and the Discounts screen is
- * an honest placeholder. The table exists now because the shape is knowable now
- * and because adding columns to a table with rows in it is a migration.
+ * The MODEL, which landed ahead of the surface that redeems it. `priceCart()` now
+ * reads these rows at checkout and the order consumer maintains `redeemed_count`.
+ * The table exists because the shape was knowable then and because adding columns
+ * to a table with rows in it is a migration.
  */
 export const marketingDiscountCodes = pgTable(
   'marketing_discount_codes',
@@ -863,10 +863,11 @@ export const marketingDiscountCodes = pgTable(
      * and 'summer' as two rows is a customer typing one and being told it does
      * not exist. */
     code: text('code').notNull(),
-    kind: text('kind').$type<'percent' | 'fixed_amount'>().notNull(),
+    kind: text('kind').$type<'percent' | 'fixed_amount' | 'free_shipping'>().notNull(),
     percentBps: integer('percent_bps'),
     amountMinor: integer('amount_minor'),
     currency: text('currency'),
+    shippingCapMinor: integer('shipping_cap_minor'),
     status: text('status').$type<'active' | 'disabled'>().notNull().default('active'),
     startsAt: epochMs('starts_at'),
     endsAt: epochMs('ends_at'),
@@ -884,7 +885,18 @@ export const marketingDiscountCodes = pgTable(
       'marketing_discount_codes_code_ck',
       sql`${t.code} = upper(${t.code}) AND ${t.code} ~ '^[A-Z0-9][A-Z0-9_-]{2,31}$'`,
     ),
-    check('marketing_discount_codes_kind_ck', sql`${t.kind} IN ('percent','fixed_amount')`),
+    check(
+      'marketing_discount_codes_kind_ck',
+      sql`${t.kind} IN ('percent','fixed_amount','free_shipping')`,
+    ),
+    check(
+      'marketing_discount_codes_shipping_cap_ck',
+      sql`${t.shippingCapMinor} IS NULL OR ${t.shippingCapMinor} > 0`,
+    ),
+    check(
+      'marketing_discount_codes_shipping_cap_kind_ck',
+      sql`${t.shippingCapMinor} IS NULL OR ${t.kind} = 'free_shipping'`,
+    ),
     check(
       'marketing_discount_codes_percent_ck',
       sql`${t.percentBps} IS NULL OR ${t.percentBps} BETWEEN 1 AND 10000`,

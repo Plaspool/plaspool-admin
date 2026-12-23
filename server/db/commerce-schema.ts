@@ -110,6 +110,7 @@ export const shopOrders = pgTable(
     taxTotal: integer('tax_total').notNull(),
     grandTotal: integer('grand_total').notNull(),
     addOnTotal: integer('add_on_total').notNull().default(0),
+    shippingWaived: integer('shipping_waived').notNull().default(0),
     /**
      * Cumulative refunded minor units, accumulated from `payment.refunded`.
      *
@@ -205,6 +206,7 @@ export const shopOrders = pgTable(
     check('shop_orders_currency_ck', sql`${t.currency} ~ '^[A-Z]{3}$'`),
     check('shop_orders_revision_ck', sql`${t.revision} > 0`),
     check('shop_orders_refunded_ck', sql`${t.refundedTotal} >= 0`),
+    check('shop_orders_shipping_waived_ck', sql`${t.shippingWaived} >= 0`),
     check('shop_orders_email_ck', sql`length(${t.email}) > 0 OR ${t.source} = 'manual'`),
     check('shop_orders_source_ck', sql`${t.source} IN ('online', 'manual')`),
     check('shop_orders_charge_ccy_ck', sql`${t.chargeCurrency} IS NULL OR ${t.chargeCurrency} ~ '^[A-Z]{3}$'`),

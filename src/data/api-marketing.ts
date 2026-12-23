@@ -819,10 +819,11 @@ export interface BannerPatch extends Partial<BannerDraft> {
 export interface Discount {
   id: string;
   code: string;
-  kind: 'percent' | 'fixed_amount';
+  kind: 'percent' | 'fixed_amount' | 'free_shipping';
   percentBps: number | null;
   amountMinor: number | null;
   currency: string | null;
+  shippingCapMinor: number | null;
   status: 'active' | 'disabled';
   startsAt: number | null;
   endsAt: number | null;
@@ -1439,8 +1440,8 @@ export const marketingApi = {
   },
 
   // ------------------------------------------------------------- discounts
-  /** #24. The model exists ahead of its screen; `/marketing/discounts` is an
-   *  honest placeholder that fetches nothing, so nothing calls this yet. */
+  /** #24. The v2 Discounts screen lists through this, and the order consumer is
+   *  what moves `redeemedCount` — no route here writes that counter. */
   async listDiscounts(signal?: AbortSignal): Promise<Discount[]> {
     const res = await apiFetch<{ discounts: Discount[] }>(`${BASE}/discounts`, { signal });
     return res.discounts ?? [];

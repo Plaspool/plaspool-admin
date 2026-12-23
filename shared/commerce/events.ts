@@ -494,7 +494,7 @@ export interface CheckoutCompletedPayload {
    * in the former, and re-deriving it later would mean re-running an allocation
    * against a cart that no longer exists.
    */
-  discount?: { code: string; amountMinor: number } | null;
+  discount?: { code: string; amountMinor: number; shippingWaivedMinor?: number | null } | null;
   /** Epoch-ms, from the same clock reading as the state change that caused it. */
   occurredAt: number;
 }

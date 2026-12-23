@@ -280,7 +280,8 @@ export async function createManualOrder(
             subtotal, shipping_total, tax_total, grand_total, add_on_total,
             status, shipping_address, billing_address, placed_at, paid_at, fulfilled_at,
             revision, source_event_id, checkout_id,
-            source, payment_method, payment_reference, sales_channel, staff_note, stock_taken)
+            source, payment_method, payment_reference, sales_channel, staff_note, stock_taken,
+            shipping_waived)
           VALUES (
             ${orderId}, ${orderNumber}, ${customerId}::text, ${input.customer.email ?? ''}, ${SHOP_CURRENCY},
             ${subtotal}, ${input.shippingAmount}, ${input.taxAmount}, ${grandTotal}, 0,
@@ -288,7 +289,7 @@ export async function createManualOrder(
             ${input.soldAt}, ${input.soldAt}, ${input.soldAt},
             1, ${`manual:${orderId}`}, ${`manual:${orderId}`},
             'manual', ${input.paymentMethod}, ${input.paymentReference}::text, ${input.salesChannel}::text,
-            ${input.note}::text, ${input.takeFromStock})
+            ${input.note}::text, ${input.takeFromStock}, 0)
           RETURNING id
         ), ins_lines AS (
           -- Already handed over, so every unit is sent out: fulfilled_qty equals qty.
@@ -372,6 +373,7 @@ export async function updateManualOrder(
          SET customer_id = ${customerId}::text,
              email = ${input.customer.email ?? ''},
              subtotal = ${subtotal}, shipping_total = ${input.shippingAmount},
+             shipping_waived = 0,
              tax_total = ${input.taxAmount}, grand_total = ${grandTotal},
              shipping_address = ${jsonb(address)}, billing_address = ${jsonb(address)},
              placed_at = ${input.soldAt}, paid_at = ${input.soldAt}, fulfilled_at = ${input.soldAt},

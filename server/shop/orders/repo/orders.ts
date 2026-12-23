@@ -94,6 +94,8 @@ export interface Order {
   /** Σ add-on amounts, frozen. 0 for every order placed before add-ons. */
   addOnTotal: number;
   refundedTotal: number;
+  /** Delivery a code waived, POSITIVE, frozen. 0 for every order no code waived. */
+  shippingWaived: number;
   status: OrderStatus;
   shippingAddress: Record<string, unknown>;
   billingAddress: Record<string, unknown>;
@@ -210,6 +212,7 @@ const ORDER_COLUMNS = [
   'grand_total',
   'add_on_total',
   'refunded_total',
+  'shipping_waived',
   'status',
   'shipping_address',
   'billing_address',
@@ -242,6 +245,7 @@ function rowToOrder(row: Record<string, unknown>): Order {
     grandTotal: Number(row.grand_total),
     addOnTotal: Number(row.add_on_total),
     refundedTotal: Number(row.refunded_total),
+    shippingWaived: Number(row.shipping_waived),
     status: row.status as OrderStatus,
     shippingAddress: row.shipping_address as Record<string, unknown>,
     billingAddress: row.billing_address as Record<string, unknown>,
@@ -855,7 +859,7 @@ export async function createOrderFromCheckout(
             status, shipping_address, billing_address, placed_at,
             revision, source_event_id, checkout_id,
             redemption_points, redemption_email,
-            discount_code, discount_amount_minor)
+            discount_code, discount_amount_minor, shipping_waived)
           VALUES (
             ${orderId}, ${orderNumber}, ${input.customerId}, ${input.email}, ${input.currency},
             ${input.subtotal}, ${input.shippingTotal}, ${input.taxTotal}, ${input.grandTotal}, ${input.addOnTotal},
@@ -871,7 +875,8 @@ export async function createOrderFromCheckout(
                (Bare column names: a backtick here would end the sql template
                and the error would name neither SQL nor the backtick.) */
             ${input.discount?.code ?? null}::text,
-            ${input.discount?.amountMinor ?? null}::integer)
+            ${input.discount?.amountMinor ?? null}::integer,
+            ${Math.max(0, input.discount?.shippingWaivedMinor ?? 0)}::integer)
           RETURNING ${sql.raw(ORDER_COLUMNS.join(', '))}
         ), ins_lines AS (
           INSERT INTO shop_order_lines (id, order_id, line_no, variant_id, sku, title,
