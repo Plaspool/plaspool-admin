@@ -31,6 +31,7 @@
  *   asking (`fetchIntent`), never by waiting.
  */
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { globalFetch } from '../../../fetch';
 import { ProviderError } from './scrub';
 import type {
   CreateIntentRequest,
@@ -299,7 +300,12 @@ export class PaystackProvider implements PaymentProvider {
     this.#webhookSecret = config.webhookSecret ?? '';
     this.#baseUrl = config.baseUrl ?? BASE_URL;
     this.#timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    this.#fetch = config.fetchImpl ?? fetch;
+    /* `globalFetch`, not the bare `fetch`. `#request` below calls this field as a
+       method, and workerd refuses a detached `fetch` on a non-global receiver — a
+       `TypeError` at zero milliseconds that this catch can only see as `network`.
+       Every test injects a transport, so production's own branch was never run.
+       See `server/fetch.ts`. */
+    this.#fetch = config.fetchImpl ?? globalFetch;
   }
 
   /**
