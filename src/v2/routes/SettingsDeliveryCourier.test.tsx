@@ -153,6 +153,10 @@ const baseSettings = {
   providers: {
     fez: { configured: true, webhookReady: true, environment: 'sandbox', webhookUrl: 'https://admin.dev.plaspool.com/api/shop/logistics/fez/webhook' },
     terminal: { configured: true, webhookReady: true, environment: 'sandbox', webhookUrl: 'https://admin.dev.plaspool.com/api/shop/logistics/terminal/webhook' },
+    /* Off, so the counts every existing case asserts stay about the two couriers
+       that ARE on — while still proving the third renders rather than vanishing
+       from a list the type used to fix at two. */
+    travella: { configured: false, webhookReady: false, environment: 'unknown', webhookUrl: 'https://admin.dev.plaspool.com/api/shop/logistics/travella/webhook' },
   },
   variantsMissingWeight: 7,
   variantsTotal: 12,
@@ -185,7 +189,7 @@ async function fillShipFrom(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe('Settings → Delivery courier', () => {
-  it('shows the three choices with By hand selected and each courier’s environment', async () => {
+  it('shows the four choices with By hand selected and each courier’s environment', async () => {
     when(SETTINGS, baseSettings);
     mount();
     const group = await screen.findByRole('radiogroup', { name: 'Courier' });
@@ -194,6 +198,17 @@ describe('Settings → Delivery courier', () => {
     expect(within(group).getByRole('radio', { name: /Fez Delivery/ })).toBeTruthy();
     expect(within(group).getByRole('radio', { name: /Terminal Africa/ })).toBeTruthy();
     expect(screen.getAllByText(/Sandbox · connected/).length).toBe(2);
+  });
+
+  /* A courier the server reports but this screen cannot name is worse than an
+     absent one: it reads as "not set up" with blank variables to add. */
+  it('offers the third courier and names the two variables it needs', async () => {
+    when(SETTINGS, baseSettings);
+    mount();
+    const group = await screen.findByRole('radiogroup', { name: 'Courier' });
+    const travella = within(group).getByRole('radio', { name: /Travella/ });
+    expect((travella as HTMLInputElement).disabled).toBe(true);
+    expect(screen.getAllByText(/TRAVELLA_API_KEY and TRAVELLA_WEBHOOK_SECRET/).length).toBe(1);
   });
 
   it('switches a courier card off when the server has no credentials, and says which env vars', async () => {

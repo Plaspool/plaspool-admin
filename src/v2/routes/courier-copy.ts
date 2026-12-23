@@ -1,25 +1,40 @@
-import type { CourierProviderId, CourierState } from '../../data/api-shop';
+import type { CourierActiveId, CourierProviderId, CourierState } from '../../data/api-shop';
 import type { BadgeTone } from '../ui/primitives';
 
-export type { CourierProviderId, CourierState };
+export type { CourierActiveId, CourierProviderId, CourierState };
 
 /** The admin's words for each courier choice (CLAUDE.md §7: plain, name the thing). */
 export const PROVIDER_LABEL: Record<CourierProviderId, string> = {
   manual: 'By hand',
   fez: 'Fez Delivery',
   terminal: 'Terminal Africa',
+  travella: 'Travella',
+};
+
+/**
+ * The name to use mid-sentence. `PROVIDER_LABEL` is what a card header carries,
+ * and "Terminal Africa cannot send status updates" reads worse than "Terminal".
+ * A record over the union rather than the old `p === 'fez' ? 'Fez' : 'Terminal'`,
+ * which handed a third courier the second one's name.
+ */
+export const PROVIDER_SHORT: Record<CourierActiveId, string> = {
+  fez: 'Fez',
+  terminal: 'Terminal',
+  travella: 'Travella',
 };
 
 export const PROVIDER_BLURB: Record<CourierProviderId, string> = {
   manual: 'You type the carrier and tracking number yourself when a parcel goes out.',
   fez: 'One courier across Nigeria. Prices delivery at checkout by state and weight, rounded up to the next ₦1,000, and picks up from your address.',
   terminal: 'Many couriers behind one account — GIG, Kwik, DHL and more. Needs a weight on every item and a complete ship-from address.',
+  travella: 'One courier across Nigeria. Needs a weight on every item and a complete ship-from address, and charges ₦100 every time it is asked for a price — including when nobody books.',
 };
 
 /** Which env vars a provider needs on the server — shown when a card is switched off. */
-export const PROVIDER_ENV: Record<'fez' | 'terminal', string> = {
+export const PROVIDER_ENV: Record<CourierActiveId, string> = {
   fez: 'FEZ_USER_ID, FEZ_PASSWORD and FEZ_SECRET_KEY',
   terminal: 'TERMINAL_SECRET_KEY',
+  travella: 'TRAVELLA_API_KEY and TRAVELLA_WEBHOOK_SECRET',
 };
 
 /**
@@ -27,9 +42,62 @@ export const PROVIDER_ENV: Record<'fez' | 'terminal', string> = {
  * `PROVIDER_ENV` that decides whether statuses can come back at all. Fez books
  * on two other credentials entirely, so it can be `configured` without this.
  */
-export const PROVIDER_WEBHOOK_ENV: Record<'fez' | 'terminal', string> = {
+export const PROVIDER_WEBHOOK_ENV: Record<CourierActiveId, string> = {
   fez: 'FEZ_SECRET_KEY',
   terminal: 'TERMINAL_SECRET_KEY',
+  travella: 'TRAVELLA_WEBHOOK_SECRET',
+};
+
+/**
+ * Whether this courier quotes against the saved box dimensions.
+ *
+ * Terminal is the only courier that CREATES a packaging record from them; Fez
+ * prices a state and a weight, and Travella takes an address and a weight and
+ * has no size field at all. The card therefore only appears for couriers whose
+ * answer changes when the box does — showing it for the others would be a form
+ * whose Save quietly does nothing.
+ */
+export const QUOTES_AGAINST_THE_BOX: Record<CourierActiveId, boolean> = {
+  fez: false,
+  terminal: true,
+  travella: false,
+};
+
+/**
+ * What switching on this courier costs that the shared warning bullets do not
+ * cover. `null` means the four bullets are the whole truth, not that nobody
+ * looked — Travella's entry is the reason the map exists at all.
+ */
+export const SWITCH_EXTRA: Record<CourierActiveId, string | null> = {
+  fez: null,
+  terminal: null,
+  travella: 'Travella takes ₦100 for every price it gives, whether you book or not, and it has no way to cancel: a booked parcel has to be stopped by phone.',
+};
+
+/**
+ * Which couriers refuse a parcel for something the shop controls, and so get
+ * both the ship-from refusal on Save and the switch-on warning. Mirrors
+ * `NEEDS_SHIP_FROM` (identically `PRICES_BY_WEIGHT`) on the server; a card list
+ * built from anything else would skip the warning for the next courier that
+ * needs it.
+ */
+export const NEEDS_SHIP_FROM: Record<CourierActiveId, boolean> = {
+  fez: false,
+  terminal: true,
+  travella: true,
+};
+
+/**
+ * What a price costs on this courier, or `null` when nothing does.
+ *
+ * Mirrors `QUOTE_IS_CHARGED` on the server. The sentence it feeds is the one
+ * that used to read "nothing here spends money" in front of a button that
+ * debits ₦100, which is the sort of line an operator stops believing.
+ */
+export const QUOTE_COST: Record<CourierActiveId, string | null> = {
+  fez: null,
+  terminal: null,
+  travella: '₦100',
 };
 
 export const COURIER_COPY = {
@@ -38,17 +106,31 @@ export const COURIER_COPY = {
     subtitle: 'Who carries parcels to customers, and where they collect them from.',
     choiceLegend: 'Courier',
     notSetUp: (env: string) => `Not set up on this server — add ${env}, then redeploy.`,
-    envLine: (environment: 'sandbox' | 'live') => (environment === 'live' ? 'Live' : 'Sandbox'),
+    /**
+     * The refusal when the screen cannot say which courier it is about, which is
+     * the case it should never have been asked. Naming a variable the operator
+     * did not break is worse than naming none.
+     */
+    notSetUpHere: 'Not set up on this server — check the courier credentials, then redeploy.',
+    /**
+     * `unknown` is not "sandbox". Travella serves both modes from one host and
+     * the mode is a property of the key, so nothing on a settings read can say
+     * which side of the money this is. Claiming a sandbox the operator does not
+     * have is the failure this branch exists to avoid; "not checked" is both
+     * true and points at the button that would find out.
+     */
+    envLine: (environment: 'sandbox' | 'live' | 'unknown') =>
+      environment === 'live' ? 'Live' : environment === 'sandbox' ? 'Sandbox' : 'Environment not checked',
     connected: 'connected',
     /**
      * BOOKABLE BUT DEAF. Says which half works, which half does not, and the
      * exact variable that fixes it — the only action available, and it is a
      * deploy rather than anything on this screen.
      */
-    webhookNotReady: (p: 'fez' | 'terminal') =>
-      `Bookings will work, but ${p === 'fez' ? 'Fez' : 'Terminal'} cannot send status updates until ${PROVIDER_WEBHOOK_ENV[p]} is set on this server.`,
+    webhookNotReady: (p: CourierActiveId) =>
+      `Bookings will work, but ${PROVIDER_SHORT[p]} cannot send status updates until ${PROVIDER_WEBHOOK_ENV[p]} is set on this server.`,
     shipFromTitle: 'Ship-from address',
-    shipFromHint: "Where the courier collects parcels. Terminal Africa needs it. Fez can price without it, using your Fez account address — but until you fill in the state, Fez won't tell shoppers how long delivery takes.",
+    shipFromHint: "Where the courier collects parcels. Terminal Africa and Travella both need it. Fez can price without it, using your Fez account address — but until you fill in the state, Fez won't tell shoppers how long delivery takes.",
     packagingTitle: 'Packaging',
     packagingHint: 'The box Terminal quotes against. Change it if your parcels are usually a different size.',
     webhooksTitle: 'Courier updates',
@@ -60,21 +142,34 @@ export const COURIER_COPY = {
     save: 'Save',
     saved: 'Delivery courier saved',
     conflict: 'Someone else changed this — reload and try again.',
-    shipFromIncomplete: 'Fill in the ship-from address before switching to Terminal Africa.',
+    /* Names the courier being picked rather than saying "a courier that needs
+       it": the operator just clicked one specific card and the refusal is about
+       that one. A function so no branch can forget the third courier. */
+    shipFromIncomplete: (label: string) => `Fill in the ship-from address before switching to ${label}.`,
     onlyOwners: 'Only the owner and developers can change this',
     onlyOwnersBody: 'The courier books real pickups and spends real money, so only the owner and developers can change it.',
-    terminalModal: {
-      title: 'Before you switch on Terminal Africa',
-      intro: 'Terminal books real couriers and charges your Terminal wallet.',
+    /**
+     * THE WARNING BEFORE A DEMANDING COURIER IS SWITCHED ON — keyed by nothing,
+     * spoken to whichever courier is being picked.
+     *
+     * It was Terminal-only prose with "Terminal" baked into five sentences, so
+     * a second courier with the same three needs would either have skipped the
+     * warning or inherited Terminal's name in it. The bullets are the ones that
+     * are true of every courier in this group (weights, ship-from, a funded
+     * wallet, a webhook); `extra` carries what only this one does.
+     */
+    switchModal: {
+      title: (label: string) => `Before you switch on ${label}`,
+      intro: (short: string) => `${short} books real couriers and charges your ${short} wallet.`,
       weights: (missing: number, total: number) =>
         missing === 0
           ? 'Every product variant has a weight.'
           : `Every product variant needs a weight. ${missing} of ${total} have none — you won't be able to book a parcel that contains them until they do.`,
       shipFrom: 'Your ship-from address must be complete (checked when you save).',
-      wallet: 'Your Terminal wallet must have money in it.',
+      wallet: (short: string) => `Your ${short} wallet must have money in it.`,
       webhook: 'Statuses come back by webhook — press Connect webhook after saving.',
       cancel: 'Cancel',
-      confirm: 'Switch to Terminal',
+      confirm: (short: string) => `Switch to ${short}`,
     },
     /**
      * TEST THIS COURIER — four buttons that replace four throwaway scripts.
@@ -92,11 +187,24 @@ export const COURIER_COPY = {
      */
     diagnostics: {
       title: 'Test this courier',
-      hint: 'Four questions worth asking before a real parcel depends on the answers. Nothing here books anything or spends money.',
+      /**
+       * SPEAKS TO THE COURIER ON SCREEN, because "nothing here spends money" was
+       * written when that was true of both couriers and it is not true of the
+       * third: Travella debits the wallet for a price. A blanket promise an
+       * operator can falsify with one button press takes the rest of the panel
+       * with it.
+       */
+      hint: (p: CourierActiveId) =>
+        QUOTE_COST[p] === null
+          ? 'Four questions worth asking before a real parcel depends on the answers. Nothing here books anything or spends money.'
+          : `Four questions worth asking before a real parcel depends on the answers. Nothing here books anything, but ${PROVIDER_SHORT[p]} charges ${QUOTE_COST[p]} for a price — so the price test spends money even if you book nothing.`,
       connection: 'Check the connection',
       connectionHint: 'Whether the credentials on this server still work.',
       quote: 'Ask for a test price',
-      quoteHint: 'A made-up delivery address, priced from the ship-from address above. Nothing is booked.',
+      quoteHint: (p: CourierActiveId) =>
+        QUOTE_COST[p] === null
+          ? 'A made-up delivery address, priced from the ship-from address above. Nothing is booked.'
+          : `A made-up delivery address, priced from the ship-from address above. Nothing is booked, but ${PROVIDER_SHORT[p]} debits ${QUOTE_COST[p]} for the answer.`,
       selfTest: 'Send a test update to this admin',
       selfTestHint: 'Signs an update the way this courier signs one and posts it at our own address, to prove the shop can hear back.',
       simulate: 'Ask the courier to send one',
@@ -208,7 +316,12 @@ export const COURIER_COPY = {
     title: (label: string, index: number) => `Book Parcel ${index} with ${label}`,
     quoting: 'Asking the courier for a price…',
     weightsTitle: 'Weights first',
-    weightsBlocking: 'Terminal Africa needs a weight for every item in this parcel. Set them here — they are saved on the product.',
+    /**
+     * NAMES THE COURIER RATHER THAN ASSUMING IT. Two couriers now refuse a
+     * parcel they cannot weigh, and the sentence used to hard-code one of them,
+     * which would have told a Travella operator to go argue with Terminal.
+     */
+    weightsBlocking: (label: string) => `${label} needs a weight for every item in this parcel. Set them here — they are saved on the product.`,
     /**
      * THE SAME GATE, FOR SOMEBODY WHO CANNOT OPEN IT.
      *
@@ -217,8 +330,8 @@ export const COURIER_COPY = {
      * with no way past it. Names the one thing they can do (hand it on) rather
      * than offering boxes whose Save the server would 403.
      */
-    weightsNoPermission:
-      'Terminal Africa needs a weight for every item below, and a weight is saved on the product — which your role cannot edit. Ask somebody who can edit products to weigh these, then book this parcel again.',
+    weightsNoPermission: (label: string) =>
+      `${label} needs a weight for every item below, and a weight is saved on the product — which your role cannot edit. Ask somebody who can edit products to weigh these, then book this parcel again.`,
     weightsSoft: (n: number, kg: number) =>
       `${n} item${n === 1 ? ' has' : 's have'} no weight. Fez will be told ${kg} kg. You can set weights now or book anyway.`,
     /**
@@ -266,6 +379,13 @@ export const COURIER_COPY = {
     bookNow: 'Book',
     booked: (label: string, ref: string) => `Booked with ${label} · ${ref}`,
     notConfigured: (env: string) => `This courier isn't set up on the server yet. Add ${env}, then redeploy.`,
+    /**
+     * When the refusal arrived for a courier nobody here can name a variable
+     * for. The old code fell back to "the label isn't Terminal's, so it must be
+     * Fez", which told a Travella operator to add `FEZ_USER_ID` — a wrong
+     * instruction is worse than none, so this one says where to look instead.
+     */
+    notConfiguredHere: (label: string) => `${label} isn't set up on this server any more. Check Settings → Delivery courier.`,
     rejected: (label: string, msg: string) => `${label} said: ${msg}`,
     unavailable: (label: string) => `${label} didn't answer. Try again in a minute.`,
     alreadyBooked: 'This parcel already has a courier. Reloading.',

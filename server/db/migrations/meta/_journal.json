@@ -589,6 +589,13 @@
                         "when":  1786600006000,
                         "tag":  "1400_free_shipping_discounts",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  84,
+                        "version":  "7",
+                        "when":  1797465600000,
+                        "tag":  "1360_travella_provider",
+                        "breakpoints":  true
                     }
                 ]
 }

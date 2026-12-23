@@ -16,7 +16,7 @@ import { DiagnosticsBody, acceptedNames, runDiagnostic } from './diagnostics';
 import { refreshExports } from './exports';
 import { packingSlip, parcelLabel } from './label';
 import { PLACES_DEFAULT_COUNTRY, refreshPlaces } from './places';
-import { LogisticsError, PROVIDER_LABEL } from './port';
+import { LogisticsError, NEEDS_SHIP_FROM, PROVIDER_IDS, PROVIDER_LABEL, SETTINGS_PROVIDER_IDS } from './port';
 import type { ProviderId } from './port';
 import { activeCourier, getLogisticsSettings, listRecentWebhooks, patchLogisticsSettings } from './repo';
 import type { LogisticsSettings } from './repo';
@@ -84,7 +84,10 @@ const SettingsBody = z
     /** Required, as on every settings patch here. A screen that could save
      *  without one is two tabs quietly overwriting each other. */
     expectedRevision: z.number().int().min(1),
-    provider: z.enum(['manual', 'fez', 'terminal']).optional(),
+    /** THE COURIERS COME FROM `port.ts`, not from a list typed here. A second
+     *  literal is a second decision to keep in step, and this one was already
+     *  out of step with `schema.ts` and the DB CHECK on the way to three couriers. */
+    provider: z.enum(SETTINGS_PROVIDER_IDS).optional(),
     /** Absent leaves the address alone; an explicit `null` clears it. */
     shipFrom: ShipFromBody.nullable().optional(),
     packaging: PackagingBody.optional(),
@@ -181,6 +184,30 @@ async function settingsView(
 
   const terminalConfigured = deps.providerFor('terminal') !== null;
 
+  /*
+   * ONE ENTRY PER COURIER, and `webhookReady` means something different for each
+   * — which is the whole reason this is three hand-written objects rather than a
+   * loop over `PROVIDER_IDS`:
+   *
+   *   fez        credentials and signing key are DIFFERENT things (user id +
+   *              password sign calls, `FEZ_SECRET_KEY` signs callbacks), so a
+   *              deployment can book and still be deaf.
+   *   terminal   ONE key does both, so `configured` and `webhookReady` cannot
+   *              disagree — see the long note in the git history of this view.
+   *   travella   ALSO two different things, and worse: the signing secret is not
+   *              even readable with the API key (`GET /webhook` answers `{url,
+   *              configured}` and no secret, measured), so it must be pasted from
+   *              the dashboard. `configured` without `webhookReady` is the normal
+   *              state for a shop that has just been given a key, and the card
+   *              has to say so rather than claim a working callback.
+   *
+   * `environment` is the one field Travella cannot answer on a render path: its
+   * sandbox is a property of the KEY, not of the base URL, and the only source is
+   * a live `GET /wallet`. So it is `'unknown'` here rather than a guess — the
+   * connection check on the same screen is what turns it into a real answer.
+   */
+  const travellaConfigured = deps.providerFor('travella') !== null;
+
   return {
     provider: settings.provider,
     shipFrom: settings.shipFrom,
@@ -199,6 +226,12 @@ async function settingsView(
         webhookReady: terminalConfigured,
         environment: environmentOf(env.terminal?.baseUrl ?? '', TERMINAL_LIVE_URL),
         webhookUrl: `${base}${webhookPath('terminal')}`,
+      },
+      travella: {
+        configured: travellaConfigured,
+        webhookReady: travellaConfigured && env.travella?.webhookSecret != null,
+        environment: 'unknown' as const,
+        webhookUrl: `${base}${webhookPath('travella')}`,
       },
     },
     variantsMissingWeight: coverage.missing,
@@ -249,12 +282,17 @@ logisticsRoutes.patch('/admin/logistics/settings', requireAdmin(), async (c) => 
   }
 
   /*
-   * TERMINAL ONLY. Fez collects from an address held in their own portal, so it
-   * can be switched on before ours is filled in; Terminal quotes from the
-   * ship-from we send it and refuses the shipment without one. Requiring it for
-   * both would block the courier that does not need it.
+   * WHICH COURIERS QUOTE FROM THE ADDRESS WE SEND — `NEEDS_SHIP_FROM` on the
+   * port, the same map the diagnostics bench reads. Fez collects from an address
+   * held in its own portal, so it can be switched on before ours is filled in;
+   * Terminal and Travella both refuse or misprice without one. Requiring it for
+   * all three would block the courier that does not need it, and requiring it for
+   * two — the old `nextProvider === 'terminal'` — would let Travella be switched
+   * on with no address at all, which Travella answers by quoting its fallback
+   * rate rather than by failing. The worse of the two, because it looks like a
+   * price. `manual` ships nothing and is excluded by name.
    */
-  if (nextProvider === 'terminal') {
+  if (nextProvider !== 'manual' && NEEDS_SHIP_FROM[nextProvider]) {
     const missing = shipFromMissing(nextFrom);
     if (missing.length > 0) return c.json({ error: 'ship_from_incomplete', missing }, 409);
   }
@@ -267,7 +305,7 @@ logisticsRoutes.patch('/admin/logistics/settings', requireAdmin(), async (c) => 
   return c.json(await settingsView(c, saved));
 });
 
-const RegisterBody = z.object({ provider: z.enum(['fez', 'terminal']) }).strict();
+const RegisterBody = z.object({ provider: z.enum(PROVIDER_IDS) }).strict();
 
 /**
  * Tell a courier where to call us back.
@@ -309,6 +347,13 @@ logisticsRoutes.post('/admin/logistics/webhooks/register', requireAdmin(), async
       }
       if (err.code === 'provider_rejected') {
         return c.json({ error: 'provider_rejected', message: err.message }, 422);
+      }
+      /* THE COURIER HAS NO SUCH ENDPOINT — see `not_supported` on the port. Not
+         422, which would say "change something and try again", and not 502, which
+         would say "it might work next time". Neither is true: no version of this
+         request will ever cancel a Travella parcel. */
+      if (err.code === 'not_supported') {
+        return c.json({ error: 'not_supported', message: err.message }, 409);
       }
       return c.json({ error: 'provider_error', message: err.message }, 502);
     }
@@ -568,6 +613,18 @@ function providerFailure(c: Context<AppEnv>, err: unknown): Response {
         { error: 'address_incomplete', message: err.message, missing: err.detail ?? [] },
         422,
       );
+    /* CANCEL HAS NO SUCH ROUTE. `cancelParcelCourier` is the only path that can
+       produce this today, because Travella publishes no cancel endpoint — proven
+       against every plausible route name, and against `GET /profile`'s own
+       `allowedEndpoints` list, rather than assumed from absent docs.
+
+       409 RATHER THAN 422 OR 502, for the reason `not_configured` already gives
+       above: 422 tells an operator to change the request and re-send it, 502
+       tells the client to retry it five times, and this answer cannot change on
+       either. 409 is a verdict, and the message is the only action there is —
+       telephone Travella. */
+    case 'not_supported':
+      return c.json({ error: 'not_supported', message: err.message }, 409);
     default:
       return c.json({ error: 'provider_error', message: err.message, ...debugMeta }, 502);
   }

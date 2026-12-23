@@ -1,17 +1,20 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { FEZ_LIVE_URL, FEZ_SANDBOX_URL, TERMINAL_LIVE_URL, TERMINAL_SANDBOX_URL, environmentOf, logisticsEnv, resetLogisticsEnv } from './config';
+import { FEZ_LIVE_URL, FEZ_SANDBOX_URL, TERMINAL_LIVE_URL, TERMINAL_SANDBOX_URL, TRAVELLA_BASE_URL, environmentOf, logisticsEnv, resetLogisticsEnv } from './config';
 
-const KEYS = ['FEZ_USER_ID', 'FEZ_PASSWORD', 'FEZ_SECRET_KEY', 'FEZ_BASE_URL', 'TERMINAL_SECRET_KEY', 'TERMINAL_BASE_URL'];
+const KEYS = ['FEZ_USER_ID', 'FEZ_PASSWORD', 'FEZ_SECRET_KEY', 'FEZ_BASE_URL', 'TERMINAL_SECRET_KEY', 'TERMINAL_BASE_URL', 'TRAVELLA_API_KEY', 'TRAVELLA_WEBHOOK_SECRET', 'TRAVELLA_BASE_URL', 'TRAVELLA_CHECKOUT_QUOTES'];
 afterEach(() => { for (const k of KEYS) delete process.env[k]; resetLogisticsEnv(); });
 
 describe('logisticsEnv', () => {
-  it('reads nothing as "neither courier configured" and never throws', () => {
-    expect(logisticsEnv()).toEqual({ fez: null, terminal: null });
+  /* The object is compared EXACTLY, so a fourth courier added to `LogisticsEnv`
+     fails here rather than being quietly absent from the assertion. */
+  it('reads nothing as "no courier configured" and never throws', () => {
+    expect(logisticsEnv()).toEqual({ fez: null, terminal: null, travella: null });
   });
   it('treats an empty string as unset', () => {
     process.env.TERMINAL_SECRET_KEY = '';
     process.env.FEZ_USER_ID = 'u'; process.env.FEZ_PASSWORD = '';
-    expect(logisticsEnv()).toEqual({ fez: null, terminal: null });
+    process.env.TRAVELLA_API_KEY = '';
+    expect(logisticsEnv()).toEqual({ fez: null, terminal: null, travella: null });
   });
   it('defaults both base URLs to the sandbox', () => {
     process.env.FEZ_USER_ID = 'G-1'; process.env.FEZ_PASSWORD = 'pw';
@@ -45,5 +48,54 @@ describe('logisticsEnv', () => {
     expect(logisticsEnv().fez?.userId).toBe('a');
     resetLogisticsEnv();
     expect(logisticsEnv().fez?.userId).toBe('c');
+  });
+
+  /* ═══ TRAVELLA, WHICH IS CONFIGURED DIFFERENTLY FROM THE OTHER TWO ═══ */
+
+  it('builds from the API key alone, with the optional halves absent', () => {
+    /* The webhook secret is optional for the same reason Fez's is: an adapter
+       must exist so QUOTING works before anybody has registered a callback. */
+    process.env.TRAVELLA_API_KEY = '567c3f68';
+    expect(logisticsEnv().travella).toEqual({
+      apiKey: '567c3f68',
+      webhookSecret: null,
+      baseUrl: TRAVELLA_BASE_URL,
+      checkoutQuotes: false,
+    });
+  });
+
+  it('has ONE host, so it cannot be classified by `environmentOf`', () => {
+    /* A test key and a live key are both valid against api.travella.io — the
+       sandbox is a property of the key, answered by `GET /wallet`. This asserts
+       the reason Travella has no `TRAVELLA_LIVE_URL` to compare against rather
+       than leaving the next reader to rediscover it. */
+    expect(environmentOf(TRAVELLA_BASE_URL, TRAVELLA_BASE_URL)).toBe('live');
+    expect(environmentOf(TRAVELLA_BASE_URL, 'https://api.travella.io/v1')).toBe('live');
+  });
+
+  it('defaults checkout quoting to OFF, because a quote costs ₦100', () => {
+    process.env.TRAVELLA_API_KEY = 'k';
+    expect(logisticsEnv().travella?.checkoutQuotes).toBe(false);
+    process.env.TRAVELLA_CHECKOUT_QUOTES = 'true';
+    resetLogisticsEnv();
+    expect(logisticsEnv().travella?.checkoutQuotes).toBe(true);
+    process.env.TRAVELLA_CHECKOUT_QUOTES = '0';
+    resetLogisticsEnv();
+    expect(logisticsEnv().travella?.checkoutQuotes).toBe(false);
+  });
+
+  it('trims a pasted API key so workerd will accept the header', () => {
+    /* `x-api-key` is a header, and a trailing `\n` makes fetch refuse the
+       request before a packet leaves — measured, and the reason `opt()` trims
+       rather than merely rejecting blanks. */
+    process.env.TRAVELLA_API_KEY = '  key\r\n';
+    process.env.TRAVELLA_WEBHOOK_SECRET = ' sig ';
+    process.env.TRAVELLA_BASE_URL = `  ${TRAVELLA_BASE_URL}/\n`;
+    expect(logisticsEnv().travella).toEqual({
+      apiKey: 'key',
+      webhookSecret: 'sig',
+      baseUrl: TRAVELLA_BASE_URL,
+      checkoutQuotes: false,
+    });
   });
 });
