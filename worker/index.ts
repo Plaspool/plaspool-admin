@@ -1,5 +1,12 @@
 import { createApp } from '../server/index';
 import { createDb } from '../server/db/client';
+import { registerCsvMailer } from '../server/shop/catalog/csv';
+import {
+  handleEmailQueueBatch,
+  queuedMailer,
+  type EmailMessageBatch,
+  type EmailQueueBinding,
+} from '../server/mail/queue';
 import type { Hono } from 'hono';
 import type { AppEnv } from '../server/app-env';
 
@@ -10,6 +17,7 @@ interface Hyperdrive {
 export interface WorkerEnv {
   HYPERDRIVE: Hyperdrive;
   ASSETS: { fetch: (request: Request) => Promise<Response> };
+  EMAIL_QUEUE?: EmailQueueBinding;
   APP_ORIGINS?: string;
   CRON_SECRET?: string;
 }
@@ -21,7 +29,9 @@ interface ScheduledEvent {
 
 const CRON_PATHS: readonly string[] = [
   '/api/shop/admin/cart/maintenance',
+  '/api/shop/admin/sweep',
   '/api/admin/email/drain',
+  '/api/marketing/sweep',
 ];
 
 function prepareEnv(env: WorkerEnv): void {
@@ -40,10 +50,13 @@ function prepareEnv(env: WorkerEnv): void {
 
 let built: Hono<AppEnv> | null = null;
 
-function getApp(): Hono<AppEnv> {
+function getApp(env: WorkerEnv): Hono<AppEnv> {
   if (built) return built;
+  const mailer = env.EMAIL_QUEUE ? queuedMailer(env.EMAIL_QUEUE) : undefined;
+  if (mailer) registerCsvMailer(mailer);
   return (built = createApp({
     dbFor: (c) => createDb((c.env as unknown as WorkerEnv).HYPERDRIVE.connectionString),
+    mailer,
   }));
 }
 
@@ -55,12 +68,12 @@ function cronHeaders(env: WorkerEnv): Record<string, string> {
 export default {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     prepareEnv(env);
-    return getApp().fetch(request, env);
+    return getApp(env).fetch(request, env);
   },
 
   async scheduled(event: ScheduledEvent, env: WorkerEnv): Promise<void> {
     prepareEnv(env);
-    const app = getApp();
+    const app = getApp(env);
     const headers = cronHeaders(env);
     for (const path of CRON_PATHS) {
       const response = await app.fetch(
@@ -77,5 +90,11 @@ export default {
         }),
       );
     }
+  },
+
+  async queue(batch: EmailMessageBatch, env: WorkerEnv): Promise<void> {
+    prepareEnv(env);
+    const db = createDb(env.HYPERDRIVE.connectionString);
+    await handleEmailQueueBatch(batch, db);
   },
 };

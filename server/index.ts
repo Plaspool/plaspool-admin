@@ -40,6 +40,7 @@ import { checkoutPort } from './shop/cart/port';
 import { drainCommerceEvents } from './shop/orders/repo/consumer';
 import { resolveShopCustomer } from './shop/cart/identity/customers';
 import { shopCors } from './shop/cart/cors';
+import { assertCronRequest } from './shop/cart/cron-auth';
 import { paymentPort } from './shop/payments/port';
 import { drainPaymentEvents } from './shop/payments/webhook';
 import { syncPaymentIntents } from './shop/payments/sync';
@@ -840,6 +841,7 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
     `${API_PREFIX}${MARKETING_PREFIX}`,
     marketingApp({
       mailer: deps.mailer,
+      assertCron: assertCronRequest,
       /*
        * THE CUSTOMER HALF OF SPOOLPOINTS (admin#2). `/me/points` and
        * `/me/points/ledger` let a signed-in shopper read their own balance and

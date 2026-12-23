@@ -108,6 +108,9 @@ export interface DiscountCodePort {
     code: string;
     /** POSITIVE minor units — what the code actually took off, after the clamp. */
     amountMinor: number;
+    /** POSITIVE minor units of delivery waived, after the clamp. Null on a
+     *  redemption that predates the column. */
+    shippingWaivedMinor?: number | null;
     currency: string;
     now: number;
   }): Promise<string | null>;

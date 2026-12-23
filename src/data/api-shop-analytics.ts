@@ -47,6 +47,9 @@ export interface AnalyticsMoney {
   /** Codes and points, zero or negative. */
   discounts: number;
   delivery: number;
+  /** Delivery a `free_shipping` code gave up: the quote before it is
+   *  `delivery + deliveryWaived`. Absent on a server older than migration 1400. */
+  deliveryWaived?: number;
   tax: number;
   /** What customers actually paid: the grand totals. */
   charged: number;

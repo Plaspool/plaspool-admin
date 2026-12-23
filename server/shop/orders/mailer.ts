@@ -60,6 +60,7 @@ import { BUILT_IN } from '../../email/system-templates';
 import { render, textLines, textTimeline } from '../../mail/transactional';
 import { CURRENCY_EXPONENT } from '../../../shared/commerce/currencies';
 import type { TemplateSet } from '../../email/system-templates';
+import type { EmailQueueJob, Mailer as PortMailer } from '../../mail/port';
 import type { Step } from '../../mail/brand';
 import type { SystemKey } from '../../mail/defaults';
 import type { RenderedMessage, TemplateValues } from '../../mail/transactional';
@@ -92,6 +93,7 @@ export interface RenderedEmail {
   subject: string;
   body: string;
   html?: string | null;
+  idempotencyKey?: string;
 }
 
 /**
@@ -111,6 +113,7 @@ export interface RenderedEmail {
  */
 export interface Mailer {
   send(message: RenderedEmail): Promise<void>;
+  enqueue?(job: EmailQueueJob): Promise<void>;
 }
 
 /**
@@ -801,10 +804,7 @@ export function renderStaffNewOrder(
  * intent is already committed and a configuration failure is recorded on the row
  * like any other refusal.
  */
-export function portMailer(transport: {
-  send(msg: { to: string; subject: string; text: string; html: string }): Promise<void>;
-  assertConfigured?(): void;
-}): Mailer {
+export function portMailer(transport: PortMailer): Mailer {
   return {
     send: (message) =>
       transport.send({
@@ -815,7 +815,9 @@ export function portMailer(transport: {
           message.html != null && message.html !== ''
             ? message.html
             : textToHtml(message.body),
+        idempotencyKey: message.idempotencyKey,
       }),
+    ...(transport.enqueue ? { enqueue: (job) => transport.enqueue!(job) } : {}),
   };
 }
 
