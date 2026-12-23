@@ -59,6 +59,24 @@ jobs:
           VITE_CLERK_PUBLISHABLE_KEY: ${{ vars.VITE_CLERK_PUBLISHABLE_KEY }}
         run: npm run build
 
+      - name: Ensure Cloudflare Queues exist
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          for q in "plaspool-email-${WRANGLER_ENV}" "plaspool-email-${WRANGLER_ENV}-dlq"; do
+            if ! out=$(npx wrangler queues create "$q" 2>&1); then
+              if echo "$out" | grep -Eqi "already exists|already taken|conflict|409|11009"; then
+                echo "Queue $q already exists"
+              else
+                echo "$out" >&2
+                exit 1
+              fi
+            fi
+          done
+
       - name: Deploy Worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

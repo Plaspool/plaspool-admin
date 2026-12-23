@@ -354,8 +354,20 @@ export async function drainBroadcast(
     }
 
     try {
-      await mailer.send(renderMessage(broadcast, candidate, origin, basket));
-      await markRecipientSent(db, candidate.id, broadcast.id, now);
+      if (mailer.enqueue) {
+        await mailer.enqueue({
+          kind: 'broadcast_recipient',
+          recipientId: candidate.id,
+          broadcastId: broadcast.id,
+          origin,
+        });
+      } else {
+        await mailer.send({
+          ...renderMessage(broadcast, candidate, origin, basket),
+          idempotencyKey: `broadcast-recipient:${candidate.id}`,
+        });
+        await markRecipientSent(db, candidate.id, broadcast.id, now);
+      }
       summary.sent += 1;
     } catch (err: unknown) {
       await recordFailure(db, broadcast.id, candidate, err, 'send failed', summary);
