@@ -29,9 +29,7 @@ import type { Db } from '../../db/client';
  *
  * CHECKOUT READS THESE ROWS NOW. `priceCart()` validates and applies a cart's code,
  * and the order consumer bumps `redeemed_count` on commit, so the counter moves
- * without any route in this file writing it (spec D1). The table existed before
- * the surface did, because the shape was knowable then and adding columns to a
- * table with rows in it is a migration while an unused table costs nothing.
+ * without any route in this file writing it (spec D1).
  * ═══════════════════════════════════════════════════════════════════════════
  */
 
@@ -53,8 +51,7 @@ export interface Discount {
    *  what. */
   currency: string | null;
   /** Minor units of delivery a `free_shipping` code caps its waiver at. Null
-   *  means waive the whole charge; meaningless on every other kind, which
-   *  `marketing_discount_codes_shipping_cap_kind_ck` holds in the column. */
+   *  means waive the whole charge; meaningless on every other kind. */
   shippingCapMinor: number | null;
   status: DiscountStatus;
   /** Epoch ms. Null means "from the moment it is active". */
@@ -345,13 +342,9 @@ const PATCHABLE = {
  * stale value a CAS exists to distrust (`programs/repo.ts` and
  * `server/shop/catalog/products.ts` both measured what that costs).
  *
- * THERE IS NO GUARD AGAINST LOWERING `max_redemptions` BELOW `redeemed_count`,
- * and that is a decision rather than an omission. The count moves now, so the
- * state is reachable, and the code that knows what a redemption is has answered it
- * in effect: `refuse()` gates entry on `redeemed_count >= max_redemptions`, while
- * `redeem()` bumps without consulting the cap — so a capped code stops taking new
- * orders at once, and a cart frozen before the edit can still land past it. No
- * clamp belongs here.
+ * THERE IS NO GUARD AGAINST LOWERING `max_redemptions` BELOW `redeemed_count`:
+ * `refuse()` gates entry on the cap while `redeem()` bumps without consulting it, so
+ * a cart frozen before such an edit can still land past it. No clamp belongs here.
  */
 export async function patchDiscount(
   db: Db,

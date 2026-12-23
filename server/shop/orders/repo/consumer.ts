@@ -333,9 +333,7 @@ async function countDiscountUse(
       /* Off this order's own row. Migration 0820's CHECK pairs the two columns,
        * so a non-null code guarantees a non-null amount. */
       amountMinor: Number(row.discount_amount_minor ?? 0),
-      /* POSITIVE either way: the column stores the amount waived rather than the
-       * money it moved, and the engine's negative Money is abs()'d on the way
-       * onto `checkout.completed`. Nothing in the types keeps it that way. */
+      /* POSITIVE either way: the column stores the amount waived, not the money it moved. */
       shippingWaivedMinor: Number(row.shipping_waived ?? 0),
       currency: String(row.currency),
       now: Date.now(),

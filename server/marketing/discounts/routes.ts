@@ -22,12 +22,6 @@ import type { AppEnv } from '../../app-env';
  * router into its parent, so a blanket guard would apply to every path under
  * `/api/marketing` including ones no file has heard of, and would turn an
  * unrouted path into a 401 instead of a 404.
- *
- * THE SURFACE HAS ARRIVED. `priceCart()` validates a cart's code and applies it at
- * preview and at freeze, and the order consumer redeems it on commit, so a row
- * created through these routes moves money. The model landed ahead of that, which
- * is why the shape was knowable before checkout read it (spec D1).
- *
  * EVERY STRING FIELD USES `str()`, NOT `z.string()`: a U+0000 in a `text` bind
  * is SQLSTATE 22021, which has no row in the error table and answers 500 for
  * input that can never be accepted. `server/nul-bytes.test.ts` walks every

@@ -67,12 +67,6 @@ export interface AnalyticsMoney {
   /** Codes and points, <= 0. */
   discounts: number;
   delivery: number;
-  /**
-   * Delivery a `free_shipping` code waived, so the quote before it is
-   * `delivery + deliveryWaived`. Optional only because `stats.test.ts` returns a
-   * complete `AnalyticsMoney` literal and no test file may be edited —
-   * `readMoney` always populates it.
-   */
   deliveryWaived?: number;
   tax: number;
   /** Sum of grand totals: sales + discounts + delivery + tax. */
@@ -211,10 +205,8 @@ export const MONEY_EXPRESSIONS = {
 
 export const MONEY_FIELDS = Object.keys(MONEY_EXPRESSIONS) as (keyof AnalyticsMoney)[];
 
-/** Every field summed over the rows in scope, named as itself. The alias is
- * QUOTED because Postgres folds an unquoted identifier to lower case, and
- * `readMoney` looks the field up by its exact JS name — an unquoted
- * `AS deliveryWaived` would arrive keyed `deliverywaived` and read back 0. */
+/** Each field summed over the rows in scope, named as itself. The alias is QUOTED:
+ * unquoted, Postgres folds it to lower case and `readMoney` reads back 0. */
 const MONEY_COLUMNS = sql.raw(
   MONEY_FIELDS.map((f) => `COALESCE(sum(${MONEY_EXPRESSIONS[f]}), 0)::bigint AS "${f}"`).join(
     ',\n             ',

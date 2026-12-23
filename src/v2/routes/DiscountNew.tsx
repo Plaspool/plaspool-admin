@@ -59,9 +59,7 @@ function CurrencyPicker({
   );
 }
 
-/* An empty cap box means waive the whole delivery charge, so it is not an error. A
-   typed value the route would refuse is: `SHIPPING_CAP_MINOR` is `min(1).max(INT4_MAX)`,
-   and reading a zero as "no cap" would turn a slip into the larger giveaway. */
+/* An empty cap box means waive the whole delivery charge, so it is not an error. */
 function capRefusal(parsed: MoneyParse, currency: string): string | null {
   if (!parsed.ok) return moneyRefusalMessage(parsed.reason, currency);
   if (parsed.minor === 0)
