@@ -58,7 +58,9 @@ import { facts, lineTable, timeline } from '../../mail/brand';
 import { normalizeBlobId, publicImageUrl } from '../../repo/public-projection';
 import { BUILT_IN } from '../../email/system-templates';
 import { render, textLines, textTimeline } from '../../mail/transactional';
+import { CURRENCY_EXPONENT } from '../../../shared/commerce/currencies';
 import type { TemplateSet } from '../../email/system-templates';
+import type { EmailQueueJob, Mailer as PortMailer } from '../../mail/port';
 import type { Step } from '../../mail/brand';
 import type { SystemKey } from '../../mail/defaults';
 import type { RenderedMessage, TemplateValues } from '../../mail/transactional';
@@ -76,7 +78,11 @@ export type EmailKind =
      header carries the argument for why that is the right table rather than a
      shortcut, and names the one case it leaves unserved. */
   | 'review_invite'
-  | 'review_approved';
+  | 'review_approved'
+  /* The first kind here whose reader is STAFF (migration 0980). Every other
+     message in this file is addressed to the person who spent the money; this
+     one tells the people who pack the parcel that money arrived. */
+  | 'staff_new_order';
 
 /**
  * A rendered message. `html` is nullable ONLY because rows written before
@@ -87,6 +93,7 @@ export interface RenderedEmail {
   subject: string;
   body: string;
   html?: string | null;
+  idempotencyKey?: string;
 }
 
 /**
@@ -106,6 +113,7 @@ export interface RenderedEmail {
  */
 export interface Mailer {
   send(message: RenderedEmail): Promise<void>;
+  enqueue?(job: EmailQueueJob): Promise<void>;
 }
 
 /**
@@ -157,11 +165,25 @@ export interface OrderMailView {
   /** When the order was placed, epoch-ms. Optional so existing callers compile;
    * absent renders as an empty date rather than as "Invalid Date". */
   placedAt?: number | null;
+  /**
+   * What the gateway actually charged (migration 1140), in minor units of
+   * ITS currency. Shown beside the total only when that currency differs from
+   * the order's — a naira charge, or no charge at all, renders exactly as
+   * every order did before 1140.
+   */
+  charge?: { amount: number; currency: string } | null;
 }
 
 export interface ShipmentMailView extends OrderMailView {
   carrier: string | null;
   trackingNumber: string | null;
+  /**
+   * The courier's own tracking PAGE (migration 0980), when a courier booked the
+   * parcel. Optional rather than required so every existing caller and test
+   * compiles unchanged; absent and `null` both render the panel exactly as it
+   * was, because a parcel shipped by hand has a number and nowhere to put it.
+   */
+  trackingUrl?: string | null;
 }
 
 export interface RefundMailView extends OrderMailView {
@@ -187,6 +209,30 @@ export interface CancelMailView extends OrderMailView {
 }
 
 /**
+ * The paid-order alert that goes to STAFF (migration 0980).
+ *
+ * IT STILL EXTENDS `OrderMailView` because the whole rendering pipeline is
+ * built on one and the order really is what this message is about. What it adds
+ * are the two things a person deciding whether to walk to the packing bench
+ * actually wants and cannot get from the order lines: who bought it, and how
+ * many things there are.
+ */
+export interface StaffOrderMailView extends OrderMailView {
+  /**
+   * The name on the shipping address, or the buyer's email when there is none.
+   *
+   * NOT `greeting(view.email)`, which is what `{{customer_name}}` is elsewhere.
+   * That is the local part of an address and it is the right thing to greet a
+   * person by; it is the wrong thing to identify a customer TO somebody else,
+   * because "Hi jane.o" reads as a name and `jane.o` is not one.
+   */
+  customer: string;
+  /** Units across the whole order — Σ qty, not the number of lines. A
+   *  three-of-one-thing order is three items to pack, not one. */
+  itemCount: number;
+}
+
+/**
  * Minor units to a human string, WITHOUT `Intl.NumberFormat`.
  *
  * `Intl` would need a locale, and a locale is a decision nobody has made here; it
@@ -208,6 +254,49 @@ export function formatAmount(minorUnits: number, currency: string): string {
   const whole = Math.trunc(magnitude / divisor);
   const fraction = String(magnitude % divisor).padStart(MINOR_UNIT_DIGITS, '0');
   return `${negative ? '-' : ''}${whole}.${fraction} ${currency}`;
+}
+
+/**
+ * How a CHARGED amount is written: `GH₵707.72`, `KSh 1,234.50`, `CFA 70,772`.
+ *
+ * DIFFERENT FROM `formatAmount` ON PURPOSE. That one prints every order total
+ * and changing it would re-word every email this shop has ever sent; this one
+ * prints only the figure a shopper will find on their bank statement, which is
+ * why it carries the currency's own symbol and grouping.
+ *
+ * THE EXPONENT COMES FROM `CURRENCY_EXPONENT`, never an assumed 100: UGX, XOF,
+ * XAF and RWF have no minor unit, and dividing their amounts by 100 would tell
+ * a shopper they paid a hundredth of what they did.
+ */
+const CHARGE_SYMBOL: Readonly<Record<string, string>> = Object.freeze({
+  NGN: '₦', GHS: 'GH₵', USD: '$', GBP: '£', EUR: '€', ZAR: 'R', ZMW: 'K', EGP: 'E£',
+  KES: 'KSh ', TZS: 'TSh ', UGX: 'USh ', XOF: 'CFA ', XAF: 'FCFA ', RWF: 'RF ',
+});
+
+/** `null` for a currency with no known exponent — never a guessed number. */
+export function formatCharged(minorUnits: number, currency: string): string | null {
+  const code = currency.toUpperCase();
+  const exponent = CURRENCY_EXPONENT[code];
+  if (exponent === undefined || !Number.isSafeInteger(minorUnits)) return null;
+  const magnitude = Math.abs(minorUnits);
+  const divisor = 10 ** exponent;
+  const whole = String(Math.trunc(magnitude / divisor)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  const fraction =
+    exponent === 0 ? '' : `.${String(magnitude % divisor).padStart(exponent, '0')}`;
+  const symbol = CHARGE_SYMBOL[code] ?? `${code} `;
+  return `${minorUnits < 0 ? '-' : ''}${symbol}${whole}${fraction}`;
+}
+
+/**
+ * ` · charged GH₵707.72` when the order was charged in another currency, and
+ * the EMPTY STRING otherwise — so a naira order's total is byte-for-byte what
+ * it always was.
+ */
+function chargedSuffix(view: OrderMailView): string {
+  const charge = view.charge;
+  if (!charge || charge.currency.toUpperCase() === view.currency.toUpperCase()) return '';
+  const formatted = formatCharged(charge.amount, charge.currency);
+  return formatted === null ? '' : ` · charged ${formatted}`;
 }
 
 /**
@@ -285,7 +374,7 @@ function imageUrlFor(imageId: string | null | undefined): string | null {
  */
 function storefrontAssetOrigin(): string {
   const configured = process.env.BRAND_ASSET_ORIGIN?.trim();
-  return (configured || 'https://blog-admin-app-gold.vercel.app').replace(/\/+$/, '');
+  return (configured || 'https://admin.plaspool.com').replace(/\/+$/, '');
 }
 
 function greeting(email: string): string {
@@ -342,6 +431,12 @@ function stepsFor(kind: EmailKind): Step[] {
     case 'placed':
       return path(0);
     case 'confirmation':
+    /* The staff alert is queued at the capture, so it shows the order exactly
+       where the customer's confirmation shows it: paid, not yet packed. The
+       strip is the same one because it is the same moment, not because staff
+       are being shown a customer's view — what the reader needs from it is
+       "nothing has shipped yet", and that is what it says. */
+    case 'staff_new_order':
       return path(1);
     case 'shipment':
       return path(2);
@@ -411,7 +506,10 @@ function baseValues(
         : formatAmount(a.amount, view.currency),
     imageUrl: null,
   }));
-  const total = formatAmount(view.grandTotal, view.currency);
+  /* The naira total stays first and unchanged; a foreign charge rides beside
+     it, in the one string both `{{order_total}}` and the table's Total row
+     print, so the two can never disagree. */
+  const total = formatAmount(view.grandTotal, view.currency) + chargedSuffix(view);
   const steps = stepsFor(kind);
 
   return {
@@ -450,7 +548,27 @@ function renderKind(
   values: TemplateValues,
   templates: TemplateSet,
 ): RenderedEmail {
-  const message: RenderedMessage = render(templates.get(key), view.email, values);
+  return renderTo(key, view.email, values, templates);
+}
+
+/**
+ * The same render, TO AN ADDRESS THE CALLER NAMES.
+ *
+ * `renderKind` ABOVE HARDCODES `view.email`, WHICH IS THE CUSTOMER'S, and that
+ * is right for the nine messages about somebody's own order — a function that
+ * could not get the recipient wrong is worth more there than one that is
+ * flexible. `staff_new_order` is the message that breaks the assumption: it
+ * carries a customer's order and goes to a colleague, and reaching for
+ * `renderKind` with a staff view would mail the buyer a note about their own
+ * purchase written for the warehouse.
+ */
+function renderTo(
+  key: SystemKey,
+  to: string,
+  values: TemplateValues,
+  templates: TemplateSet,
+): RenderedEmail {
+  const message: RenderedMessage = render(templates.get(key), to, values);
   return {
     to: message.to,
     subject: message.subject,
@@ -483,6 +601,7 @@ export function renderShipment(
   const values = baseValues(view, link, 'shipment');
   values.scalars.carrier = view.carrier ?? '';
   values.scalars.tracking_number = view.trackingNumber ?? '';
+  values.scalars.tracking_url = view.trackingUrl ?? '';
 
   /*
    * THE PANEL IS OMITTED ENTIRELY WHEN THERE IS NO TRACKING, rather than rendered
@@ -496,6 +615,25 @@ export function renderShipment(
     ...(view.trackingNumber === null
       ? []
       : [{ label: 'Tracking', value: view.trackingNumber, mono: true }]),
+    /*
+     * A THIRD ROW AND NOT A LINKED TRACKING NUMBER, on purpose. The number is
+     * what a customer types into a courier's own search box and quotes on the
+     * phone; the page is where they click. Wrapping the number in an anchor
+     * would give one row two jobs and lose the plain number in the text part,
+     * which is the part a customer copies. Only a courier booking has a page —
+     * `tracking_url` is NULL for every parcel shipped by hand — so the row
+     * simply is not there in that case.
+     *
+     * `href` MAKES THE HTML HALF AN ACTUAL LINK while the text half below
+     * keeps the bare URL. Outlook renders through Word, which does not
+     * auto-linkify a URL in a table cell, so without this the one row whose
+     * whole job is "click to see where your parcel is" was something to
+     * retype. `facts` refuses any scheme that is not http(s), so a courier
+     * that sends us nonsense costs the link and nothing else.
+     */
+    ...(view.trackingUrl
+      ? [{ label: 'Track', value: view.trackingUrl, mono: true, href: view.trackingUrl }]
+      : []),
   ];
   values.blocks.tracking_panel =
     rows.length === 0
@@ -605,6 +743,43 @@ export function renderRefundFailed(
   return renderKind('order.refund_failed', view, values, templates);
 }
 
+/**
+ * "An order came in" — to the shop's own staff (migration 0980).
+ *
+ * THE RECIPIENT IS AN ARGUMENT AND NOT `view.email`, which is the buyer's. The
+ * caller resolves the list — the team roster plus whatever addresses somebody
+ * typed into the settings screen — and calls this once per address, because
+ * `resendMailer` posts a single address per send and one row per recipient is
+ * what makes a bounce to one of them not a silent failure for all of them.
+ *
+ * `adminUrl` IS THE ADMIN'S OWN ORIGIN, NOT THE STOREFRONT'S, and the two are
+ * not interchangeable — `server/admin-url.ts` carries the account of the
+ * invitation that shipped with the wrong one. It is passed in rather than built
+ * here for the same reason `link` is: this file renders, it does not decide
+ * where anything lives.
+ *
+ * THERE IS NO GUEST TOKEN ANYWHERE IN THIS MESSAGE. The link opens a page that
+ * asks the reader to sign in, which is the whole point: this mail can land in a
+ * personal inbox, be forwarded, or sit in a mailbox somebody else has access
+ * to, and a link that carried its own authority would hand a stranger a
+ * customer's address and payment history.
+ */
+export function renderStaffNewOrder(
+  view: StaffOrderMailView,
+  to: string,
+  adminUrl: string,
+  templates: TemplateSet = BUILT_IN,
+): RenderedEmail {
+  /* `null` link, so `{{order_url}}` renders empty — the customer's magic link
+     has no business in a staff message and building one here would put a
+     credential in it. The staff template uses `{{admin_url}}` instead. */
+  const values = baseValues(view, null, 'staff_new_order');
+  values.scalars.customer = view.customer;
+  values.scalars.item_count = String(view.itemCount);
+  values.scalars.admin_url = adminUrl;
+  return renderTo('order.staff_alert', to, values, templates);
+}
+
 // -------------------------------------------------------------- the adapter
 
 /**
@@ -629,10 +804,7 @@ export function renderRefundFailed(
  * intent is already committed and a configuration failure is recorded on the row
  * like any other refusal.
  */
-export function portMailer(transport: {
-  send(msg: { to: string; subject: string; text: string; html: string }): Promise<void>;
-  assertConfigured?(): void;
-}): Mailer {
+export function portMailer(transport: PortMailer): Mailer {
   return {
     send: (message) =>
       transport.send({
@@ -643,7 +815,9 @@ export function portMailer(transport: {
           message.html != null && message.html !== ''
             ? message.html
             : textToHtml(message.body),
+        idempotencyKey: message.idempotencyKey,
       }),
+    ...(transport.enqueue ? { enqueue: (job) => transport.enqueue!(job) } : {}),
   };
 }
 

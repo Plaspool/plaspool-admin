@@ -11,8 +11,39 @@
  */
 
 /** One message. `text` and `html` are both required: no client sees only one. */
+export type EmailQueueJob =
+  | {
+      kind: 'direct';
+      id: string;
+      to: string;
+      subject: string;
+      text: string;
+      html: string;
+      idempotencyKey?: string;
+    }
+  | {
+      kind: 'shop_order_intent';
+      intentId: string;
+    }
+  | {
+      kind: 'marketing_intent';
+      intentId: string;
+    }
+  | {
+      kind: 'broadcast_recipient';
+      recipientId: string;
+      broadcastId: string;
+      origin: string;
+    };
+
 export interface Mailer {
-  send(msg: { to: string; subject: string; text: string; html: string }): Promise<void>;
+  send(msg: {
+    to: string;
+    subject: string;
+    text: string;
+    html: string;
+    idempotencyKey?: string;
+  }): Promise<void>;
 
   /**
    * Throw if this transport could not possibly deliver. OPTIONAL, and additive
@@ -32,6 +63,7 @@ export interface Mailer {
    * that is quietly broken only for real accounts is not.
    */
   assertConfigured?(): void;
+  enqueue?(job: EmailQueueJob): Promise<void>;
 }
 
 /**

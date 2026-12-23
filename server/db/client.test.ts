@@ -449,7 +449,7 @@ describe('every driver-reaching API is guarded, not just execute', () => {
 });
 
 describe('bigint parity between the test driver and production', () => {
-  it('returns int8 as a string, exactly as @neondatabase/serverless does', async () => {
+  it('returns int8 as a string, exactly as postgres-js does', async () => {
     // PGlite parses int8 into a JS number by default. Left that way, every
     // bigint read is right here and wrong on Neon — `expires_at <= now` becomes
     // a string comparison and `created_at + TTL` becomes concatenation. The

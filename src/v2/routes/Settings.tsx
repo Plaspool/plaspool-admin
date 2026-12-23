@@ -1,10 +1,14 @@
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  Bell,
   ChevronRight,
+  CreditCard,
+  Gift,
   MapPin,
   MapPinned,
   PenLine,
+  Send,
   Settings as SettingsIcon,
   Truck,
   Users,
@@ -36,10 +40,36 @@ interface SettingsDoor {
 
 const DOORS: SettingsDoor[] = [
   {
+    to: '/settings/payments',
+    icon: <CreditCard />,
+    title: 'Payments',
+    body: 'Which gateway takes a payment, and which currencies each one can charge.',
+  },
+  {
     to: '/settings/shipping',
     icon: <Truck />,
     title: 'Shipping',
     body: 'What each part of the country pays for delivery, and how much tax is added.',
+  },
+  {
+    to: '/settings/delivery-courier',
+    /* NOT the truck: Shipping is the door above it and wears one, and two
+       identical icons side by side make the pair unreadable at a glance. */
+    icon: <Send />,
+    title: 'Delivery courier',
+    body: 'Who carries parcels to customers — by hand, Fez Delivery or Terminal Africa.',
+  },
+  {
+    to: '/settings/mystery-box',
+    icon: <Gift />,
+    title: 'Mystery box',
+    body: 'Switch the mystery box on or off, choose what can go inside, and how boxes get filled.',
+  },
+  {
+    to: '/settings/notifications',
+    icon: <Bell />,
+    title: 'Notifications',
+    body: 'Who gets an email when an order comes in.',
   },
   {
     to: '/settings/team',

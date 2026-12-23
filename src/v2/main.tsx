@@ -6,6 +6,8 @@ import './styles/base.css';
 import './styles/ui.css';
 import './styles/page.css';
 import './styles/add-ons.css';
+import './styles/shipping.css';
+import './styles/manual-orders.css';
 import './styles/shell.css';
 
 import { getSession, initSession, startSessionWatch, subscribe } from '../data/session';
@@ -16,6 +18,7 @@ import { Gate } from './shell/Gate';
 import Home from './routes/Home';
 import Orders from './routes/Orders';
 import OrderDetail from './routes/OrderDetail';
+import OrderManual from './routes/OrderManual';
 import Products from './routes/Products';
 import ProductDetail from './routes/ProductDetail';
 import Inventory from './routes/Inventory';
@@ -25,8 +28,10 @@ import Categories from './routes/Categories';
 import AddOns from './routes/AddOns';
 import AddOnDetail from './routes/AddOnDetail';
 import Customers from './routes/Customers';
+import NotBought from './routes/NotBought';
 import Featured from './routes/Featured';
 import Banners from './routes/Banners';
+import Audiences from './routes/Audiences';
 import Spools from './routes/Spools';
 import SpoolsAnalytics from './routes/SpoolsAnalytics';
 import SpoolsAnalyticsAreas from './routes/SpoolsAnalyticsAreas';
@@ -34,9 +39,13 @@ import SpoolsAreas from './routes/SpoolsAreas';
 import SpoolsRates from './routes/SpoolsRates';
 import Marketing from './routes/Marketing';
 import Settings from './routes/Settings';
+import SettingsPayments from './routes/SettingsPayments';
+import SettingsNotifications from './routes/SettingsNotifications';
 import SettingsShipping from './routes/SettingsShipping';
+import SettingsDeliveryCourier from './routes/SettingsDeliveryCourier';
 import SettingsTeam from './routes/SettingsTeam';
 import SettingsWriting from './routes/SettingsWriting';
+import SettingsMysteryBox from './routes/SettingsMysteryBox';
 import EmailBroadcasts from './routes/EmailBroadcasts';
 import EmailTemplates from './routes/EmailTemplates';
 import EmailSubscribers from './routes/EmailSubscribers';
@@ -119,6 +128,38 @@ if (getSession().status !== 'unknown') {
   });
 }
 
+/*
+ * THE OFFLINE SHELL, WHICH HAS BEEN DEAD SINCE THE v2 CUTOVER.
+ *
+ * `public/sw.js` never stopped existing, and `src/sw.test.ts` never stopped
+ * asserting on it — but the only `register` call in the repo was v1's, in
+ * `src/main.tsx`, and `index.html` has booted THIS file since the cutover. So
+ * no visitor has registered a worker since, the app shell has not been cached
+ * on any machine, and the admin has not been installable at all: a browser
+ * offers to install a site only once it has both a manifest and a worker.
+ * These seven lines are what revive it, and they are why the manifest added
+ * beside them does anything.
+ *
+ * Both guards are v1's and both are load-bearing. PROD only, because a worker
+ * in dev serves yesterday's bundle back to Vite and fights HMR. The `load`
+ * listener, because registering during boot competes for the network with the
+ * very assets the first paint is waiting on. `/sw.js` absolute rather than v1's
+ * relative './sw.js': the scope a worker gets is the directory it was served
+ * from, and this app is hash-routed — every route is the root document today,
+ * but a relative path is one deploy under a subpath away from a worker that
+ * controls nothing.
+ *
+ * The failure is swallowed on purpose. Offline capability is a bonus; an admin
+ * that refuses to boot because a worker would not register is not.
+ */
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {
+      // Offline capability is a bonus, never a requirement to run.
+    });
+  });
+}
+
 const router = createHashRouter([
   /*
    * `#/design` — the design system on one page, OUTSIDE the gate. It fetches
@@ -134,6 +175,10 @@ const router = createHashRouter([
 
       /* ── orders ──────────────────────────────────────────────────────── */
       { path: '/orders', element: <Orders /> },
+      /* A sale recorded by hand, and the same form to edit one. Listed
+         before `:id` for the reason given over `/products/new` below. */
+      { path: '/orders/new', element: <OrderManual /> },
+      { path: '/orders/:id/edit', element: <OrderManual /> },
       { path: '/orders/:id', element: <OrderDetail /> },
       { path: '/orders/delivery', element: <DeliveryAreas /> },
 
@@ -172,6 +217,7 @@ const router = createHashRouter([
 
       /* ── customers, discounts ────────────────────────────────────────── */
       { path: '/customers', element: <Customers /> },
+      { path: '/customers/not-bought', element: <NotBought /> },
       { path: '/discounts', element: <Discounts /> },
       { path: '/discounts/new', element: <DiscountNew /> },
 
@@ -186,6 +232,7 @@ const router = createHashRouter([
       { path: '/content/posts/:id/advanced', element: <PostEditorAdvanced /> },
       { path: '/content/featured', element: <Featured /> },
       { path: '/content/banners', element: <Banners /> },
+      { path: '/content/audiences', element: <Audiences /> },
 
       /* ── marketing, emails ───────────────────────────────────────────── */
       { path: '/marketing', element: <Marketing /> },
@@ -199,9 +246,13 @@ const router = createHashRouter([
 
       /* ── settings ────────────────────────────────────────────────────── */
       { path: '/settings', element: <Settings /> },
+      { path: '/settings/payments', element: <SettingsPayments /> },
+      { path: '/settings/notifications', element: <SettingsNotifications /> },
       { path: '/settings/shipping', element: <SettingsShipping /> },
+      { path: '/settings/delivery-courier', element: <SettingsDeliveryCourier /> },
       { path: '/settings/team', element: <SettingsTeam /> },
       { path: '/settings/writing', element: <SettingsWriting /> },
+      { path: '/settings/mystery-box', element: <SettingsMysteryBox /> },
 
       /* A typo lands on Home rather than on a blank. `replace`, so Back does
          not return to the URL that matched nothing. */

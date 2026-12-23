@@ -66,7 +66,7 @@ export function postColumns(alias: string, columns: string[] = POST_COLUMNS): st
 /**
  * jsonb arrives parsed from both drivers today. Handling the string form as
  * well is the same insurance `toEpochMs` is: the int8 divergence between PGlite
- * and `@neondatabase/serverless` was invisible until it was a production 500,
+ * and `postgres-js` was invisible until it was a production 500,
  * and a document silently becoming the string `"[object Object]"` is worse.
  */
 function json<T>(value: unknown): T | null {

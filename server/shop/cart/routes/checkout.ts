@@ -12,7 +12,7 @@ import {
   putAddresses,
   removeDiscount,
   setShipping,
-  shippingOptionsForCart,
+  shippingOffer,
   startCheckout,
   thawCheckout,
 } from '../checkout/repo';
@@ -157,14 +157,19 @@ export function checkoutRoutes(deps: ShopCartDeps): Hono<ShopEnv> {
       billing: body.billing ?? null,
       baseRevision: body.baseRevision,
     });
-    return c.json({ zone, options: await shippingOptionsForCart(db, config, cart.id) });
+    /* `refusal` RIDES BESIDE THE OPTIONS AND NEVER REPLACES A 4xx. The address
+       itself was accepted; it is the DELIVERY that cannot be arranged, and a
+       storefront needs to keep the address on screen while it says so. */
+    const offer = await shippingOffer(db, config, cart.id, deps.catalog);
+    return c.json({ zone, options: offer.options, refusal: offer.refusal });
   });
 
   routes.get('/checkout/shipping-options', async (c) => {
     const db = shopDb(c);
     const cart = await requireCart(c, db);
     const config = await loadConfig(db);
-    return c.json({ options: await shippingOptionsForCart(db, config, cart.id) });
+    const offer = await shippingOffer(db, config, cart.id, deps.catalog);
+    return c.json({ options: offer.options, refusal: offer.refusal });
   });
 
   routes.put('/checkout/shipping', async (c) => {
@@ -172,11 +177,12 @@ export function checkoutRoutes(deps: ShopCartDeps): Hono<ShopEnv> {
     const body = await readJson(c, ShippingBody);
     const cart = await requireCart(c, db);
     const config = await loadConfig(db);
-    const option = await setShipping(db, config, {
-      cartId: cart.id,
-      optionId: body.optionId,
-      baseRevision: body.baseRevision,
-    });
+    const option = await setShipping(
+      db,
+      config,
+      { cartId: cart.id, optionId: body.optionId, baseRevision: body.baseRevision },
+      deps.catalog,
+    );
     return c.json({ shipping: option });
   });
 
@@ -530,6 +536,13 @@ function refusePricing(c: Context<ShopEnv>, result: PricingRefusal) {
   if (result.reason === 'outside_service_region') {
     return c.json({ error: 'outside_service_region' }, 409);
   }
+  // And its own again for the country (migration 1060). The two above are both
+  // fixed by editing the address; this one is not — a shopper in Canada cannot
+  // retype their way into a country the shop does not ship to, so the message
+  // has to stop offering the address step as the remedy.
+  if (result.reason === 'outside_service_country') {
+    return c.json({ error: 'outside_service_country' }, 409);
+  }
   /* THE SAME BODY THE APPLY ROUTE ANSWERS, so a storefront reads "your code
    * stopped working" identically whether it learns it while typing the code or
    * at the freeze. The alternative is two shapes for one situation and a branch
@@ -651,6 +664,28 @@ const Address = z
     // and a switched-off one is refused by the repo, not the schema.
     district: str().max(ADDRESS_MAX_LENGTHS.district).nullable().optional(),
     /*
+     * THE COURIER'S DELIVERY ZONE (migration 1020), CHOSEN from the active
+     * courier's own list — the one the public config points at — and never
+     * parsed out of `city`.
+     *
+     * ═══ IT MUST NEVER BECOME REQUIRED. ═══
+     *
+     * The config that advertises this field is cached `s-maxage=60,
+     * stale-while-revalidate=300`, so for up to SIX MINUTES after the courier
+     * is switched on a storefront can still be rendering a form that has never
+     * heard of it. A required check here would 400 the whole address for every
+     * one of those submissions — a shopper who has typed everything correctly
+     * told only that a field they cannot see is missing. The courier's fallback
+     * to `city` is what covers that window, and it covers every order placed
+     * before this column just as well. Same discipline `district` has followed
+     * since 0460.
+     *
+     * NO SHAPE CHECK BEYOND LENGTH: the grammar belongs to the courier's list,
+     * a copy of it here would drift, and a value the courier does not know is
+     * refused by the courier — where the message names the acceptable ones.
+     */
+    routingCity: str().max(ADDRESS_MAX_LENGTHS.routingCity).nullable().optional(),
+    /*
      * OPTIONAL, AND THE STOREFRONT SENDS IT ONLY WHEN THE PUBLIC CONFIG SAYS
      * `location.offer` IS TRUE. This object is `.strict()`, so a server old
      * enough to reject this key is also old enough to never advertise the
@@ -670,6 +705,7 @@ const Address = z
     countryCode: a.countryCode,
     phone: a.phone ?? null,
     district: a.district ?? null,
+    routingCity: a.routingCity ?? null,
     location: a.location ?? null,
   }));
 

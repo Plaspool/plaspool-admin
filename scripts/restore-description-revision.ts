@@ -35,8 +35,8 @@
  * decisions, which is how you confirm the targets before touching production.
  */
 import { sql } from 'drizzle-orm';
-import { neon } from '@neondatabase/serverless';
-import { drizzle } from 'drizzle-orm/neon-http';
+import postgres from 'postgres';
+import { drizzle } from 'drizzle-orm/postgres-js';
 import * as schema from '../server/db/schema';
 import type { Db } from '../server/db/client';
 import { saveProduct } from '../server/shop/catalog/products';
@@ -92,7 +92,7 @@ async function main(): Promise<void> {
   const targets = parseTargets(process.argv.slice(2));
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL is not set');
-  const db = drizzle(neon(url), { schema }) as unknown as Db;
+  const db = drizzle(postgres(url), { schema }) as unknown as Db;
 
   /* The revision row's own author, so history reads as the person whose words
    * these are rather than as whoever happened to run the repair. Only `.id`

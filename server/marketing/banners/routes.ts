@@ -134,6 +134,10 @@ const PRIORITY = z.number().int().min(-INT4_MAX).max(INT4_MAX);
  *  empty end means "until somebody turns it off" (spec §UI Banners). */
 const WHEN = z.number().int().min(0).max(MAX_EPOCH_MS).nullable().optional();
 
+const AUDIENCE_ID = blankToNull(64);
+
+const IMAGE_ID = blankToNull(300);
+
 /**
  * Contract #22. NOTE WHAT IS ABSENT: `status`.
  *
@@ -152,6 +156,8 @@ const CreateBannerBody = z
     startsAt: WHEN,
     endsAt: WHEN,
     priority: PRIORITY.optional(),
+    audienceId: AUDIENCE_ID,
+    imageId: IMAGE_ID,
   })
   .strict();
 
@@ -181,6 +187,8 @@ const BannerPatchBody = z
     startsAt: WHEN,
     endsAt: WHEN,
     priority: PRIORITY.optional(),
+    audienceId: AUDIENCE_ID,
+    imageId: IMAGE_ID,
   })
   .strict();
 

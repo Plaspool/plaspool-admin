@@ -28,6 +28,8 @@ import {
   refundOrder,
   type OrderRead,
 } from './orders';
+import { queueStaffOrderEmail } from '../staff-mail';
+import { sendStaffOrderPush } from '../../notifications/order-push';
 
 /**
  * THE CONSUMER (contract §6, brief §4).
@@ -319,7 +321,7 @@ async function countDiscountUse(
      * `ORDER_COLUMNS` is an explicit list and a campaign's code is not something
      * an order page needs. */
     const res = await db.execute(sql`
-      SELECT discount_code, discount_amount_minor, currency, order_number
+      SELECT discount_code, discount_amount_minor, shipping_waived, currency, order_number
         FROM shop_orders WHERE id = ${orderId}`);
     const row = res.rows[0];
     if (!row || row.discount_code == null) return null;
@@ -331,6 +333,8 @@ async function countDiscountUse(
       /* Off this order's own row. Migration 0820's CHECK pairs the two columns,
        * so a non-null code guarantees a non-null amount. */
       amountMinor: Number(row.discount_amount_minor ?? 0),
+      /* POSITIVE either way: the column stores the amount waived, not the money it moved. */
+      shippingWaivedMinor: Number(row.shipping_waived ?? 0),
       currency: String(row.currency),
       now: Date.now(),
     });
@@ -485,7 +489,44 @@ async function dispatch(
         { eventId: row.id },
         parsed.value.intentId,
         deps.templates ?? BUILT_IN,
+        /* What the gateway was asked for (1140), written onto the order in the
+         * same statement as the paid transition. Absent on a pre-1140 intent. */
+        parsed.value.charge ?? null,
       );
+
+      /*
+       * AND THE SHOP TELLS ITSELF (migration 0980) — HERE, AT THE CAPTURE, NOT
+       * AT `checkout.completed`.
+       *
+       * An order row exists at `checkout.completed` and it is `pending`, so
+       * announcing there would mail the packing bench about every abandoned
+       * basket — and `checkout.completed` is also where the domain emits
+       * `order.created`, which is the event this would be duplicating. Paid is
+       * the moment somebody should walk over and start picking, so paid is when
+       * it is said.
+       *
+       * ITS RETURN IS DISCARDED AND IT CANNOT THROW. Zero is an ordinary answer
+       * — the switch is off, nobody is configured, or a redelivery landed on
+       * rows that already exist — and an exception here would park an event
+       * whose state change stands, which is the one failure `spendPoints` below
+       * exists to avoid. See `staff-mail.ts`'s header.
+       */
+      await queueStaffOrderEmail(db, read.order.id, now, deps.templates ?? BUILT_IN);
+
+      /*
+       * AND THE SAME NEWS AS A PUSH (migration 1040), which is the only one of
+       * the three channels that reaches somebody with the admin closed. The
+       * email above is durable and arrives whenever the outbox is next drained;
+       * this is immediate and best-effort, and the two are deliberately not one
+       * mechanism — a phone that was off is not worth an outbox row, because
+       * "an order came in" stops being actionable long before a retry would
+       * land.
+       *
+       * AFTER the mail, never before: the mail is the channel that must not be
+       * lost, so it gets its row written while nothing has had a chance to go
+       * wrong. Same discarded return and the same no-throw contract.
+       */
+      await sendStaffOrderPush(db, read.order.id, now);
 
       /*
        * SPOOLPOINTS ARE SPENT HERE — AT THE CAPTURE, NOT AT `checkout.completed`.

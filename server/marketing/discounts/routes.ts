@@ -22,12 +22,6 @@ import type { AppEnv } from '../../app-env';
  * router into its parent, so a blanket guard would apply to every path under
  * `/api/marketing` including ones no file has heard of, and would turn an
  * unrouted path into a 401 instead of a 404.
- *
- * NOTHING REDEEMS THESE YET. `computeTotals` never sees a discount row in v1 and
- * the Discounts screen is an honest placeholder (spec D1) — this is the model
- * landing ahead of the surface, so that when the surface arrives the shape it
- * needs already has rows in it and a migration is not the first step.
- *
  * EVERY STRING FIELD USES `str()`, NOT `z.string()`: a U+0000 in a `text` bind
  * is SQLSTATE 22021, which has no row in the error table and answers 500 for
  * input that can never be accepted. `server/nul-bytes.test.ts` walks every
@@ -99,6 +93,9 @@ const PERCENT_BPS = z.number().int().min(1).max(10_000);
  *  major-unit field here would be the one place it did not. */
 const AMOUNT_MINOR = z.number().int().min(1).max(INT4_MAX);
 
+/** `> 0` in the column, and minor units — the most a waiver may take off delivery. */
+const SHIPPING_CAP_MINOR = z.number().int().min(1).max(INT4_MAX);
+
 /**
  * SHAPE-CHECKED HERE AND NOT ONLY IN THE COLUMN, the `PriceBody` precedent that
  * `../settings/routes.ts` also follows: `str().length(3)` alone accepts `"ngn"`,
@@ -143,7 +140,7 @@ const CommonFields = {
  * Contract #25 — "kind couplings" (spec §Database 9) AS A SHAPE RATHER THAN AS
  * A CHECK.
  *
- * A discriminated union makes both halves of the rule structural: the `percent`
+ * A discriminated union makes the wrong-kind half structural: the `percent`
  * branch requires `percentBps` and has no `amountMinor` or `currency` keys at
  * all, so `.strict()` refuses them, and the `fixed_amount` branch is the mirror.
  * Written as a `superRefine` over one wide object the second half is the half
@@ -177,7 +174,24 @@ const CreateDiscountBody = z.discriminatedUnion('kind', [
       currency: CURRENCY,
     })
     .strict(),
-]);
+  z
+    .object({
+      ...CommonFields,
+      kind: z.literal('free_shipping'),
+      /** Absent means waive the whole delivery charge. */
+      shippingCapMinor: SHIPPING_CAP_MINOR.optional(),
+      /** Required with a cap; `port.ts` judges the pairing against the cart. */
+      currency: CURRENCY.optional(),
+    })
+    .strict(),
+  /* No branch's `.strict()` can express a cross-field pair, so this is a refinement. */
+]).refine(
+  (draft) =>
+    draft.kind !== 'free_shipping' ||
+    draft.shippingCapMinor === undefined ||
+    draft.currency !== undefined,
+  { message: 'currency', path: ['currency'] },
+);
 
 /**
  * ═══════════════════════════════════════════════════════════════════════════

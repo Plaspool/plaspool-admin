@@ -63,6 +63,15 @@ afterAll(() => ctx.close());
 
 beforeEach(async () => {
   await resetShopTables(ctx.db);
+  /*
+   * THIS SUITE'S SHOP SHIPS TO THE UK, and since migration 1060 it has to SAY
+   * so. `served_countries` is seeded `{NG}` — the real shop's answer — and the
+   * checkout refuses an address outside it, so a suite whose every fixture is a
+   * London address has to declare the country it is testing from. Left implicit
+   * this reads as an unrelated `precondition_failed` three tests later.
+   */
+  await ctx.db.execute(sql`
+    UPDATE shop_delivery_settings SET served_countries = '{GB,NG}' WHERE id = 'main'`);
   await ctx.db.execute(sql`TRUNCATE auth_attempts`);
   await ctx.db.execute(sql`TRUNCATE shop_products, shop_inventory_holds CASCADE`);
 
@@ -104,6 +113,20 @@ async function reservedOf(variantId: string): Promise<number> {
 /** Every request carries an IP, so the per-IP buckets are per test, not shared. */
 const ip = (value: string) => ({ headers: { 'x-real-ip': value } });
 
+/**
+ * A published, priced variant with the stock this test is about to argue with.
+ * Seeded by the test rather than by `beforeEach`, because publishing writes a
+ * `commerce_events` row and the maintenance cron test counts those.
+ */
+async function seedStock(o: { title: string; onHand: number; backorderable?: boolean }) {
+  const { variant } = await seedSellable(ctx.db, ctx.users.owner, {
+    amount: 900,
+    currency: CURRENCY,
+    ...o,
+  });
+  return variant;
+}
+
 interface CartView {
   cart: { id: string; revision: number; status: string; currency: string } | null;
   lines: Array<{
@@ -114,7 +137,13 @@ interface CartView {
     title: string | null;
   }>;
   preview: { grandTotal: { amount: number } } | null;
-  changes: unknown[];
+  changes: Array<{
+    variantId: string;
+    kind: string;
+    requested: number;
+    applied: number;
+    available: number;
+  }>;
 }
 
 async function newCart(): Promise<CartView> {
@@ -325,6 +354,110 @@ describe('line mutations', () => {
     expect(removed.lines).toHaveLength(0);
   });
 
+  it('caps an add at what is on the shelf, and reports the number', async () => {
+    await newCart();
+    const res = await client.post('/api/shop/cart/lines', { variantId: scarce.id, qty: 5 });
+    expect(res.status).toBe(201);
+
+    const view = await json<CartView>(res);
+    expect(view.lines).toHaveLength(1);
+    expect(view.lines[0].qty).toBe(1);
+    expect(view.changes).toEqual([
+      { variantId: scarce.id, kind: 'capped', requested: 5, applied: 1, available: 1 },
+    ]);
+  });
+
+  it('caps the LINE, so a repeat add cannot walk past the shelf', async () => {
+    await newCart();
+    await client.post('/api/shop/cart/lines', { variantId: tee.id, qty: 8 });
+
+    const view = await json<CartView>(
+      await client.post('/api/shop/cart/lines', { variantId: tee.id, qty: 8 }),
+    );
+    expect(view.lines[0].qty).toBe(10);
+    expect(view.changes).toEqual([
+      { variantId: tee.id, kind: 'capped', requested: 16, applied: 10, available: 10 },
+    ]);
+  });
+
+  it('writes nothing when the shelf is empty, and says so', async () => {
+    const soldOut = await seedStock({ title: 'Nothing left', onHand: 0 });
+    await newCart();
+    const res = await client.post('/api/shop/cart/lines', { variantId: soldOut.id, qty: 1 });
+    expect(res.status).toBe(201);
+
+    const view = await json<CartView>(res);
+    expect(view.lines).toHaveLength(0);
+    expect(view.changes).toEqual([
+      { variantId: soldOut.id, kind: 'capped', requested: 1, applied: 0, available: 0 },
+    ]);
+  });
+
+  it('leaves a backorderable variant alone, because the shelf is not its ceiling', async () => {
+    const onOrder = await seedStock({ title: 'Made to order', onHand: 0, backorderable: true });
+    await newCart();
+    const view = await json<CartView>(
+      await client.post('/api/shop/cart/lines', { variantId: onOrder.id, qty: 50 }),
+    );
+    expect(view.lines[0].qty).toBe(50);
+    expect(view.changes).toEqual([]);
+  });
+
+  it('caps a quantity change at what is on the shelf', async () => {
+    await newCart();
+    const added = await json<CartView>(
+      await client.post('/api/shop/cart/lines', { variantId: tee.id, qty: 1 }),
+    );
+
+    const view = await json<CartView>(
+      await client.patch(`/api/shop/cart/lines/${added.lines[0].id}`, { qty: 50 }),
+    );
+    expect(view.lines[0].qty).toBe(10);
+    expect(view.changes).toEqual([
+      { variantId: tee.id, kind: 'capped', requested: 50, applied: 10, available: 10 },
+    ]);
+  });
+
+  it('honours a reduction even when the shelf has emptied', async () => {
+    await newCart();
+    const added = await json<CartView>(
+      await client.post('/api/shop/cart/lines', { variantId: tee.id, qty: 2 }),
+    );
+    await ctx.db.execute(
+      sql`UPDATE shop_inventory SET on_hand = 0 WHERE variant_id = ${tee.id}`,
+    );
+
+    const view = await json<CartView>(
+      await client.patch(`/api/shop/cart/lines/${added.lines[0].id}`, { qty: 1 }),
+    );
+    expect(view.lines[0].qty).toBe(1);
+    expect(view.changes).toEqual([]);
+  });
+
+  it('takes an unhonourable increase down to one rather than deleting the line', async () => {
+    /*
+     * The shelf emptied while the line sat in the basket. `qty 0` is not a line
+     * this table can hold, and quietly deleting the shopper's line is the worst
+     * version of the failure — so the closest expressible number is ONE, and the
+     * change carries the empty shelf.
+     */
+    await newCart();
+    const added = await json<CartView>(
+      await client.post('/api/shop/cart/lines', { variantId: tee.id, qty: 2 }),
+    );
+    await ctx.db.execute(
+      sql`UPDATE shop_inventory SET on_hand = 0 WHERE variant_id = ${tee.id}`,
+    );
+
+    const view = await json<CartView>(
+      await client.patch(`/api/shop/cart/lines/${added.lines[0].id}`, { qty: 4 }),
+    );
+    expect(view.lines[0].qty).toBe(1);
+    expect(view.changes).toEqual([
+      { variantId: tee.id, kind: 'capped', requested: 4, applied: 1, available: 0 },
+    ]);
+  });
+
   it('answers 409 `stale_write` carrying the current cart when the revision has moved', async () => {
     const view = await newCart();
     await client.post('/api/shop/cart/lines', { variantId: tee.id, qty: 1 });
@@ -442,7 +575,16 @@ describe('the checkout flow, end to end', () => {
 
   it('409s a shortfall WITH THE NUMBER', async () => {
     await newCart();
-    await client.post('/api/shop/cart/lines', { variantId: scarce.id, qty: 5 });
+    await client.post('/api/shop/cart/lines', { variantId: tee.id, qty: 5 });
+    /*
+     * The shelf empties AFTER the basket was filled — somebody else's order, or
+     * an owner correcting the count. Adding is capped at what the shelf held at
+     * the time; the reservation is the gate, and this is the test that proves the
+     * gap between the two still answers with a number.
+     */
+    await ctx.db.execute(
+      sql`UPDATE shop_inventory SET on_hand = 3 WHERE variant_id = ${tee.id}`,
+    );
 
     const res = await client.post('/api/shop/checkout/start');
 
@@ -450,7 +592,7 @@ describe('the checkout flow, end to end', () => {
     const body = await json<{ error: string; shortfalls: unknown[] }>(res);
     expect(body.error).toBe('insufficient_stock');
     expect(body.shortfalls).toEqual([
-      { variantId: scarce.id, requested: 5, available: 1 },
+      { variantId: tee.id, requested: 5, available: 3 },
     ]);
   });
 
@@ -508,6 +650,44 @@ describe('the checkout flow, end to end', () => {
       body: JSON.stringify({ shipping: { ...UK, countryCode: 'gb' } }),
     });
     expect(res.status).toBe(400);
+  });
+
+  /*
+   * THE ROUTING CITY IS ACCEPTED AND IS NEVER REQUIRED (migration 1020).
+   *
+   * `Address` is `.strict()`, so this route is the feature flag for the wire
+   * shape — the storefront may only send a key the server already knows. And
+   * the public config that advertises it is cached 60s with 300s
+   * stale-while-revalidate, so for up to SIX MINUTES a storefront can be
+   * rendering a form that has never heard of the field. A required
+   * `routingCity` would 400 every one of those submissions. Same discipline
+   * `district` has followed since 0460.
+   */
+  it('takes a routing city, and takes an address without one', async () => {
+    await newCart();
+    const put = (shipping: unknown) =>
+      client.request('/api/shop/checkout/addresses', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ shipping }),
+      });
+
+    expect((await put({ ...LAGOS, routingCity: 'Ikeja' })).status).toBe(200);
+    const stored = await ctx.db.execute(
+      sql`SELECT routing_city FROM shop_addresses WHERE kind = 'shipping'`,
+    );
+    expect(String(stored.rows[0].routing_city)).toBe('Ikeja');
+
+    // Absent is legal, and it CLEARS — the storefront that stops sending the
+    // field must not leave the abandoned zone attached to the new address.
+    expect((await put(LAGOS)).status).toBe(200);
+    const cleared = await ctx.db.execute(
+      sql`SELECT routing_city FROM shop_addresses WHERE kind = 'shipping'`,
+    );
+    expect(cleared.rows[0].routing_city).toBeNull();
+
+    // Explicit null is legal too — one shape for "no zone named".
+    expect((await put({ ...LAGOS, routingCity: null })).status).toBe(200);
   });
 
   it('404s the whole flow for a browser with no cart', async () => {
@@ -642,6 +822,140 @@ describe('a shopper who reaches the payment page and does not pay', () => {
     const res = await client.post('/api/shop/checkout/cancel');
     expect(res.status).toBe(404);
   });
+
+  /*
+   * ═══════════════════════════════════════════════════════════════════════════
+   * THE SAME DEAD END, REACHED FROM THE BASKET INSTEAD OF THE CHECKOUT PAGE.
+   *
+   * Every test above recovers a shopper who is still ON the checkout page. The
+   * one who is not — handed off to Paystack, did not pay, came back to the shop
+   * and opened the cart drawer — had no recovery anywhere:
+   *
+   *   - the three line writes are guarded on `status = 'open'` and answered
+   *     `409 precondition_failed` for ever, naming only the operation refused;
+   *   - `LIVE_STATUSES` keeps handing the frozen basket back to the cookie, so
+   *     it does not clear itself the way a `converted` cart does;
+   *   - `POST /cart` returns the cart that already exists rather than a fresh
+   *     one, so "start again" returns the same dead basket.
+   *
+   * The storefront's two thaw triggers both miss this journey by design:
+   * `pagehide` deliberately skips the Paystack hand-off (thawing there would
+   * unfreeze the cart in the same breath as sending the shopper to pay), and
+   * `pageshow` only fires on a bfcache Back. Reported from production on
+   * 2026-09-07 by a shopper whose basket had been unusable since the previous
+   * day.
+   *
+   * EDITING THE BASKET IS BACKING OUT OF PAYMENT, said in the only vocabulary a
+   * cart drawer has — the same sentence `putAddresses` already makes about an
+   * address, and the reason `makeEditable` was written to be shared rather than
+   * inlined into the checkout routes.
+   * ═══════════════════════════════════════════════════════════════════════════
+   */
+  it('takes an item OUT of a frozen basket, thawing it on the way', async () => {
+    await frozen();
+    const lineId = (await json<CartView>(await client.get('/api/shop/cart'))).lines[0]!.id;
+
+    const res = await client.del(`/api/shop/cart/lines/${lineId}`);
+
+    expect(res.status).toBe(200);
+    const after = await json<CartView>(await client.get('/api/shop/cart'));
+    expect(after.cart?.status).toBe('open');
+    expect(after.lines).toHaveLength(0);
+  });
+
+  it('puts an item INTO a frozen basket, thawing it on the way', async () => {
+    await frozen();
+
+    const res = await client.post('/api/shop/cart/lines', { variantId: scarce.id, qty: 1 });
+
+    expect(res.status).toBe(201);
+    const after = await json<CartView>(await client.get('/api/shop/cart'));
+    expect(after.cart?.status).toBe('open');
+    expect(after.lines).toHaveLength(2);
+  });
+
+  it('chains off the revision the THAW produced, not the one the shopper held', async () => {
+    /*
+     * ═══ THE TEST THE OTHERS WERE HIDING ═══
+     *
+     * The storefront sends `baseRevision: cart.revision` on every line write
+     * (`packages/shop/src/data/cart-api.ts`), read before any of this happens.
+     * The thaw is ITSELF a write, so it bumps the revision and spends that
+     * token — passing the shopper's original value on to `addLine` would answer
+     * a successful recovery with `409 stale_write`, the same dead end one step
+     * further along.
+     *
+     * Every other test in this block omits `baseRevision`, so `makeEditable`
+     * returns `undefined` and the repo falls back to the cart's current
+     * revision — which papers over the chaining entirely. This one sends what
+     * production actually sends. CLAUDE.md §2: put the value the application
+     * really writes into a fixture, or the default stays untested.
+     */
+    const before = await frozen();
+
+    const res = await client.post('/api/shop/cart/lines', {
+      variantId: scarce.id,
+      qty: 1,
+      baseRevision: before.revision,
+    });
+
+    expect(res.status).toBe(201);
+    const after = await json<CartView>(await client.get('/api/shop/cart'));
+    expect(after.cart?.status).toBe('open');
+    expect(after.lines).toHaveLength(2);
+  });
+
+  it('changes a quantity on a frozen basket, thawing it on the way', async () => {
+    await frozen();
+    const lineId = (await json<CartView>(await client.get('/api/shop/cart'))).lines[0]!.id;
+
+    const res = await client.patch(`/api/shop/cart/lines/${lineId}`, { qty: 3 });
+
+    expect(res.status).toBe(200);
+    const after = await json<CartView>(await client.get('/api/shop/cart'));
+    expect(after.cart?.status).toBe('open');
+    expect(after.lines[0]!.qty).toBe(3);
+  });
+
+  it('REFUSES a line write on a checkout that was actually paid', async () => {
+    /*
+     * The money guard is the whole reason this goes through `makeEditable`
+     * rather than flipping the status: a captured intent on a `converting` cart
+     * is a PAID order waiting for the sweep, and emptying its basket would
+     * build the order from lines the customer was never charged for.
+     *
+     * `checkout_paid` rather than `remove_line`, because the two need different
+     * sentences on the screen — one says "your payment went through, here is
+     * your order", the other says nothing a shopper can act on.
+     */
+    const cart = await frozen();
+    const lineId = (await json<CartView>(await client.get('/api/shop/cart'))).lines[0]!.id;
+    await intent(cart.id, 'captured');
+
+    const res = await client.del(`/api/shop/cart/lines/${lineId}`);
+
+    expect(res.status).toBe(409);
+    const body = await json<{ error: string; operation: string }>(res);
+    expect(body.error).toBe('precondition_failed');
+    expect(body.operation).toBe('checkout_paid');
+    const after = await json<CartView>(await client.get('/api/shop/cart'));
+    expect(after.cart?.status).toBe('converting');
+    expect(after.lines).toHaveLength(1);
+  });
+
+  it('CANCELS the pending intent when the basket is what thaws the cart', async () => {
+    // Same obligation as `POST /checkout/cancel`: a live payment page must not
+    // be left pointed at a cart whose total is about to move.
+    const cart = await frozen();
+    const lineId = (await json<CartView>(await client.get('/api/shop/cart'))).lines[0]!.id;
+    await intent(cart.id, 'requires_payment');
+
+    expect((await client.patch(`/api/shop/cart/lines/${lineId}`, { qty: 2 })).status).toBe(200);
+
+    const after = await ctx.db.execute(sql`
+      SELECT status FROM shop_payment_intents WHERE checkout_id = ${cart.id}`);
+    expect(after.rows[0]?.status).toBe('cancelled');
+  });
 });
 
 describe('the maintenance cron route', () => {
@@ -711,8 +1025,23 @@ describe('every route maps this subsystem’s errors', () => {
   });
 
   it('turns a repo-level precondition into a 409 rather than a 500', async () => {
-    // The end-to-end version of the same property, through the real stack.
-    await newCart();
+    /*
+     * The end-to-end version of the same property, through the real stack.
+     *
+     * ═══ THE FIXTURE CHANGED, THE PROPERTY DID NOT ═══
+     * This used to freeze the cart and assert that the next line write answered
+     * `409 / add_line`. A frozen cart is no longer a refusal — `routes/cart.ts`
+     * thaws it and the write succeeds, which is the bug that motivated the
+     * change and is asserted four times over in the block above. So the fixture
+     * moved to the one precondition a line write can still legitimately raise:
+     * a cart whose payment was CAPTURED, which must never be reopened.
+     *
+     * It is the same class from the same layer through the same route, so it
+     * still measures what this test is for — `CartPreconditionError` leaving a
+     * repo function and reaching the client as a 409 rather than a 500, by way
+     * of `mapErrors()` and not a middleware.
+     */
+    const view = await newCart();
     await client.post('/api/shop/cart/lines', { variantId: tee.id, qty: 1 });
     await client.request('/api/shop/checkout/addresses', {
       method: 'PUT',
@@ -720,13 +1049,18 @@ describe('every route maps this subsystem’s errors', () => {
       body: JSON.stringify({ shipping: UK }),
     });
     await client.post('/api/shop/checkout/freeze');
+    await ctx.db.execute(sql`
+      INSERT INTO shop_payment_intents
+        (id, checkout_id, amount, currency, status, idempotency_key, request_fingerprint,
+         refunded_total, created_at, updated_at, revision)
+      VALUES ('pi_mapping', ${view.cart!.id}, 1000, ${CURRENCY}, 'captured',
+              'key_mapping', 'fp', 0, 1, 1, 1)`);
 
-    // The cart is `converting` now, so a line write is refused, not raced.
     const res = await client.post('/api/shop/cart/lines', { variantId: scarce.id, qty: 1 });
     expect(res.status).toBe(409);
     const body = await json<{ error: string; operation: string; cart: { status: string } }>(res);
     expect(body.error).toBe('precondition_failed');
-    expect(body.operation).toBe('add_line');
+    expect(body.operation).toBe('checkout_paid');
     expect(body.cart.status).toBe('converting');
   });
 

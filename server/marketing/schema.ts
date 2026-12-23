@@ -7,6 +7,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   uniqueIndex,
   uuid,
@@ -763,6 +764,8 @@ export const marketingBanners = pgTable(
     startsAt: epochMs('starts_at'),
     endsAt: epochMs('ends_at'),
     priority: integer('priority').notNull().default(0),
+    audienceId: text('audience_id'),
+    imageId: text('image_id'),
     revision: integer('revision').notNull().default(1),
     createdAt: epochMs('created_at').notNull(),
     updatedAt: epochMs('updated_at').notNull(),
@@ -794,13 +797,63 @@ export const marketingBanners = pgTable(
   ],
 );
 
+// ---------------------------------------------------------------- audiences
+
+export const AUDIENCE_KINDS = [
+  'everyone',
+  'signed_in',
+  'signed_in_not_educator',
+  'subscribed',
+  'not_subscribed',
+  'has_basket',
+  'has_ordered',
+] as const;
+
+export type AudienceKind = (typeof AUDIENCE_KINDS)[number];
+
+export const marketingAudiences = pgTable(
+  'marketing_audiences',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    kind: text('kind').$type<AudienceKind>().notNull(),
+    revision: integer('revision').notNull().default(1),
+    createdAt: epochMs('created_at').notNull(),
+    updatedAt: epochMs('updated_at').notNull(),
+    createdBy: uuid('created_by'),
+  },
+  (t) => [
+    check('marketing_audiences_name_ck', sql`${t.name} <> '' AND ${t.name} = btrim(${t.name})`),
+    check(
+      'marketing_audiences_kind_ck',
+      sql`${t.kind} IN ('everyone','signed_in','signed_in_not_educator','subscribed','not_subscribed','has_basket','has_ordered')`,
+    ),
+    check('marketing_audiences_revision_ck', sql`${t.revision} > 0`),
+  ],
+);
+
+export const marketingAudienceMembers = pgTable(
+  'marketing_audience_members',
+  {
+    audienceId: text('audience_id').notNull(),
+    email: text('email').notNull(),
+    createdAt: epochMs('created_at').notNull(),
+    createdBy: uuid('created_by'),
+  },
+  (t) => [
+    primaryKey({ name: 'marketing_audience_members_pkey', columns: [t.audienceId, t.email] }),
+    index('marketing_audience_members_email_idx').on(t.email),
+    check('marketing_audience_members_email_ck', sql`${t.email} <> '' AND ${t.email} = lower(${t.email})`),
+  ],
+);
+
 // ------------------------------------------------------------ discount codes
 
 /**
- * The MODEL, ahead of the surface that will redeem it. v1 ships CRUD and nothing
- * else — `computeTotals` never sees these rows yet, and the Discounts screen is
- * an honest placeholder. The table exists now because the shape is knowable now
- * and because adding columns to a table with rows in it is a migration.
+ * The MODEL, which landed ahead of the surface that redeems it. `priceCart()` now
+ * reads these rows at checkout and the order consumer maintains `redeemed_count`.
+ * The table exists because the shape was knowable then and because adding columns
+ * to a table with rows in it is a migration.
  */
 export const marketingDiscountCodes = pgTable(
   'marketing_discount_codes',
@@ -810,10 +863,11 @@ export const marketingDiscountCodes = pgTable(
      * and 'summer' as two rows is a customer typing one and being told it does
      * not exist. */
     code: text('code').notNull(),
-    kind: text('kind').$type<'percent' | 'fixed_amount'>().notNull(),
+    kind: text('kind').$type<'percent' | 'fixed_amount' | 'free_shipping'>().notNull(),
     percentBps: integer('percent_bps'),
     amountMinor: integer('amount_minor'),
     currency: text('currency'),
+    shippingCapMinor: integer('shipping_cap_minor'),
     status: text('status').$type<'active' | 'disabled'>().notNull().default('active'),
     startsAt: epochMs('starts_at'),
     endsAt: epochMs('ends_at'),
@@ -831,7 +885,18 @@ export const marketingDiscountCodes = pgTable(
       'marketing_discount_codes_code_ck',
       sql`${t.code} = upper(${t.code}) AND ${t.code} ~ '^[A-Z0-9][A-Z0-9_-]{2,31}$'`,
     ),
-    check('marketing_discount_codes_kind_ck', sql`${t.kind} IN ('percent','fixed_amount')`),
+    check(
+      'marketing_discount_codes_kind_ck',
+      sql`${t.kind} IN ('percent','fixed_amount','free_shipping')`,
+    ),
+    check(
+      'marketing_discount_codes_shipping_cap_ck',
+      sql`${t.shippingCapMinor} IS NULL OR ${t.shippingCapMinor} > 0`,
+    ),
+    check(
+      'marketing_discount_codes_shipping_cap_kind_ck',
+      sql`${t.shippingCapMinor} IS NULL OR ${t.kind} = 'free_shipping'`,
+    ),
     check(
       'marketing_discount_codes_percent_ck',
       sql`${t.percentBps} IS NULL OR ${t.percentBps} BETWEEN 1 AND 10000`,
@@ -876,3 +941,5 @@ export type DbMarketingBalance = typeof marketingBalances.$inferSelect;
 export type DbMarketingEmailIntent = typeof marketingEmailIntents.$inferSelect;
 export type DbMarketingBanner = typeof marketingBanners.$inferSelect;
 export type DbMarketingDiscountCode = typeof marketingDiscountCodes.$inferSelect;
+export type DbMarketingAudience = typeof marketingAudiences.$inferSelect;
+export type DbMarketingAudienceMember = typeof marketingAudienceMembers.$inferSelect;

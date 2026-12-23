@@ -25,6 +25,7 @@ import { freshDb } from '../../test/harness';
 import { httpClient, json } from '../../test/http';
 import type { TestCtx } from '../../test/harness';
 import type { HttpClient } from '../../test/http';
+import type { Mailer } from '../../mail/port';
 import type { AuthUser } from '../../../shared/types';
 import type { CustomerPage, CustomerRow, CustomerSummary, LedgerEntry, LedgerPage } from './repo';
 
@@ -539,5 +540,81 @@ describe('GET /customers/:email/ledger — contract #17', () => {
     const res = await owner.get(`${API}/customers/${seg('x@y.test')}/ledger?kind=nope`);
     expect(res.status).toBe(400);
     expect(await json(res)).toMatchObject({ error: 'bad_request', detail: 'kind' });
+  });
+});
+
+class Recorder implements Mailer {
+  readonly sent: { to: string; subject: string; text: string; html: string }[] = [];
+  send(message: { to: string; subject: string; text: string; html: string }): Promise<void> {
+    this.sent.push(message);
+    return Promise.resolve();
+  }
+}
+
+class BrokenMailer implements Mailer {
+  calls = 0;
+  send(): Promise<void> {
+    this.calls += 1;
+    return Promise.reject(new Error('provider unreachable'));
+  }
+}
+
+async function withMailer(mailer: Mailer): Promise<HttpClient> {
+  const client = httpClient(ctx.db, { mailer });
+  await client.signIn(ctx.users.owner);
+  return client;
+}
+
+async function pointsWords(client: HttpClient): Promise<{ one: string; other: string }> {
+  const res = await client.get(`${API}/settings`);
+  expect(res.status).toBe(200);
+  const { settings } = await json<{
+    settings: { pointsLabelSingular: string; pointsLabelPlural: string };
+  }>(res);
+  return { one: settings.pointsLabelSingular, other: settings.pointsLabelPlural };
+}
+
+describe('the credit notification', () => {
+  it('emails the customer the amount and their new balance when points are credited', async () => {
+    const mailer = new Recorder();
+    const client = await withMailer(mailer);
+    const words = await pointsWords(client);
+    const email = nextEmail('credit');
+
+    const res = await client.post(`${API}/adjustments`, { email, delta: 60, reason: 'Goodwill' });
+    expect(res.status).toBe(201);
+    const body = await json<AdjustResult>(res);
+
+    expect(mailer.sent).toHaveLength(1);
+    const [message] = mailer.sent;
+    expect(message.to).toBe(email);
+    expect(message.subject).toContain(`60 ${words.other}`);
+    expect(message.text).toContain(`60 ${words.other}`);
+    expect(message.text).toContain(`${body.balance} ${words.other}`);
+  });
+
+  it('sends nothing when points are taken away', async () => {
+    const mailer = new Recorder();
+    const client = await withMailer(mailer);
+    const email = nextEmail('debit');
+
+    const credit = await client.post(`${API}/adjustments`, { email, delta: 40, reason: 'Goodwill' });
+    expect(credit.status).toBe(201);
+    expect(mailer.sent).toHaveLength(1);
+
+    const debit = await client.post(`${API}/adjustments`, { email, delta: -10, reason: 'Correction' });
+    expect(debit.status).toBe(201);
+    expect(mailer.sent).toHaveLength(1);
+  });
+
+  it('still answers 201 when the transport fails — the points moved', async () => {
+    const mailer = new BrokenMailer();
+    const client = await withMailer(mailer);
+    const email = nextEmail('broke');
+
+    const res = await client.post(`${API}/adjustments`, { email, delta: 25, reason: 'Goodwill' });
+    expect(res.status).toBe(201);
+    expect((await json<AdjustResult>(res)).balance).toBe(25);
+    expect(mailer.calls).toBe(1);
   });
 });

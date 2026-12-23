@@ -42,6 +42,23 @@
   .top .top__brand {
     display: none;
   }
+
+  /* And the word goes too, leaving the magnifier. The era pill is the one object
+     on this row that cannot shrink or wrap — it carries two whole words — so on a
+     360px screen something has to give. The search field's own ghost text is the
+     least load-bearing thing in the bar: it already ellipsises, and the icon says
+     the same word. Without this the pill squeezes the field to a magnifier in an
+     empty box.
+
+     Measured in a browser at this file's own output: the row bottoms out at
+     363px of content with the install offer showing, 327px without it (the pill
+     is 134, the three icon controls 32 each, the search handle 50, the burger 32,
+     plus gaps and padding). `html`/`body` clip overflow-x, so below that floor
+     the account disc is cut rather than pushed into a scrollbar — 320px screens
+     are the only ones that meet it, and they already lost the wordmark. */
+  .top__ghost {
+    display: none;
+  }
 }
 
 /* The REAL wordmark — `public/brand/logo-dark.png`, the artwork drawn for
@@ -196,6 +213,67 @@
   font-size: var(--t-xs);
   font-weight: var(--w-bold);
   letter-spacing: 0.02em;
+}
+
+/* The pre-launch / launch switcher, and the one control up here that is a STATE
+   rather than an action — which is why it is a bordered field instead of the bare
+   icon disc the bell and the install offer use. Both names stay legible at rest:
+   the whole point of the pill is that you can see which half of the shop's history
+   the screen is drawn from without opening or clicking anything. */
+.top__era {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: var(--ctl-h);
+  padding: 2px;
+  border: 1px solid var(--topbar-line);
+  border-radius: var(--r-md);
+  background: var(--topbar-field);
+}
+
+.top__erab {
+  position: relative;
+  display: grid;
+  place-items: center;
+  padding: 0 var(--s2);
+  border-radius: 5px;
+  color: var(--topbar-ink);
+  font-size: var(--t-xs);
+  font-weight: var(--w-semi);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.top__erab:hover {
+  color: var(--topbar-ink-strong);
+}
+
+/* The radio IS the control; the label is merely its hit area. Hidden with
+   `opacity: 0` over a box stretched to the label, never with `display: none` —
+   the latter takes it out of the tab order and stops the label forwarding clicks,
+   leaving a pill a keyboard cannot move. */
+.top__erab input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.top__erab.is-on {
+  background: rgb(255 255 255 / 0.18);
+  color: var(--topbar-ink-strong);
+}
+
+/* The ring goes on the text, because the element a keyboard user is standing on
+   is the invisible input sitting over it. */
+.top__erab input:focus-visible + span {
+  outline: 2px solid var(--topbar-ink-strong);
+  outline-offset: 2px;
+  border-radius: 3px;
 }
 
 /* ═══ BODY ════════════════════════════════════════════════════════════════
@@ -1166,4 +1244,67 @@
   .palette__foot {
     display: none;
   }
+}
+
+/* ═══ INSTALL OFFER ═══════════════════════════════════════════════════════
+   The panel behind the topbar's ⤓, hung off the dark bar like the alerts
+   popover but riding `Float` rather than `position: absolute`.
+
+   It states its own `max-width` even though `.vfloat` already caps every
+   panel: a panel that fixes its `width` and leaves the ceiling to the
+   backstop is one edit away from a `min-width` that beats both, which is
+   exactly how `.sselect__panel` came to hang off a phone's left edge.
+
+   Wordier than a menu on purpose. Most people have never installed a web app,
+   and a bare "Install" beside an arrow reads like it is about to download a
+   file onto their machine. */
+.install {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s3);
+  width: 21rem;
+  max-width: calc(100vw - var(--s6));
+  padding: var(--s4);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.install__title {
+  font-size: var(--t-lg);
+  font-weight: var(--w-semi);
+  color: var(--ink-strong);
+}
+
+.install__body {
+  margin: 0;
+  font-size: var(--t-md);
+  line-height: 1.5;
+  color: var(--ink-sub);
+}
+
+/* The iOS route, which we can only describe — Safari has no prompt for us to
+   raise. Numbered rather than written out as prose: it is a sequence of taps
+   inside another app's chrome, and a paragraph of that gets re-read from the
+   top every time somebody loses their place halfway. */
+.install__steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin: 0;
+  padding-left: var(--s4);
+  font-size: var(--t-md);
+  line-height: 1.5;
+  color: var(--ink);
+}
+
+.install__steps svg {
+  width: 15px;
+  height: 15px;
+  /* Pulled onto the text's own baseline. These name two buttons in the
+     browser's toolbar, and an icon riding above the words reads as decoration
+     instead of as the thing to go and look for. */
+  vertical-align: -2px;
+  color: var(--ink-sub);
 }

@@ -49,7 +49,7 @@ import path from 'node:path';
 /** The CLI does not resolve `.vercel/project.json`'s orgId to this slug on its
  *  own, and WRITES fail without it while READS succeed — which is why the
  *  resulting `Not authorized` looks like a broken session and is not. */
-const SCOPE = 'nattys-projects-05ebc986';
+const SCOPE = 'terer-fcddd284';
 
 /** The production branch. Deploying anything else to production is a mistake
  *  worth making someone type out by hand. */
