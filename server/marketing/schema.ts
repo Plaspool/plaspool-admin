@@ -850,10 +850,10 @@ export const marketingAudienceMembers = pgTable(
 // ------------------------------------------------------------ discount codes
 
 /**
- * The MODEL, ahead of the surface that will redeem it. v1 ships CRUD and nothing
- * else — `computeTotals` never sees these rows yet, and the Discounts screen is
- * an honest placeholder. The table exists now because the shape is knowable now
- * and because adding columns to a table with rows in it is a migration.
+ * The MODEL, which landed ahead of the surface that redeems it. `priceCart()` now
+ * reads these rows at checkout and the order consumer maintains `redeemed_count`.
+ * The table exists because the shape was knowable then and because adding columns
+ * to a table with rows in it is a migration.
  */
 export const marketingDiscountCodes = pgTable(
   'marketing_discount_codes',

@@ -23,10 +23,10 @@ import type { AppEnv } from '../../app-env';
  * `/api/marketing` including ones no file has heard of, and would turn an
  * unrouted path into a 401 instead of a 404.
  *
- * NOTHING REDEEMS THESE YET. `computeTotals` never sees a discount row in v1 and
- * the Discounts screen is an honest placeholder (spec D1) — this is the model
- * landing ahead of the surface, so that when the surface arrives the shape it
- * needs already has rows in it and a migration is not the first step.
+ * THE SURFACE HAS ARRIVED. `priceCart()` validates a cart's code and applies it at
+ * preview and at freeze, and the order consumer redeems it on commit, so a row
+ * created through these routes moves money. The model landed ahead of that, which
+ * is why the shape was knowable before checkout read it (spec D1).
  *
  * EVERY STRING FIELD USES `str()`, NOT `z.string()`: a U+0000 in a `text` bind
  * is SQLSTATE 22021, which has no row in the error table and answers 500 for

@@ -27,11 +27,11 @@ import type { Db } from '../../db/client';
  * is honest — the customer is told the code has expired. Quietly turning it from
  * 20% into 5% is not, and there is no route that can.
  *
- * v1 SHIPS CRUD AND NOTHING ELSE. `computeTotals` never sees these rows yet and
- * `redeemed_count` is therefore always 0 — the Discounts screen is an honest
- * placeholder (spec D1). The table exists now because the shape is knowable now,
- * and because adding columns to a table with rows in it is a migration while an
- * unused table costs nothing.
+ * CHECKOUT READS THESE ROWS NOW. `priceCart()` validates and applies a cart's code,
+ * and the order consumer bumps `redeemed_count` on commit, so the counter moves
+ * without any route in this file writing it (spec D1). The table existed before
+ * the surface did, because the shape was knowable then and adding columns to a
+ * table with rows in it is a migration while an unused table costs nothing.
  * ═══════════════════════════════════════════════════════════════════════════
  */
 
@@ -251,9 +251,9 @@ export async function getDiscount(db: Db, id: string): Promise<Discount | null> 
  * THE DEFAULT STATUS IS `active`, unlike a banner's `draft`, and the difference
  * is deliberate rather than an oversight of the DDL. A banner is words shown to
  * every visitor whether they asked or not, so it is written, previewed and only
- * then switched on. A code does nothing until somebody types it — and in v1
- * nothing redeems one at all — so a create that landed disabled would be a
- * two-step for a row that cannot spend money either way.
+ * then switched on. A code does nothing until somebody types it, so a create that
+ * landed disabled would be a two-step for a row the operator meant to be live —
+ * and disabling is what the status field is for.
  */
 export async function createDiscount(
   db: Db,

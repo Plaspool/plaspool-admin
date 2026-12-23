@@ -1440,8 +1440,8 @@ export const marketingApi = {
   },
 
   // ------------------------------------------------------------- discounts
-  /** #24. The model exists ahead of its screen; `/marketing/discounts` is an
-   *  honest placeholder that fetches nothing, so nothing calls this yet. */
+  /** #24. The v2 Discounts screen lists through this, and the order consumer is
+   *  what moves `redeemedCount` — no route here writes that counter. */
   async listDiscounts(signal?: AbortSignal): Promise<Discount[]> {
     const res = await apiFetch<{ discounts: Discount[] }>(`${BASE}/discounts`, { signal });
     return res.discounts ?? [];

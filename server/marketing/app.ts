@@ -293,9 +293,9 @@ export function marketingApp(deps: MarketingAppDeps = {}): Hono<AppEnv> {
   marketing.route('/', bannerRoutes);
 
   /*
-   * DISCOUNTS — contract #24-26. The model, landing ahead of the surface that
-   * will redeem it: `computeTotals` never sees one of these rows in v1 and the
-   * Discounts screen is an honest placeholder (spec D1).
+   * DISCOUNTS — contract #24-26. The model landed ahead of the surface that
+   * redeems it: `priceCart()` validates a cart's code at checkout and the order
+   * consumer counts the redemption, so a row here is live money (spec D1).
    *
    * MOUNTED ANYWAY, rather than held back until something redeems a code,
    * because the routes are what make the model real: an unreachable table is a
