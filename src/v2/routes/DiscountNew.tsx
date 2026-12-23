@@ -34,20 +34,45 @@ import { useToast } from '../ui/Toast';
 
 const CURRENCIES = ['NGN', 'USD', 'GBP', 'EUR'];
 
+function CurrencyPicker({
+  currency,
+  onChange,
+}: {
+  currency: string;
+  onChange: (code: string) => void;
+}) {
+  return (
+    <div style={{ width: '7.5rem' }}>
+      <SelectField
+        label="Currency"
+        value={currency}
+        onChange={(e) => onChange(e.target.value)}
+      >
+        {CURRENCIES.map((c) => (
+          <option key={c} value={c}>
+            {c}
+          </option>
+        ))}
+      </SelectField>
+    </div>
+  );
+}
+
 export default function DiscountNew() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const toast = useToast();
 
   const kindParam = params.get('kind');
-  const [kind, setKind] = useState<'percent' | 'fixed_amount'>(
-    kindParam === 'fixed_amount' ? 'fixed_amount' : 'percent',
+  const [kind, setKind] = useState<'percent' | 'fixed_amount' | 'free_shipping'>(
+    kindParam === 'fixed_amount' || kindParam === 'free_shipping' ? kindParam : 'percent',
   );
 
   const [method, setMethod] = useState<'code' | 'automatic'>('code');
   const [code, setCode] = useState('');
   const [percent, setPercent] = useState('10');
   const [amount, setAmount] = useState('');
+  const [shippingCap, setShippingCap] = useState('');
   const [currency, setCurrency] = useState('NGN');
   const [startsAt, setStartsAt] = useState('');
   const [endsAt, setEndsAt] = useState('');
@@ -78,6 +103,19 @@ export default function DiscountNew() {
       ? moneyRefusalMessage(parsedAmount.reason, currency)
       : null;
 
+  /* An empty box means waive the whole delivery charge, so it is not an error. A
+     typed zero is: `SHIPPING_CAP_MINOR` is `min(1)`, and reading "0" as "no cap"
+     would turn a slip into the larger giveaway. */
+  const capTyped = kind === 'free_shipping' && shippingCap.trim() !== '';
+  const parsedCap = kind === 'free_shipping' ? parseMajor(shippingCap, currency) : null;
+  const shippingCapError = capTyped
+    ? parsedCap && !parsedCap.ok
+      ? moneyRefusalMessage(parsedCap.reason, currency)
+      : parsedCap && parsedCap.minor === 0
+        ? 'Enter an amount above zero, or leave the box empty to waive the whole delivery charge.'
+        : null
+    : null;
+
   const startMs = parseWhen(startsAt);
   const endMs = parseWhen(endsAt);
   const windowError =
@@ -94,7 +132,9 @@ export default function DiscountNew() {
   const automaticBlocked = method === 'automatic';
 
   const invalid =
-    Boolean(codeError || percentError || amountError || windowError || capError) || automaticBlocked;
+    Boolean(
+      codeError || percentError || amountError || shippingCapError || windowError || capError,
+    ) || automaticBlocked;
 
   /* ── the request, built once and used by both the summary and the save ── */
 
@@ -109,6 +149,16 @@ export default function DiscountNew() {
     };
     if (kind === 'percent') {
       return { ...common, kind: 'percent', percentBps: bps! };
+    }
+    if (kind === 'free_shipping') {
+      const capMinor = capTyped && parsedCap && parsedCap.ok ? parsedCap.minor : null;
+      if (capMinor === null) return { ...common, kind: 'free_shipping' };
+      return {
+        ...common,
+        kind: 'free_shipping',
+        shippingCapMinor: capMinor,
+        currency: currency.toUpperCase(),
+      };
     }
     return {
       ...common,
@@ -146,9 +196,20 @@ export default function DiscountNew() {
       ? bps !== null
         ? `${(bps / 100).toFixed(bps % 100 === 0 ? 0 : 2)}% off the order`
         : 'Percentage not set'
-      : parsedAmount && parsedAmount.ok
-        ? `${money(parsedAmount.minor, currency)} off the order`
-        : 'Amount not set';
+      : kind === 'free_shipping'
+        ? capTyped && parsedCap && parsedCap.ok
+          ? `${money(parsedCap.minor, currency)} off delivery`
+          : 'Whole delivery charge waived'
+        : parsedAmount && parsedAmount.ok
+          ? `${money(parsedAmount.minor, currency)} off the order`
+          : 'Amount not set';
+
+  const kindTitle =
+    kind === 'percent'
+      ? 'Percentage off the order'
+      : kind === 'fixed_amount'
+        ? 'Fixed amount off the order'
+        : 'Free delivery';
 
   return (
     <div className="page">
@@ -181,9 +242,7 @@ export default function DiscountNew() {
           {/* ── method + code ─────────────────────────────────────────── */}
           <section className="card">
             <div className="card__head">
-              <h2 className="card__title">
-                {kind === 'percent' ? 'Percentage off the order' : 'Fixed amount off the order'}
-              </h2>
+              <h2 className="card__title">{kindTitle}</h2>
             </div>
             <div className="card__body stack">
               <Segmented
@@ -238,11 +297,14 @@ export default function DiscountNew() {
               <SelectField
                 label="Type"
                 value={kind}
-                onChange={(e) => setKind(e.target.value as 'percent' | 'fixed_amount')}
+                onChange={(e) =>
+                  setKind(e.target.value as 'percent' | 'fixed_amount' | 'free_shipping')
+                }
                 hint="A code's value cannot be changed after it is created — the server refuses it. To change one, disable it and create another."
               >
                 <option value="percent">Percentage</option>
                 <option value="fixed_amount">Fixed amount</option>
+                <option value="free_shipping">Free delivery</option>
               </SelectField>
 
               {kind === 'percent' ? (
@@ -254,7 +316,7 @@ export default function DiscountNew() {
                   error={show(percentError, percent.length > 0)}
                   onChange={(e) => setPercent(e.target.value)}
                 />
-              ) : (
+              ) : kind === 'fixed_amount' ? (
                 <div className="row" style={{ alignItems: 'flex-start', gap: 'var(--s3)' }}>
                   <div style={{ flex: 1 }}>
                     <MoneyField
@@ -266,19 +328,22 @@ export default function DiscountNew() {
                       onChange={(e) => setAmount(e.target.value)}
                     />
                   </div>
-                  <div style={{ width: '7.5rem' }}>
-                    <SelectField
-                      label="Currency"
-                      value={currency}
-                      onChange={(e) => setCurrency(e.target.value)}
-                    >
-                      {CURRENCIES.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </SelectField>
+                  <CurrencyPicker currency={currency} onChange={setCurrency} />
+                </div>
+              ) : (
+                <div className="row" style={{ alignItems: 'flex-start', gap: 'var(--s3)' }}>
+                  <div style={{ flex: 1 }}>
+                    <MoneyField
+                      label="Only waive up to"
+                      currency={currency}
+                      placeholder="0.00"
+                      value={shippingCap}
+                      error={show(shippingCapError, shippingCap.length > 0)}
+                      hint="Leave empty to waive the whole delivery charge."
+                      onChange={(e) => setShippingCap(e.target.value)}
+                    />
                   </div>
+                  <CurrencyPicker currency={currency} onChange={setCurrency} />
                 </div>
               )}
             </div>
@@ -359,14 +424,14 @@ export default function DiscountNew() {
               </div>
 
               <h3 style={{ marginTop: 'var(--s3)', fontSize: 'var(--t-md)' }}>Type</h3>
-              <div className="muted">
-                {kind === 'percent' ? 'Percentage off the order' : 'Fixed amount off the order'}
-              </div>
+              <div className="muted">{kindTitle}</div>
 
               <h3 style={{ marginTop: 'var(--s3)', fontSize: 'var(--t-md)' }}>Details</h3>
               <ul className="summary">
                 <li>{valueLine}</li>
-                <li>Applies to the whole cart</li>
+                <li>
+                  {kind === 'free_shipping' ? 'Applies to the delivery charge' : 'Applies to the whole cart'}
+                </li>
                 <li>{startMs ? `Starts ${new Date(startMs).toLocaleString()}` : 'Active from today'}</li>
                 <li>{endMs ? `Ends ${new Date(endMs).toLocaleString()}` : 'No end date'}</li>
                 <li>{capped ? `Can be used ${capValue} times` : 'No usage limits'}</li>
@@ -379,9 +444,8 @@ export default function DiscountNew() {
             <div className="card__body stack stack--tight">
               <h3 style={{ fontSize: 'var(--t-md)' }}>Storefront</h3>
               <p className="muted" style={{ fontSize: 'var(--t-md)', lineHeight: 1.5 }}>
-                The code will be saved and counted, but checkout can’t use discount codes
-                yet, so the cart total won’t change. Nothing is wasted — as soon as that
-                is switched on, codes you have already made start working.
+                The code works at checkout as soon as it is active — the customer types it in
+                and the total comes down before they pay.
               </p>
             </div>
           </section>

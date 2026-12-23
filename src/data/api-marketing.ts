@@ -819,10 +819,11 @@ export interface BannerPatch extends Partial<BannerDraft> {
 export interface Discount {
   id: string;
   code: string;
-  kind: 'percent' | 'fixed_amount';
+  kind: 'percent' | 'fixed_amount' | 'free_shipping';
   percentBps: number | null;
   amountMinor: number | null;
   currency: string | null;
+  shippingCapMinor: number | null;
   status: 'active' | 'disabled';
   startsAt: number | null;
   endsAt: number | null;
