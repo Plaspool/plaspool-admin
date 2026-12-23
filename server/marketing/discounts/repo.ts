@@ -278,8 +278,6 @@ export async function createDiscount(
     draft.kind === 'free_shipping' && shippingCapMinor !== null
       ? (draft.currency ?? null)
       : null;
-  // A cap is a price, so it needs the currency `port.ts#refuse` judges against the cart's.
-  if (shippingCapMinor !== null && capCurrency === null) throw new BadRequestError('currency');
   const currency = draft.kind === 'fixed_amount' ? draft.currency : capCurrency;
 
   const id = newId(ID.discount);

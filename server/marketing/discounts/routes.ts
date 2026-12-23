@@ -146,7 +146,7 @@ const CommonFields = {
  * Contract #25 — "kind couplings" (spec §Database 9) AS A SHAPE RATHER THAN AS
  * A CHECK.
  *
- * A discriminated union makes both halves of the rule structural: the `percent`
+ * A discriminated union makes the wrong-kind half structural: the `percent`
  * branch requires `percentBps` and has no `amountMinor` or `currency` keys at
  * all, so `.strict()` refuses them, and the `fixed_amount` branch is the mirror.
  * Written as a `superRefine` over one wide object the second half is the half
@@ -186,12 +186,21 @@ const CreateDiscountBody = z.discriminatedUnion('kind', [
       kind: z.literal('free_shipping'),
       /** Absent means waive the whole delivery charge. */
       shippingCapMinor: SHIPPING_CAP_MINOR.optional(),
-      /** Needed with a cap, useless without one — `repo.ts#createDiscount` refuses
+      /** Needed with a cap, useless without one — the refinement below refuses
        *  the pairing, because `port.ts` judges it against the cart. */
       currency: CURRENCY.optional(),
     })
     .strict(),
-]);
+  /* The half no branch's `.strict()` can say, so it is a refinement — the
+   * `rules-schema.ts` arrangement for a cross-field pair, and not the wide
+   * object the argument above rejects: the branches still refuse each other. */
+]).refine(
+  (draft) =>
+    draft.kind !== 'free_shipping' ||
+    draft.shippingCapMinor === undefined ||
+    draft.currency !== undefined,
+  { message: 'currency', path: ['currency'] },
+);
 
 /**
  * ═══════════════════════════════════════════════════════════════════════════
