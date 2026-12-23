@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { TicketPercent } from 'lucide-react';
-import { moneyRefusalMessage, parseMajor } from '../../data/api-shop';
+import { moneyRefusalMessage, parseMajor, type MoneyParse } from '../../data/api-shop';
 import {
   CODE_PATTERN,
   discountsApi,
@@ -9,6 +9,7 @@ import {
   parsePercentToBps,
   parseWhen,
   randomCode,
+  SHIPPING_CAP_MINOR_MAX,
   type DiscountDraft,
 } from '../data/discounts';
 import { money } from '../lib/format';
@@ -58,6 +59,18 @@ function CurrencyPicker({
   );
 }
 
+/* An empty cap box means waive the whole delivery charge, so it is not an error. A
+   typed value the route would refuse is: `SHIPPING_CAP_MINOR` is `min(1).max(INT4_MAX)`,
+   and reading a zero as "no cap" would turn a slip into the larger giveaway. */
+function capRefusal(parsed: MoneyParse, currency: string): string | null {
+  if (!parsed.ok) return moneyRefusalMessage(parsed.reason, currency);
+  if (parsed.minor === 0)
+    return 'Enter an amount above zero, or leave the box empty to waive the whole delivery charge.';
+  if (parsed.minor > SHIPPING_CAP_MINOR_MAX)
+    return `That cap is too large — the most it can hold is ${money(SHIPPING_CAP_MINOR_MAX, currency)}.`;
+  return null;
+}
+
 export default function DiscountNew() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
@@ -103,18 +116,13 @@ export default function DiscountNew() {
       ? moneyRefusalMessage(parsedAmount.reason, currency)
       : null;
 
-  /* An empty box means waive the whole delivery charge, so it is not an error. A
-     typed zero is: `SHIPPING_CAP_MINOR` is `min(1)`, and reading "0" as "no cap"
-     would turn a slip into the larger giveaway. */
   const capTyped = kind === 'free_shipping' && shippingCap.trim() !== '';
   const parsedCap = kind === 'free_shipping' ? parseMajor(shippingCap, currency) : null;
-  const shippingCapError = capTyped
-    ? parsedCap && !parsedCap.ok
-      ? moneyRefusalMessage(parsedCap.reason, currency)
-      : parsedCap && parsedCap.minor === 0
-        ? 'Enter an amount above zero, or leave the box empty to waive the whole delivery charge.'
-        : null
-    : null;
+  const shippingCapError = capTyped && parsedCap ? capRefusal(parsedCap, currency) : null;
+  const capMinor =
+    capTyped && parsedCap && parsedCap.ok && shippingCapError === null
+      ? parsedCap.minor
+      : null;
 
   const startMs = parseWhen(startsAt);
   const endMs = parseWhen(endsAt);
@@ -151,7 +159,6 @@ export default function DiscountNew() {
       return { ...common, kind: 'percent', percentBps: bps! };
     }
     if (kind === 'free_shipping') {
-      const capMinor = capTyped && parsedCap && parsedCap.ok ? parsedCap.minor : null;
       if (capMinor === null) return { ...common, kind: 'free_shipping' };
       return {
         ...common,
@@ -197,9 +204,11 @@ export default function DiscountNew() {
         ? `${(bps / 100).toFixed(bps % 100 === 0 ? 0 : 2)}% off the order`
         : 'Percentage not set'
       : kind === 'free_shipping'
-        ? capTyped && parsedCap && parsedCap.ok
-          ? `${money(parsedCap.minor, currency)} off delivery`
-          : 'Whole delivery charge waived'
+        ? shippingCap.trim() === ''
+          ? 'Free delivery on the order'
+          : capMinor !== null
+            ? `Up to ${money(capMinor, currency)} off delivery`
+            : 'Delivery cap not set'
         : parsedAmount && parsedAmount.ok
           ? `${money(parsedAmount.minor, currency)} off the order`
           : 'Amount not set';
@@ -334,7 +343,7 @@ export default function DiscountNew() {
                 <div className="row" style={{ alignItems: 'flex-start', gap: 'var(--s3)' }}>
                   <div style={{ flex: 1 }}>
                     <MoneyField
-                      label="Only waive up to"
+                      label="Only waive up to (optional)"
                       currency={currency}
                       placeholder="0.00"
                       value={shippingCap}

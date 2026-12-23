@@ -62,13 +62,7 @@ export interface FixedDraft {
 export interface FreeShippingDraft {
   kind: 'free_shipping';
   code: string;
-  /** Minor units of delivery this code caps its waiver at. ABSENT means waive
-   *  the whole charge, which is why it is optional rather than nullable: the
-   *  route's `.strict()` branch has no `shippingCapMinor` key at all when unset,
-   *  and the column's `> 0` check refuses a zero. */
   shippingCapMinor?: number;
-  /** Required beside a cap, meaningless without one — so the form sends the
-   *  pair or neither, and an uncapped code stores no currency. */
   currency?: string;
   startsAt?: number | null;
   endsAt?: number | null;
@@ -116,6 +110,11 @@ export const discountsApi = {
  *  alphanumerics, hyphens and underscores. Mirrored from the route so the form
  *  can refuse locally instead of round-tripping to a 400. */
 export const CODE_PATTERN = /^[A-Z0-9][A-Z0-9_-]{2,31}$/;
+
+/** The route's `SHIPPING_CAP_MINOR` upper bound (`INT4_MAX` in
+ *  `server/marketing/discounts/routes.ts`), mirrored so an over-cap entry gets a
+ *  sentence instead of a 400. */
+export const SHIPPING_CAP_MINOR_MAX = 2_147_483_647;
 
 export function normaliseCode(input: string): string {
   return input.trim().toUpperCase();
