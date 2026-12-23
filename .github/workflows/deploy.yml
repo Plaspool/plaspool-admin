@@ -35,7 +35,7 @@ jobs:
 
       - run: npm ci
 
-      - name: Run Postgres migrations
+      - name: Verify Postgres migrations are applied
         shell: bash
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
@@ -52,7 +52,7 @@ jobs:
             echo "SESSION_SECRET secret is not set for ${DEPLOY_ENV}" >&2
             exit 1
           fi
-          npm run db:migrate
+          npm run db:preflight
 
       - name: Build admin
         env:
