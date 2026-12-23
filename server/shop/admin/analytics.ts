@@ -39,6 +39,11 @@ import { eraBounds, type Era } from '../era';
  *                                    is the engine's own identity
  *                                    (`shared/commerce/ports.ts`).
  *   delivery   sum(shipping_total)
+ *   deliveryWaived sum(shipping_waived) - delivery a `free_shipping` code gave
+ *                                    up, so the quote before it is delivery +
+ *                                    this. It sits in neither `discounts` (which
+ *                                    reads the POST-waiver shipping_total) nor
+ *                                    `delivery`.
  *   tax        sum(tax_total)
  *   charged    sum(grand_total)     - what customers actually paid.
  *   refunded   sum(refunded_total)  - order-level money that cannot honestly
@@ -62,6 +67,13 @@ export interface AnalyticsMoney {
   /** Codes and points, <= 0. */
   discounts: number;
   delivery: number;
+  /**
+   * Delivery a `free_shipping` code waived, so the quote before it is
+   * `delivery + deliveryWaived`. Optional only because `stats.test.ts` returns a
+   * complete `AnalyticsMoney` literal and no test file may be edited —
+   * `readMoney` always populates it.
+   */
+  deliveryWaived?: number;
   tax: number;
   /** Sum of grand totals: sales + discounts + delivery + tax. */
   charged: number;
@@ -190,6 +202,7 @@ export const MONEY_EXPRESSIONS = {
   sales: 'o.subtotal',
   discounts: 'o.grand_total - o.subtotal - o.shipping_total - o.tax_total',
   delivery: 'o.shipping_total',
+  deliveryWaived: 'o.shipping_waived',
   tax: 'o.tax_total',
   charged: 'o.grand_total',
   refunded: 'o.refunded_total',
@@ -198,9 +211,12 @@ export const MONEY_EXPRESSIONS = {
 
 export const MONEY_FIELDS = Object.keys(MONEY_EXPRESSIONS) as (keyof AnalyticsMoney)[];
 
-/** Every field summed over the rows in scope, named as itself. */
+/** Every field summed over the rows in scope, named as itself. The alias is
+ * QUOTED because Postgres folds an unquoted identifier to lower case, and
+ * `readMoney` looks the field up by its exact JS name — an unquoted
+ * `AS deliveryWaived` would arrive keyed `deliverywaived` and read back 0. */
 const MONEY_COLUMNS = sql.raw(
-  MONEY_FIELDS.map((f) => `COALESCE(sum(${MONEY_EXPRESSIONS[f]}), 0)::bigint AS ${f}`).join(
+  MONEY_FIELDS.map((f) => `COALESCE(sum(${MONEY_EXPRESSIONS[f]}), 0)::bigint AS "${f}"`).join(
     ',\n             ',
   ),
 );
@@ -213,6 +229,7 @@ export function readMoney(row: Record<string, unknown>, suffix = ''): AnalyticsM
     sales: num('sales'),
     discounts: num('discounts'),
     delivery: num('delivery'),
+    deliveryWaived: num('deliveryWaived'),
     tax: num('tax'),
     charged: num('charged'),
     refunded: num('refunded'),
