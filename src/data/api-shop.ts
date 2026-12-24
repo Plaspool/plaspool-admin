@@ -668,7 +668,15 @@ export interface ShopOrderLine {
 
 export type FulfillmentStatus = 'pending' | 'shipped' | 'delivered' | 'cancelled';
 
-export type CourierProviderId = 'manual' | 'fez' | 'terminal';
+/**
+ * `manual` plus every courier the server knows. Mirrors `ProviderId` in
+ * `server/shop/logistics/port.ts`, and the assertion in `service.ts` is what
+ * keeps the two lists the same length — a courier added on the server but not
+ * here fails a typecheck rather than rendering as nothing.
+ */
+export type CourierProviderId = 'manual' | 'fez' | 'terminal' | 'travella';
+/** The couriers that can actually CARRY a parcel — everything except `manual`. */
+export type CourierActiveId = Exclude<CourierProviderId, 'manual'>;
 export type CourierState =
   | 'draft' | 'booked' | 'picked_up' | 'in_transit' | 'delivered'
   | 'returned' | 'cancelled' | 'failed' | 'unknown';
@@ -685,7 +693,7 @@ export interface ShopFulfillment {
   revision: number;
   lines: { id: string; orderLineId: string; qty: number }[];
   /** Courier booking (migration 0980) — all absent on responses from before couriers shipped; read as null. */
-  provider?: Exclude<CourierProviderId, 'manual'> | null;
+  provider?: CourierActiveId | null;
   providerRef?: string | null;
   providerStatus?: string | null;
   courierState?: CourierState | null;
@@ -767,11 +775,18 @@ export interface ShopCourierProviderStatus {
    * parcels and can never hear what happened to them.
    */
   webhookReady: boolean;
-  environment: 'sandbox' | 'live';
+  /**
+   * `unknown` is a real answer, not a placeholder. Travella's sandbox is a
+   * property of the KEY rather than of the base URL, so on a settings read
+   * there is nothing to classify — only a live `GET /wallet` says which mode a
+   * key is in. Both existing couriers can always answer, so `unknown` is only
+   * ever rendered for the third one.
+   */
+  environment: 'sandbox' | 'live' | 'unknown';
   webhookUrl: string;
 }
 export interface ShopCourierWebhookRow {
-  id: string; provider: 'fez' | 'terminal'; providerRef: string | null; rawStatus: string | null;
+  id: string; provider: CourierActiveId; providerRef: string | null; rawStatus: string | null;
   verified: boolean; applied: 'applied' | 'ignored' | 'unmatched' | 'rejected'; receivedAt: number;
 }
 export interface ShopCourierSettings {
@@ -781,7 +796,13 @@ export interface ShopCourierSettings {
   revision: number;
   /** Rides along on every settings read (`settingsView` in the courier routes); tolerated, not yet shown. */
   updatedAt: number;
-  providers: { fez: ShopCourierProviderStatus; terminal: ShopCourierProviderStatus };
+  /**
+   * A `Record` over the union rather than two named keys, so the settings screen
+   * cannot render a courier list shorter than the server's. `Object.entries` of
+   * this is the webhook loop, and a courier the server reports but this type
+   * never mentioned used to be invisible here permanently.
+   */
+  providers: Record<CourierActiveId, ShopCourierProviderStatus>;
   variantsMissingWeight: number;
   variantsTotal: number;
   recentWebhooks: ShopCourierWebhookRow[];
@@ -837,7 +858,7 @@ export interface ShopCourierOption {
 }
 export interface ShopCourierMissingWeight { orderLineId: string; variantId: string; sku: string; title: string }
 export interface ShopCourierQuote {
-  provider: 'fez' | 'terminal';
+  provider: CourierActiveId;
   providerLabel: string;
   weightKg: number;
   quoteRef: string | null;
@@ -877,17 +898,19 @@ export interface ShopCourierRefresh {
  * ═══════════════════════════════════════════════════════════════════════════
  */
 export type ShopCourierDiagnosticRequest =
-  | { check: 'connection'; provider: 'fez' | 'terminal' }
+  | { check: 'connection'; provider: CourierActiveId }
   | {
       check: 'quote';
-      provider: 'fez' | 'terminal';
+      /** TRAVELLA CHARGES ₦100 FOR THIS ONE, on success. `charge` in the answer
+       *  says so after the fact; the copy on the button says it before. */
+      provider: CourierActiveId;
       /** A made-up destination. No name and no phone: this check is about an ADDRESS —
        *  the recipient is synthesised on the server from the shop's own ship-from. */
       to: { line1: string; city: string; region: string; postalCode?: string };
       /** Defaults to 1000 g on the server. */
       weightGrams?: number;
       }
-  | { check: 'webhook_self_test'; provider: 'fez' | 'terminal' }
+  | { check: 'webhook_self_test'; provider: CourierActiveId }
   | { check: 'provider_simulate'; provider: 'terminal'; shipmentId: string };
 
 /**
@@ -2556,7 +2579,7 @@ export const shopApi = {
     });
   },
 
-  async registerCourierWebhook(provider: 'fez' | 'terminal'): Promise<void> {
+  async registerCourierWebhook(provider: CourierActiveId): Promise<void> {
     await shopFetch<{ ok: boolean }>(`${BASE}/logistics/webhooks/register`, {
       method: 'POST',
       body: { provider },

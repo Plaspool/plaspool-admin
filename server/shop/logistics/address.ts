@@ -140,6 +140,13 @@ export function zipFor(postalCode: string | null, region: string): string {
   return CAPITAL_ZIP[region.trim().toLowerCase()] ?? '100001';
 }
 
-export function oneLine(a: { line1: string; line2: string | null; city: string }): string {
+/**
+ * Optional as well as nullable, because the two spellings of "no second line"
+ * meet here: `ParcelInput.to.line2` is `string | null` while `ShipFrom.line2` is
+ * `line2?: string`. The body below already treats both as absent, and a caller
+ * holding the ship-from should not have to normalise an address to satisfy a
+ * signature that only ever filters empty strings out.
+ */
+export function oneLine(a: { line1: string; line2?: string | null; city: string }): string {
   return [a.line1, a.line2, a.city].filter((p) => p && p.trim() !== '').join(', ');
 }

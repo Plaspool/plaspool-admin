@@ -432,11 +432,18 @@ const PLACES_SOURCE = '/api/public/shop/delivery-places';
  * carries `cities: null`. `manual` is not a courier at all. Only Terminal
  * refuses an unrecognised city, and only for Terminal is it honest to make a
  * shopper choose from a list.
+ *
+ * TRAVELLA ENFORCES LESS THAN FEZ, which is the finding rather than an
+ * assumption: measured 2026-12-17, a quote with `deliveryState: "Atlantis"`
+ * returned 201 and a price (`pricingSource: "fallback"`). It publishes no place
+ * list at all — there is no such endpoint — so there is nothing to offer a
+ * shopper to choose from even if we wanted to.
  */
 const VALIDATES_CITY: Record<ProviderSetting, boolean> = {
   manual: false,
   fez: false,
   terminal: true,
+  travella: false,
 };
 
 /**

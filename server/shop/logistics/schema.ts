@@ -1,6 +1,8 @@
 import { sql } from 'drizzle-orm';
 import { bigint, boolean, check, index, integer, jsonb, pgTable, primaryKey, text, uuid } from 'drizzle-orm/pg-core';
 import { users } from '../../db/schema';
+import { PROVIDER_IDS, SETTINGS_PROVIDER_IDS } from './port';
+import type { ProviderId, SettingsProvider } from './port';
 
 /**
  * The three tables the delivery-courier subsystem owns (migrations 0980, 1000).
@@ -56,11 +58,27 @@ export interface PackagingJson {
 }
 
 /**
+ * A CHECK's value list, spelled FROM THE UNION rather than by hand.
+ *
+ * The three `IN ('fez', 'terminal')` below used to be literals, which is the DDL
+ * twin of every other two-member branch in this subsystem: a third courier would
+ * have declared fine and then had its webhook row refused by a constraint nobody
+ * remembered. `schema-parity.test.ts` compares CHECK *names* against
+ * `pg_constraint`, so the expression here is free to follow the code — and the
+ * migration that created the constraint is the thing that must agree, which
+ * `schema.test.ts` proves by inserting a real `travella` row.
+ *
+ * NOT parameterised, deliberately: a CHECK clause cannot bind, and these are
+ * identifiers from a source file rather than anything a caller sent.
+ */
+const valueList = (values: readonly string[]) => sql.raw(values.map((v) => `'${v}'`).join(', '));
+
+/**
  * Which courier is switched on, where we ship from, and what we ship in.
  *
  * `provider` IS THE FEATURE FLAG. One column with one value, CHECK-pinned to
- * `manual` / `fez` / `terminal`, so two couriers cannot be live at once by
- * construction rather than by a rule somebody has to remember.
+ * `manual` plus every courier in `ProviderId`, so two couriers cannot be live at
+ * once by construction rather than by a rule somebody has to remember.
  */
 export const shopLogisticsSettings = pgTable(
   'shop_logistics_settings',
@@ -69,9 +87,9 @@ export const shopLogisticsSettings = pgTable(
      *  is one configuration, and a route that could name another is a route
      *  that could find a second answer. */
     id: text('id').primaryKey(),
-    provider: text('provider').$type<'manual' | 'fez' | 'terminal'>().notNull().default('manual'),
-    /** NULL until an operator fills it in. Required before Terminal may be
-     *  switched on (Fez collects from an address held in their own portal). */
+    provider: text('provider').$type<SettingsProvider>().notNull().default('manual'),
+    /** NULL until an operator fills it in. Required before a courier that
+     *  quotes FROM it may be switched on — see `NEEDS_SHIP_FROM` in `port.ts`. */
     shipFrom: jsonb('ship_from').$type<ShipFromJson>(),
     packaging: jsonb('packaging')
       .$type<PackagingJson>()
@@ -96,7 +114,7 @@ export const shopLogisticsSettings = pgTable(
     check('shop_logistics_settings_id_ck', sql`${t.id} = 'main'`),
     check(
       'shop_logistics_settings_provider_ck',
-      sql`${t.provider} IN ('manual', 'fez', 'terminal')`,
+      sql`${t.provider} IN (${valueList(SETTINGS_PROVIDER_IDS)})`,
     ),
     check('shop_logistics_settings_revision_ck', sql`${t.revision} > 0`),
     /* jsonb holds a scalar or an array just as happily as an object, and every
@@ -121,7 +139,7 @@ export const shopLogisticsWebhooks = pgTable(
   'shop_logistics_webhooks',
   {
     id: text('id').primaryKey(),
-    provider: text('provider').$type<'fez' | 'terminal'>().notNull(),
+    provider: text('provider').$type<ProviderId>().notNull(),
     /** What the payload named, which may match no parcel at all — hence
      *  `unmatched` below, and hence no foreign key. */
     providerRef: text('provider_ref'),
@@ -134,7 +152,7 @@ export const shopLogisticsWebhooks = pgTable(
     receivedAt: bigint('received_at', { mode: 'number' }).notNull(),
   },
   (t) => [
-    check('shop_logistics_webhooks_provider_ck', sql`${t.provider} IN ('fez', 'terminal')`),
+    check('shop_logistics_webhooks_provider_ck', sql`${t.provider} IN (${valueList(PROVIDER_IDS)})`),
     check(
       'shop_logistics_webhooks_applied_ck',
       sql`${t.applied} IN ('applied', 'ignored', 'unmatched', 'rejected')`,
@@ -200,7 +218,7 @@ export interface ExportWeightJson {
 export const shopLogisticsPlaces = pgTable(
   'shop_logistics_places',
   {
-    provider: text('provider').$type<'fez' | 'terminal'>().notNull(),
+    provider: text('provider').$type<ProviderId>().notNull(),
     /** ISO-3166 alpha-2, upper-case, pinned by a CHECK. Nothing here is
      *  Nigeria-only by construction. */
     country: text('country').notNull(),
@@ -216,7 +234,7 @@ export const shopLogisticsPlaces = pgTable(
   },
   (t) => [
     primaryKey({ name: 'shop_logistics_places_pk', columns: [t.provider, t.country] }),
-    check('shop_logistics_places_provider_ck', sql`${t.provider} IN ('fez', 'terminal')`),
+    check('shop_logistics_places_provider_ck', sql`${t.provider} IN (${valueList(PROVIDER_IDS)})`),
     check('shop_logistics_places_country_ck', sql`${t.country} ~ '^[A-Z]{2}$'`),
     check('shop_logistics_places_regions_ck', sql`jsonb_typeof(${t.regions}) = 'array'`),
     check(
@@ -237,7 +255,7 @@ export const shopLogisticsPlaces = pgTable(
 export const shopLogisticsExports = pgTable(
   'shop_logistics_exports',
   {
-    provider: text('provider').$type<'fez' | 'terminal'>().notNull(),
+    provider: text('provider').$type<ProviderId>().notNull(),
     /** `[{ id, name, place, countryCodes, minKg, maxKg }]`. A row is a country
      *  AND a weight bracket — "Ghana(0-2kg)" — so heavier parcels to the same
      *  country are different rows with different ids. */
@@ -249,7 +267,7 @@ export const shopLogisticsExports = pgTable(
   },
   (t) => [
     primaryKey({ name: 'shop_logistics_exports_pk', columns: [t.provider] }),
-    check('shop_logistics_exports_provider_ck', sql`${t.provider} IN ('fez', 'terminal')`),
+    check('shop_logistics_exports_provider_ck', sql`${t.provider} IN (${valueList(PROVIDER_IDS)})`),
     check('shop_logistics_exports_destinations_ck', sql`jsonb_typeof(${t.destinations}) = 'array'`),
     check('shop_logistics_exports_weights_ck', sql`jsonb_typeof(${t.weights}) = 'array'`),
     check('shop_logistics_exports_fetched_at_ck', sql`${t.fetchedAt} > 0`),

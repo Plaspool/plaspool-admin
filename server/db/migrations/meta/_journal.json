@@ -603,6 +603,13 @@
                         "when":  1786600006020,
                         "tag":  "1440_shipping_matching",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  86,
+                        "version":  "7",
+                        "when":  1798123300677,
+                        "tag":  "1460_travella_provider",
+                        "breakpoints":  true
                     }
                 ]
 }

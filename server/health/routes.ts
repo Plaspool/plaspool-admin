@@ -118,6 +118,15 @@ const OPTIONAL = new Set([
   'cron',
   'bridge',
   'push',
+  /* TRAVELLA IS OPTIONAL, and deliberately the opposite of Fez's line above.
+     Fez carries REAL PARCELS today, so its silence is a finding; Travella carries
+     none until staging has run a booking through it, and a courier still being
+     tried must not be able to make the whole admin read unhealthy. A required
+     probe for an integration that is not load-bearing is how a staging box
+     becomes the thing people stop trusting on the page.
+
+     Moving it out of here is the go-live decision, not a detail. */
+  'travella',
 ]);
 
 interface Ctx {
@@ -369,7 +378,14 @@ async function checkCourier(
   providers?: (id: ProviderId) => LogisticsProvider | null,
 ): Promise<CheckResult> {
   const env = logisticsEnv();
-  const configured = id === 'fez' ? Boolean(env.fez) : Boolean(env.terminal);
+  /* BY KEY, NOT BY BRANCH. `LogisticsEnv` carries one field per courier and
+     `id` is a `ProviderId`, so this line is what makes the two stay together: a
+     courier added to the union without an env half stops compiling HERE instead of
+     being judged by somebody else's credential. The version two lines above read
+     `id === 'fez' ? Boolean(env.fez) : Boolean(env.terminal)`, which meant a third
+     courier was reporting on `TERMINAL_SECRET_KEY` — a green Travella row on a
+     deployment with no Travella at all. */
+  const configured = Boolean(env[id]);
   if (!configured) return { status: 'not_configured', healthy: false };
 
   const adapter = providers ? providers(id) : resolveLogisticsDeps().providerFor(id);
@@ -618,6 +634,7 @@ const SECRET_NAMES: Record<string, readonly string[]> = {
   flutterwave: ['FLUTTERWAVE_SECRET_KEY', 'FLUTTERWAVE_WEBHOOK_HASH'],
   fez: ['FEZ_USER_ID', 'FEZ_PASSWORD', 'FEZ_SECRET_KEY'],
   terminal: ['TERMINAL_SECRET_KEY'],
+  travella: ['TRAVELLA_API_KEY', 'TRAVELLA_WEBHOOK_SECRET'],
   mail: ['RESEND_API_KEY', 'MAIL_FROM'],
   clerk: ['CLERK_SECRET_KEY'],
   r2: ['R2_ACCOUNT_ID', 'R2_BUCKET', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'],
@@ -648,6 +665,17 @@ async function build(c: Ctx, deps: HealthDeps): Promise<ServiceReport[]> {
     ['flutterwave', checkFlutterwave],
     ['fez', () => checkCourier('fez', 'Fez Delivery', 'POST /order/cost', 'FEZ_USER_ID and FEZ_PASSWORD are not both set', deps.providers)],
     ['terminal', () => checkCourier('terminal', 'Terminal Africa', 'GET /webhooks', 'TERMINAL_SECRET_KEY is not set', deps.providers)],
+    /* REQUIRED: FALSE — it is in `OPTIONAL` below, so a Travella outage reddens this
+       line without turning the whole page red. That is the correct setting for a
+       courier nothing has shipped on yet, and it is the lesson the courier incident
+       in this file's header records: a probe added as required makes a third
+       party's bad afternoon an alarm for the whole admin.
+
+       `GET /wallet` is the probe rather than `GET /profile` because it is free and
+       answers `mode`, which is the one thing about a Travella key nobody can learn
+       any other way — its base URL is the same in both modes and the key carries no
+       prefix. */
+    ['travella', () => checkCourier('travella', 'Travella', 'GET /wallet', 'TRAVELLA_API_KEY is not set', deps.providers)],
     ['mail', checkMail],
     ['clerk', checkClerk],
     ['r2', (x) => checkR2(x, deps)],

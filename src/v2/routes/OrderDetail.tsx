@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useLocation, useParams, Link } from 'react-router-dom';
-import { Ban, Check, CreditCard, Download, PackageCheck, Pencil, Receipt, Truck, Undo2 } from 'lucide-react';
+import { Ban, Check, CreditCard, Download, PackageCheck, Pencil, Receipt, RefreshCw, Truck, Unlink, Undo2 } from 'lucide-react';
 import {
   moneyRefusalMessage,
   parseRefund,
@@ -31,13 +31,13 @@ import { Card } from '../ui/Card';
 import { Defs, type DefRow } from '../ui/Defs';
 import { Checkbox, MoneyField, Radio, TextField } from '../ui/Field';
 import { BoxFillModal } from './BoxFillModal';
-import { MenuItem, MenuItemLink, MenuSeparator } from '../ui/Menu';
+import { Menu, MenuItem, MenuItemLink, MenuSeparator } from '../ui/Menu';
 import { Modal } from '../ui/Modal';
 import { Timeline, type TimelineEvent } from '../ui/Timeline';
 import { useToast } from '../ui/Toast';
 import { CourierDialog, describeCourierError } from './CourierDialog';
 import { CombineShippingModal } from './CombineShippingModal';
-import { COURIER_COPY, canBook, courierStateBadge } from './courier-copy';
+import { COURIER_COPY, PROVIDER_LABEL, canBook, courierStateBadge } from './courier-copy';
 import {
   dayLabel,
   diffSnapshots,
@@ -273,6 +273,28 @@ function describeCancelError(cause: unknown): string {
   return describeRefundError(cause);
 }
 
+/** The answer this screen falls back to whenever the courier question could not
+ *  be read — and the shape of a shop that books nothing through an API. */
+const BY_HAND: ShopCourierProvider = { provider: 'manual', label: PROVIDER_LABEL.manual };
+
+/**
+ * THE COURIER NAME, MADE SAFE BEFORE IT REACHES A BUTTON.
+ *
+ * `label` is the server's own, read out of a map keyed on the provider list that
+ * build ships with. When the database holds a courier the code does not know — a
+ * rollback, or a switch-on that ran ahead of a release — that map answers
+ * `undefined`, and this screen printed "Book with undefined" beside a settings
+ * page that threw on the same missing key.
+ *
+ * The local copy is the fallback and the raw id the last resort, so the name on
+ * the button is either a courier or the word the database used for it. Never the
+ * word `undefined`, shown to somebody holding a parcel.
+ */
+function readCourierProvider(value: ShopCourierProvider): ShopCourierProvider {
+  const known = (PROVIDER_LABEL as Partial<Record<string, string>>)[value.provider];
+  return { provider: value.provider, label: known ?? value.label ?? value.provider };
+}
+
 export default function OrderDetail() {
   const { id } = useParams<{ id: string }>();
   const toast = useToast();
@@ -286,13 +308,13 @@ export default function OrderDetail() {
      order must never fail to load because the courier question could not be
      answered: anything but a clean answer reads as By hand, which is the
      screen exactly as it was before couriers existed. */
-  const [courier, setCourier] = useState<ShopCourierProvider>({ provider: 'manual', label: 'By hand' });
+  const [courier, setCourier] = useState<ShopCourierProvider>(BY_HAND);
   useEffect(() => {
     const controller = new AbortController();
     shopApi
       .getCourierProvider(controller.signal)
-      .then((c) => setCourier(c))
-      .catch(() => setCourier({ provider: 'manual', label: 'By hand' }));
+      .then((c) => setCourier(readCourierProvider(c)))
+      .catch(() => setCourier(BY_HAND));
     return () => controller.abort();
   }, [id]);
 
@@ -1193,11 +1215,16 @@ export default function OrderDetail() {
           }}
         />
       ) : null}
-      {courierDialog ? (
+      {courierDialog && courier.provider !== 'manual' ? (
         <CourierDialog
           parcel={courierDialog.parcel}
           index={courierDialog.index}
           order={order}
+          /* Narrowed at the door rather than guessed downstream: a refusal from
+             a courier has to name THAT courier's variables, and `manual` never
+             reaches this dialog at all — so the branch that drops it out is the
+             one that also drops the booking buttons. */
+          provider={courier.provider}
           providerLabel={courier.label}
           onClose={() => setCourierDialog(null)}
           onBooked={() => {
@@ -1546,6 +1573,30 @@ function FulfilmentRow({
   const costMinor = fulfillment.providerCostMinor ?? group?.providerCostMinor ?? null;
   const P = COURIER_COPY.parcel;
 
+  /* ── ONE move on the surface, the rest behind "More actions" ────────────
+     A single pending parcel can legally offer seven — book, refresh, call the
+     courier off, ship by hand, fix tracking, ungroup, cancel — and side by side
+     they overflowed the card. The row now works the way the page header does:
+     the move this parcel is waiting on stays visible, everything else is one
+     click away and nothing is dropped. */
+  const showRefresh =
+    fulfillment.status === 'shipped'
+      ? Boolean(fulfillment.provider)
+      : courierOn && !bookable && state !== null && state !== 'draft';
+  const showCancelCourier =
+    fulfillment.status === 'pending' && courierOn && !bookable && state === 'booked';
+  /* Whether the menu holds anything of its own. A shipped parcel with no courier
+     behind it has exactly one move, and an empty trigger is worse than none. */
+  const hasMenu = fulfillment.status === 'pending' || showRefresh || showCancelCourier;
+  const primary =
+    fulfillment.status === 'shipped'
+      ? 'deliver'
+      : bookable
+        ? 'book'
+        : showRefresh
+          ? 'refresh'
+          : 'ship';
+
   /** Ask the courier where the parcel is, or call the booking off. Both
    *  answer with the parcel, and both re-read the order rather than patching
    *  the row from here: a refresh can also SHIP or DELIVER it server-side.
@@ -1573,7 +1624,7 @@ function FulfilmentRow({
       }
       onChanged(false);
     } catch (cause) {
-      toast.show(describeCourierError(cause, courier.label), 'critical');
+      toast.show(describeCourierError(cause, courier.label, fulfillment.provider ?? null), 'critical');
     } finally {
       setBusy(null);
     }
@@ -1693,63 +1744,113 @@ function FulfilmentRow({
           </div>
         ) : null}
       </div>
-      <div className="row" style={{ gap: 'var(--s2)' }}>
-        {fulfillment.status === 'pending' ? (
-          <>
-            {bookable ? (
-              <Button tone="primary" onClick={onBook}>
-                {state === 'cancelled' || state === 'failed' || state === 'returned'
-                  ? P.bookAgain
-                  : P.book(courier.label)}
-              </Button>
-            ) : null}
-            {courierOn && !bookable && state === 'booked' ? (
-              <>
-                <Button busy={busy === 'refresh'} onClick={() => void courierAction('refresh')}>
-                  {P.refresh}
-                </Button>
-                <Button tone="plain" busy={busy === 'cancel'} onClick={() => void courierAction('cancel')}>
-                  {P.cancelCourier}
-                </Button>
-              </>
-            ) : null}
-            {/* Picked up, on its way, delivered by the courier while the parcel
-                row still says pending: nothing to cancel, everything to re-ask. */}
-            {courierOn && !bookable && state !== null && state !== 'booked' && state !== 'draft' ? (
-              <Button busy={busy === 'refresh'} onClick={() => void courierAction('refresh')}>
-                {P.refresh}
-              </Button>
-            ) : null}
-            {/* Still reachable with a courier on: a pickup nobody webhooked, a
-                parcel somebody carried themselves. */}
-            <Button tone={courierOn ? 'plain' : 'default'} onClick={onShip}>
-              {courierOn ? P.shipByHand : 'Mark shipped'}
-            </Button>
-            <Button tone="plain" onClick={onEditTracking}>
-              Edit tracking
-            </Button>
-            {group && rebookable ? (
-              <Button tone="plain" busy={busy === 'ungroup'} onClick={() => void ungroup()}>
-                {P.ungroup}
-              </Button>
-            ) : null}
-            <Button tone="plain" busy={busy === 'cancelled'} onClick={() => void move('cancelled')}>
-              Cancel parcel
-            </Button>
-          </>
-        ) : fulfillment.status === 'shipped' ? (
-          <>
-            {fulfillment.provider ? (
-              <Button tone="plain" busy={busy === 'refresh'} onClick={() => void courierAction('refresh')}>
-                {P.refresh}
-              </Button>
-            ) : null}
+      {fulfillment.status === 'pending' || fulfillment.status === 'shipped' ? (
+        <div
+          className="row"
+          style={{ gap: 'var(--s2)', flexWrap: 'wrap', justifyContent: 'flex-end' }}
+        >
+          {hasMenu ? (
+            <Menu label="More actions">
+              {(close) => (
+                <>
+                  {fulfillment.status === 'pending' && primary !== 'ship' ? (
+                    /* Still reachable with a courier on: a pickup nobody
+                       webhooked, a parcel somebody carried themselves. */
+                    <MenuItem
+                      icon={<Truck aria-hidden="true" />}
+                      onSelect={() => {
+                        close();
+                        onShip();
+                      }}
+                    >
+                      {courierOn ? P.shipByHand : 'Mark shipped'}
+                    </MenuItem>
+                  ) : null}
+                  {fulfillment.status === 'pending' ? (
+                    <MenuItem
+                      icon={<Pencil aria-hidden="true" />}
+                      onSelect={() => {
+                        close();
+                        onEditTracking();
+                      }}
+                    >
+                      Edit tracking
+                    </MenuItem>
+                  ) : null}
+                  {/* Picked up, on its way, delivered by the courier while the
+                      parcel row still says pending: nothing to cancel, everything
+                      to re-ask. */}
+                  {showRefresh && primary !== 'refresh' ? (
+                    <MenuItem
+                      icon={<RefreshCw aria-hidden="true" />}
+                      onSelect={() => {
+                        close();
+                        void courierAction('refresh');
+                      }}
+                    >
+                      {P.refresh}
+                    </MenuItem>
+                  ) : null}
+                  {showCancelCourier ? (
+                    <MenuItem
+                      icon={<Ban aria-hidden="true" />}
+                      onSelect={() => {
+                        close();
+                        void courierAction('cancel');
+                      }}
+                    >
+                      {P.cancelCourier}
+                    </MenuItem>
+                  ) : null}
+                  {fulfillment.status === 'pending' && group && rebookable ? (
+                    <MenuItem
+                      icon={<Unlink aria-hidden="true" />}
+                      onSelect={() => {
+                        close();
+                        void ungroup();
+                      }}
+                    >
+                      {P.ungroup}
+                    </MenuItem>
+                  ) : null}
+                  {fulfillment.status === 'pending' ? (
+                    <>
+                      <MenuSeparator />
+                      <MenuItem
+                        critical
+                        icon={<Ban aria-hidden="true" />}
+                        onSelect={() => {
+                          close();
+                          void move('cancelled');
+                        }}
+                      >
+                        Cancel parcel
+                      </MenuItem>
+                    </>
+                  ) : null}
+                </>
+              )}
+            </Menu>
+          ) : null}
+          {fulfillment.status === 'shipped' ? (
             <Button busy={busy === 'delivered'} onClick={() => void move('delivered')}>
               Mark delivered
             </Button>
-          </>
-        ) : null}
-      </div>
+          ) : primary === 'book' ? (
+            <Button tone="primary" onClick={onBook}>
+              {state === 'cancelled' || state === 'failed' || state === 'returned'
+                ? P.bookAgain
+                : P.book(courier.label)}
+            </Button>
+          ) : primary === 'refresh' ? (
+            <Button busy={busy === 'refresh'} onClick={() => void courierAction('refresh')}>
+              {P.refresh}
+            </Button>
+          ) : (
+            <Button onClick={onShip}>Mark shipped</Button>
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }
