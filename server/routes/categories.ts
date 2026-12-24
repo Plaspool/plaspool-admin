@@ -14,6 +14,7 @@ import {
   renameCategory,
 } from '../repo/categories';
 import { MAX_CATEGORY_BYTES } from '../../shared/validate';
+import { revalidateBlog } from '../shop/catalog/revalidate';
 import { currentDb } from '../app-env';
 import type { AppEnv } from '../app-env';
 
@@ -164,6 +165,7 @@ routes.get('/categories', requireAuth(), async (c) => {
 routes.post('/categories', requireAuth(), async (c) => {
   const { name } = await readJson(c, CategoryBody);
   const category = await createCategory(currentDb(c), normaliseCategoryName(name, 'name'));
+  revalidateBlog();
   return c.json({ category }, 201);
 });
 
@@ -178,7 +180,9 @@ routes.post('/categories', requireAuth(), async (c) => {
 routes.patch('/categories/:id', requireAuth(), async (c) => {
   const id = categoryId(c);
   const { name } = await readJson(c, CategoryBody);
-  return c.json(await renameCategory(currentDb(c), id, normaliseCategoryName(name, 'name')));
+  const result = await renameCategory(currentDb(c), id, normaliseCategoryName(name, 'name'));
+  revalidateBlog();
+  return c.json(result);
 });
 
 /**
@@ -188,5 +192,7 @@ routes.patch('/categories/:id', requireAuth(), async (c) => {
 routes.delete('/categories/:id', requireAdmin(), async (c) => {
   const id = categoryId(c);
   const { reassign } = readQuery(c, DeleteQuery);
-  return c.json(await deleteCategory(currentDb(c), id, reassignTarget(reassign)));
+  const result = await deleteCategory(currentDb(c), id, reassignTarget(reassign));
+  revalidateBlog();
+  return c.json(result);
 });

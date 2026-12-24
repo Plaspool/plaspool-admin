@@ -20,6 +20,7 @@ import {
   type FxState,
 } from './state';
 import { REFRESH_AFTER_MS, refreshFeedRates, type RateRefresh } from './feed';
+import { revalidateCatalog, revalidateVariantProduct } from '../catalog/revalidate';
 import type { AppEnv } from '../../app-env';
 import type { Db } from '../../db/client';
 
@@ -147,6 +148,7 @@ export function currencyAdminRoutes(): Hono<AppEnv> {
          schedule. Fetch what is due now: only rows that are missing or old. */
       refresh = await refreshFeedRates(db);
     }
+    revalidateCatalog();
     return c.json({ ...settingsView(await readFxState(db)), refresh });
   });
 
@@ -158,6 +160,7 @@ export function currencyAdminRoutes(): Hono<AppEnv> {
   routes.post('/admin/payments/currency/refresh', admin, async (c) => {
     const db = currentDb(c);
     const refresh = await refreshFeedRates(db, { force: true });
+    revalidateCatalog();
     return c.json({ ...settingsView(await readFxState(db)), refresh });
   });
 
@@ -170,6 +173,7 @@ export function currencyAdminRoutes(): Hono<AppEnv> {
     const state = await readFxState(db);
     if (code === state.storeCurrency) throw new BadRequestError('code');
     await setManualMultiplier(db, code, parseMultiplier(body.multiplier));
+    revalidateCatalog();
     return c.json(settingsView(await readFxState(db)));
   });
 
@@ -178,6 +182,7 @@ export function currencyAdminRoutes(): Hono<AppEnv> {
     const db = currentDb(c);
     const code = codeParam(pathParam(c, 'code'));
     await clearMultiplier(db, code);
+    revalidateCatalog();
     return c.json(settingsView(await readFxState(db)));
   });
 
@@ -199,6 +204,7 @@ export function currencyAdminRoutes(): Hono<AppEnv> {
     const body = await readJson(c, PutVariantMultiplierBody);
     await requireVariant(db, id);
     await setVariantMultiplier(db, id, code, parseMultiplier(body.multiplier), currentUser(c).id);
+    revalidateVariantProduct(db, id);
     return c.json({ items: await variantMultipliersFor(db, id) });
   });
 
@@ -208,6 +214,7 @@ export function currencyAdminRoutes(): Hono<AppEnv> {
     const code = codeParam(pathParam(c, 'code'));
     await requireVariant(db, id);
     await setVariantMultiplier(db, id, code, null, currentUser(c).id);
+    revalidateVariantProduct(db, id);
     return c.json({ items: await variantMultipliersFor(db, id) });
   });
 

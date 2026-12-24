@@ -4,6 +4,7 @@ import { pathParam, readJson, str } from '../../middleware/errors';
 import { requireAuth } from '../../middleware/session';
 import { currentDb, currentUser } from '../../app-env';
 import { createProgram, listPrograms, patchProgram } from './repo';
+import { revalidateMarketing } from '../../shop/catalog/revalidate';
 import type { AppEnv } from '../../app-env';
 
 /**
@@ -196,6 +197,7 @@ routes.post('/programs', staff, async (c) => {
     actorId: currentUser(c).id,
     now: Date.now(),
   });
+  revalidateMarketing();
   return c.json({ program }, 201);
 });
 
@@ -207,5 +209,6 @@ routes.patch('/programs/:id', staff, async (c) => {
     actorId: currentUser(c).id,
     now: Date.now(),
   });
+  revalidateMarketing();
   return c.json({ program });
 });

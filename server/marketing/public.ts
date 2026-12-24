@@ -102,8 +102,8 @@ const JSON_TYPE = 'application/json; charset=UTF-8';
  * is not sending anyway.
  */
 export const MARKETING_CACHE = {
-  banners: 'public, s-maxage=60, stale-while-revalidate=300',
-  rewards: 'public, s-maxage=300, stale-while-revalidate=3600',
+  banners: 'no-store',
+  rewards: 'no-store',
 } as const;
 
 /** A cacheable public body. One place, so the two routes cannot drift into

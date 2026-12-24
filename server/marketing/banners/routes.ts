@@ -4,6 +4,7 @@ import { pathParam, readJson, str } from '../../middleware/errors';
 import { requireAuth } from '../../middleware/session';
 import { currentDb, currentUser } from '../../app-env';
 import { createBanner, listBanners, patchBanner } from './repo';
+import { revalidateMarketing } from '../../shop/catalog/revalidate';
 import type { AppEnv } from '../../app-env';
 
 /**
@@ -207,6 +208,7 @@ routes.post('/banners', auth, async (c) => {
      * repository takes the instant as an argument so a test can name it. */
     now: Date.now(),
   });
+  revalidateMarketing();
   return c.json({ banner }, 201);
 });
 
@@ -218,5 +220,6 @@ routes.patch('/banners/:id', auth, async (c) => {
     actorId: currentUser(c).id,
     now: Date.now(),
   });
+  revalidateMarketing();
   return c.json({ banner });
 });

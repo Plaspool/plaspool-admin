@@ -945,6 +945,7 @@ routes.get('/admin/bulk-tiers', auth, async (c) => {
 routes.put('/admin/bulk-tiers', auth, async (c) => {
   const body = await readJson(c, BulkTiersBody);
   const tiers = await replaceTiers(currentDb(c), null, body.tiers, Date.now());
+  revalidateCatalog();
   return c.json({ tiers });
 });
 
@@ -987,6 +988,7 @@ routes.put('/admin/products/:id/bulk-tiers', auth, async (c) => {
   const product = await getProduct(db, id);
   if (!product) throw new NotFoundError(id);
   await replaceTiers(db, id, body.tiers, Date.now());
+  revalidateProducts(product.slug);
   return c.json({
     tiers: await listTiers(db, id),
     inherited: body.tiers.length === 0,

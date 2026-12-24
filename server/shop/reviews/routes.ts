@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
 import { shopCors } from '../cart/cors';
+import { revalidateReviews } from '../catalog/revalidate';
 import {
   ForbiddenError,
   UnauthenticatedError,
@@ -924,6 +925,7 @@ export function createReviewRoutes(deps: ReviewsDeps = {}): Hono<AppEnv> {
       });
     }
 
+    revalidateReviews(review.productSlug);
     return c.json({ review });
   });
 
@@ -936,7 +938,9 @@ export function createReviewRoutes(deps: ReviewsDeps = {}): Hono<AppEnv> {
   routes.delete('/reviews/:id', auth, async (c) => {
     if (!isAdminRole(currentUser(c).role)) throw new ForbiddenError();
     const id = pathParam(c, 'id');
+    const before = await getReview(currentDb(c), id);
     await destroyReview(currentDb(c), id);
+    revalidateReviews(before?.productSlug);
     return c.json({ ok: true });
   });
 
@@ -1138,6 +1142,7 @@ export function createReviewRoutes(deps: ReviewsDeps = {}): Hono<AppEnv> {
       now: Date.now(),
     });
     if (!result.ok) throw replyRefusal(result.reason);
+    revalidateReviews();
     return c.json({ reply: result.reply }, 201);
   });
 
@@ -1174,6 +1179,7 @@ export function createReviewRoutes(deps: ReviewsDeps = {}): Hono<AppEnv> {
       Date.now(),
     );
     if (!reply) throw new NotFoundError(id);
+    revalidateReviews();
     return c.json({ reply });
   });
 
@@ -1182,6 +1188,7 @@ export function createReviewRoutes(deps: ReviewsDeps = {}): Hono<AppEnv> {
     if (!isAdminRole(currentUser(c).role)) throw new ForbiddenError();
     const id = pathParam(c, 'id');
     if (!(await destroyReply(currentDb(c), id))) throw new NotFoundError(id);
+    revalidateReviews();
     return c.json({ ok: true });
   });
 

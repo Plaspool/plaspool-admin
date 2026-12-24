@@ -34,7 +34,7 @@ import type { AppEnv } from '../../app-env';
  * windows and both are deliberately small.
  */
 
-const CACHE = 'public, s-maxage=60, stale-while-revalidate=300';
+const CACHE = 'no-store';
 const CORS_HEADER = 'access-control-allow-origin';
 const CORS_VALUE = '*';
 
