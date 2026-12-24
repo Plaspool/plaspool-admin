@@ -12,6 +12,8 @@ import { createCustomerPointsRoutes } from './ledger/customer';
 import type { PointsCustomerResolver } from './ledger/customer';
 import { createNotifyRoutes } from './notify/routes';
 import { routes as programRoutes } from './programs/routes';
+import { routes as promotionRoutes } from './promotions/routes';
+import { createCustomerPromotionRoutes } from './promotions/customer';
 import { routes as returnRoutes } from './returns/routes';
 import { createCustomerReturnRoutes } from './returns/customer';
 import { routes as settingsRoutes } from './settings/routes';
@@ -306,6 +308,26 @@ export function marketingApp(deps: MarketingAppDeps = {}): Hono<AppEnv> {
    * the order does not matter here either.
    */
   marketing.route('/', discountRoutes);
+
+  /*
+   * PROMOTIONS — an offer plus who may hold it. Mounted beside DISCOUNTS because a
+   * promotion IS a discount pointer plus a membership list: `marketing_promotions`
+   * holds no price of its own, and the automatic code it owns is unreachable by
+   * typing (`apply_mode = 'auto'`), so the only route to that money is a grant row.
+   *
+   * `/promotions*` is disjoint from every path above and `/me/promotions*` from the
+   * other `/me/*` routers, so the order does not matter here either.
+   */
+  marketing.route('/', promotionRoutes);
+
+  /*
+   * A SHOPPER APPLYING FOR A PROGRAMME — the customer half of the surface above, on
+   * the same two injected ports as `/me/points` and for the same reason (spec D9).
+   */
+  marketing.route(
+    '/',
+    createCustomerPromotionRoutes({ customer: deps.customer, cors: deps.cors }),
+  );
 
   /*
    * SUMMARY — contract #28. The Overview's single aggregate read, over four of

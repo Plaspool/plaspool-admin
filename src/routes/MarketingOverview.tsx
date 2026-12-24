@@ -124,6 +124,8 @@ const LEDGER_ICON = {
   manual: Wallet,
   redemption: TicketPercent,
   redemption_release: RotateCcw,
+  promotion_reward: TicketPercent,
+  promotion_reversal: RotateCcw,
 } as const;
 
 /**

@@ -56,6 +56,7 @@ import {
 } from './shop/payments/config';
 import { redemptionPort } from './marketing/redemption/port';
 import { discountPort } from './marketing/discounts/port';
+import { promotionPort } from './marketing/promotions/port';
 import type { Mailer } from './mail/port';
 import type { PaymentProvider } from './shop/payments/provider/types';
 import type { ProviderFactories } from './shop/payments/routing';
@@ -989,6 +990,9 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
          shop, injected here for the reason the first one is: this is the only
          file that may know both halves. */
       discounts: (db) => discountPort(db),
+      /* Automatic promotions (spec 2026-12-24) — marketing's third port into the
+         shop, and the only file allowed to know it exists on both sides. */
+      promotions: (db) => promotionPort(db),
     }),
   );
 

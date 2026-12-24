@@ -9,7 +9,7 @@ import {
   Recycle,
   Settings,
   ShoppingBag,
-  TicketPercent,
+  Sprout,
   Users,
 } from 'lucide-react';
 
@@ -81,7 +81,15 @@ export const NAV: NavEntry[] = [
     icon: <Users />,
     children: [{ to: '/customers/not-bought', label: 'Not bought yet' }],
   },
-  { to: '/discounts', label: 'Discounts', icon: <TicketPercent /> },
+  /* Promotions owns the rail slot Discounts used to hold, and Discounts is its child
+     rather than a sibling: an automatic promotion code is not typable, so the two
+     lists are really one question — "what is off, and who gets it". */
+  {
+    to: '/promotions',
+    label: 'Promotions',
+    icon: <Sprout />,
+    children: [{ to: '/discounts', label: 'Discount codes' }],
+  },
   {
     to: '/content',
     label: 'Content',

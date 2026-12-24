@@ -6,6 +6,7 @@ import type {
   BulkTier,
   CodeDiscount,
   FrozenAddOn,
+  FrozenPromotion,
   FrozenTotals,
   ShippingQuote,
   TaxRate,
@@ -513,6 +514,24 @@ function rebuildDiscount(value: unknown, m: (v: unknown) => Money): CodeDiscount
 }
 
 /**
+ * Rebuild the stored `promotion`, or null for a payload frozen before there was
+ * one (spec 2026-12-24 §5).
+ *
+ * LENIENT WHERE `rebuildDiscount` IS NOT, and the difference is what the field is
+ * made of: it carries three identifiers and no money, so there is no amount here
+ * that could be corrupt in a way which changes what anybody is charged. A malformed
+ * object reads as "no attribution" rather than making an order that was priced and
+ * paid for render as corrupt — the same call `addOns` makes about its absent key.
+ */
+function rebuildPromotion(value: unknown): FrozenPromotion | null {
+  if (value === null || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+  const { id, key, code } = raw;
+  if (typeof id !== 'string' || typeof key !== 'string' || typeof code !== 'string') return null;
+  return { id, key, code };
+}
+
+/**
  * Rebuild a `FrozenTotals` read back out of `jsonb`.
  *
  * `CheckoutPort.totals()` reads the stored column, and what comes back from the
@@ -603,6 +622,9 @@ export function parseFrozenTotals(value: unknown): FrozenTotals | null {
        * no code was applied. Rebuilt through `m()` on the `fixed_amount` arm so
        * a corrupted amount is refused at this boundary like every other. */
       discount: rebuildDiscount(raw.discount, m),
+      /* Absent on every payload frozen before automatic promotions, and null is what
+       * those meant. No money in it, so nothing goes back through `m()`. */
+      promotion: rebuildPromotion(raw.promotion),
       /* THE SAME SEAM, ONE FEATURE LATER (spec 2026-09-06). Absent on every
          payload frozen before add-ons existed, and "no add-ons" is what those
          meant. Each amount goes back through m() so a corrupt row is refused. */

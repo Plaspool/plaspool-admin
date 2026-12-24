@@ -36,7 +36,7 @@ import type {
   CheckoutCompletedLine,
   CheckoutCompletedPayload,
 } from '../../../../shared/commerce/events';
-import type { FrozenTotals, ShippingQuote } from '../../../../shared/commerce/ports';
+import type { FrozenPromotion, FrozenTotals, ShippingQuote } from '../../../../shared/commerce/ports';
 import type {
   PointsRedemptionPort,
   RedemptionQuote,
@@ -45,6 +45,10 @@ import type {
   DiscountCodePort,
   DiscountRejection,
 } from '../../../../shared/marketing/discounts';
+import type {
+  PromotionCandidate,
+  PromotionPort,
+} from '../../../../shared/marketing/promotions';
 import type { CodeDiscount } from '../../../../shared/commerce/ports';
 import { evaluateCartAddOns } from './add-ons';
 import type { AddOnOffer, AddOnPort } from '../../../../shared/commerce/add-ons';
@@ -104,6 +108,16 @@ export interface CheckoutConfig {
    * storefront never renders a field whose route would 501.
    */
   discounts?: (db: Db) => DiscountCodePort;
+  /**
+   * Automatic promotions (spec 2026-12-24) — the offers a GRANT entitles a shopper to,
+   * resolved from their identity instead of typed into the code box.
+   *
+   * A factory over the request's handle, for the reason `discounts` is one, and it is
+   * SEPARATE FROM IT rather than folded into it: `validate()` answers a question about
+   * a literal the shopper supplied, `resolve()` about a person. ABSENT MEANS NOTHING IS
+   * RESOLVED, which is the pre-feature behaviour and therefore the safe one.
+   */
+  promotions?: (db: Db) => PromotionPort;
   /** Checkout add-ons (spec 2026-09-06). Absent means none are offered and nothing is charged. */
   addOns?: AddOnPort<Db>;
   /**
@@ -1224,6 +1238,60 @@ async function priceCart(
         })
       : undiscounted;
 
+  /*
+   * THE AUTOMATIC PROMOTION, RESOLVED FROM WHO THE SHOPPER IS RATHER THAN WHAT
+   * THEY TYPED (spec 2026-12-24 §5).
+   *
+   * Only when no code was typed: a typed code is an explicit request and always
+   * wins (D8), and one promotion per order means one discount per order (D7).
+   *
+   * Marketing returns CANDIDATES, not an answer, because "largest" is a statement
+   * about this cart — a 15 % code beats ₦2,000 on a big basket and loses on a
+   * small one — and this subsystem is the one holding the lines. Each candidate is
+   * priced through the pure engine and the cheapest grand total wins; an exact tie
+   * keeps the earlier, which is ordered by `promotion.key` and therefore
+   * reproducible. Nothing here reserves: like `validate()`, two tabs can both see
+   * an offer and the cap is settled at capture.
+   *
+   * Sits BEFORE the points quote on purpose. `redemption` is capped as a share of
+   * the UNDISCOUNTED total, so the promotion must not have been folded into `base`
+   * — it only feeds the real pass below, exactly as a typed code does.
+   */
+  let promotion: FrozenPromotion | null = null;
+  if (discount === null && config.promotions && base.ok) {
+    const judged = await config.promotions(db).resolve({
+      email: cart.email,
+      customerId: cart.customerId,
+      currency: cart.currency,
+      now,
+    });
+    if (judged.ok) {
+      let best: { candidate: PromotionCandidate; grandTotal: number } | null = null;
+      for (const candidate of judged.candidates) {
+        const priced = computeTotals({
+          currency: cart.currency,
+          lines: totalsLines,
+          shipping,
+          tax,
+          adjustments: [],
+          discount: candidate.discount,
+          addOns: addOns.applied,
+        });
+        if (!priced.ok) continue;
+        const grandTotal = priced.totals.grandTotal.amount;
+        if (best === null || grandTotal < best.grandTotal) best = { candidate, grandTotal };
+      }
+      if (best) {
+        discount = best.candidate.discount;
+        promotion = {
+          id: best.candidate.promotionId,
+          key: best.candidate.promotionKey,
+          code: best.candidate.code,
+        };
+      }
+    }
+  }
+
   const redemption = base.ok
     ? await quoteRedemption(db, config, cart, base.totals.grandTotal.amount, redeemPoints)
     : null;
@@ -1268,7 +1336,16 @@ async function priceCart(
     throw new Error(`cart ${cart.id} has an unusable currency`);
   }
 
-  return { ok: true, totals: computed.totals, frozenLines, redemption, offers: addOns.offers };
+  return {
+    ok: true,
+    /* THE ATTRIBUTION RIDES WITH THE MONEY IT CAUSED. `freezeCheckout` writes this
+       object verbatim into `frozen_totals`, so no new column and no second write
+       is needed for a paid order to carry which programme paid for its discount. */
+    totals: promotion ? { ...computed.totals, promotion } : computed.totals,
+    frozenLines,
+    redemption,
+    offers: addOns.offers,
+  };
 }
 
 /**
@@ -1739,8 +1816,13 @@ async function buildCompletedPayload(
    * throw: an event that parks is worse than a reconciliation figure of zero on
    * an order that was charged correctly.
    */
-  const code = stored.rows[0]?.discount_code;
   const frozenTotalsRow = parseFrozenTotals(stored.rows[0]?.frozen_totals);
+  /* THE RESOLVED LITERAL, NOT ONLY THE TYPED ONE (spec 2026-12-24 §5). An automatic
+     promotion never lands in `discount_code` — that column is what the shopper
+     entered, and `apply_mode = 'auto'` refuses an entered literal by design. The
+     frozen totals is the only surviving record of the code that actually priced the
+     order, so the campaign's redemption count has to be matched from there. */
+  const code = stored.rows[0]?.discount_code ?? frozenTotalsRow?.promotion?.code;
   const discount =
     code == null
       ? null

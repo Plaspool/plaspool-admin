@@ -1,6 +1,8 @@
 import { MailNotConfiguredError } from '../mail/port';
 import {
   AlreadyAwardedError,
+  AlreadyGrantedError,
+  ApplicationClosedError,
   AreaInUseError,
   AudienceInUseError,
   BelowMinimumError,
@@ -8,9 +10,13 @@ import {
   DuplicateAudienceError,
   DuplicateCodeError,
   DuplicateProgramKeyError,
+  DuplicatePromotionKeyError,
+  GrantNotFoundError,
   InsufficientBalanceError,
+  InvalidPromotionStatusError,
   InvalidTransitionError,
   OutsideServiceAreaError,
+  OfferAlreadyUsedError,
   ProgramPausedError,
   ProgramTypeMismatchError,
   RedemptionDisabledError,
@@ -214,6 +220,60 @@ export function renderMarketingError(err: unknown): Rendered | null {
 
   if (err instanceof DuplicateAudienceError) {
     return { status: 409, body: { error: 'duplicate_audience', name: err.duplicate } };
+  }
+
+  /* "That key is taken", for a promotion — the `duplicate_program_key` row one
+     entity over, spelled the same way so the wizard's key field can reuse the
+     treatment it already has. */
+  if (err instanceof DuplicatePromotionKeyError) {
+    return { status: 409, body: { error: 'duplicate_promotion_key', key: err.key } };
+  }
+
+  /* WHY THE APPLICATION CANNOT BE SUBMITTED TODAY. `reason` is the whole payload:
+     `cooldown` is "come back later" and keeps the form's answers, `suspended` is
+     "talk to a human", `staff_only` and `closed` both mean the button should not
+     have been there. Collapsing them into one code would make the storefront say
+     "not eligible" to a teacher who is simply early. */
+  if (err instanceof ApplicationClosedError) {
+    return { status: 409, body: { error: 'application_closed', reason: err.reason } };
+  }
+
+  /* A SUCCESS THE CLIENT MUST NOT MISREAD AS A FAILURE, on the shopper's side: the
+     second click of "Apply" renders the confirmation out of `grant` rather than
+     refetching and flashing an empty state (spec D7). */
+  if (err instanceof AlreadyGrantedError) {
+    return {
+      status: 409,
+      body: { error: 'already_granted', status: err.status, grant: err.grant },
+    };
+  }
+
+  /* The status graph refuses an edge — archived is terminal. `promotion` is the
+     row as stored, so a queue whose button was stale re-renders from the payload. */
+  if (err instanceof InvalidPromotionStatusError) {
+    return {
+      status: 409,
+      body: {
+        error: 'invalid_promotion_status',
+        from: err.from,
+        to: err.to,
+        promotion: err.promotion,
+      },
+    };
+  }
+
+  /* No payload, deliberately, and it is the one marketing 409 that cannot carry
+     one usefully: the thing that moved is the OFFER'S REDEMPTION COUNT on a row the
+     editor is not holding. The copy is entirely the client's — "this offer has
+     already been used, so its value is fixed; archive it and create the next". */
+  if (err instanceof OfferAlreadyUsedError) {
+    return { status: 409, body: { error: 'offer_already_used' } };
+  }
+
+  /* 404 with the address, because a queue acting on a row that has gone is not a
+     conflict — and naming the address is what makes the toast actionable. */
+  if (err instanceof GrantNotFoundError) {
+    return { status: 404, body: { error: 'grant_not_found', email: err.email } };
   }
 
   /*
