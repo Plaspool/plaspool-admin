@@ -14,6 +14,7 @@ import {
 import { Toggle } from './Field';
 import { Button } from './primitives';
 import { Modal } from './Modal';
+import { SearchSelect } from './SearchSelect';
 import { TableScroll } from './TableScroll';
 import { Float } from './Float';
 
@@ -75,13 +76,19 @@ export interface SearchConfig {
 /**
  * ONE named filter beside the search box — a second dimension the tabs cannot
  * carry, because the tabs already spend themselves on status. Deliberately a
- * plain labelled select rather than a second tab strip: two rows of tabs read
- * as one broken row, and the label is what says WHICH dimension this is.
+ * single picker rather than a second tab strip: two rows of tabs read as one
+ * broken row, and the label is what says WHICH dimension this is.
+ *
+ * THE PICKER IS THE APP'S OWN (`SearchSelect`), not the browser's. A native
+ * `select` opens an OS panel that matches nothing else here and throws away the
+ * two things a filter is for: the check on the current choice and a figure per
+ * row, which is `meta` — "Filament, 10 in stock" answers the question an operator
+ * is asking before they open it.
  */
 export interface FilterConfig {
   label: string;
   value: string;
-  options: { value: string; label: string }[];
+  options: { value: string; label: string; meta?: ReactNode }[];
   onChange: (next: string) => void;
 }
 
@@ -299,19 +306,14 @@ export function DataTable<T, V extends string = string>({
             <span className="spacer" />
           )}
           {filter ? (
-            <select
-              className="select"
+            <SearchSelect
+              label={filter.label}
               value={filter.value}
-              aria-label={filter.label}
-              onChange={(e) => filter.onChange(e.target.value)}
+              options={filter.options}
+              onChange={filter.onChange}
+              align="right"
               style={{ flex: 'none', maxWidth: '12rem' }}
-            >
-              {filter.options.map((o) => (
-                <option key={o.value} value={o.value}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
+            />
           ) : null}
           {hasViewMenu ? (
             <ViewControl

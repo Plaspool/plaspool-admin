@@ -64,17 +64,22 @@ const auth = requireAuth();
 const threshold = z.coerce.number().int().min(0).max(1_000_000).optional();
 
 /**
- * `category` scopes the STOCK tiles, and only the stock tiles. `stats.ts` hands it
- * straight to `listInventory`, which reads it through the same `categoryFilter` as
- * the product list — so a dashboard narrowed to PLA cannot disagree with the
- * restocking screen about which variants are PLA. `-` is the uncategorised
- * marker, bounded by `MAX_CATEGORY_BYTES` like every other category on the wire.
+ * `category` scopes EVERY read on the route — the stock tiles and the order ones.
+ * `stats.ts` passes it to `listInventory`, which reads it through the same
+ * `categoryFilter` as the product list, so a dashboard narrowed to PLA cannot
+ * disagree with the restocking screen about which variants are PLA; and to the
+ * order reads, which reuse the two rules the analytics screen already ships:
+ * an order counts under a category when it holds a line of it, and its delivery,
+ * VAT and refunds are split across the categories it touched by line share.
  *
- * IT DOES NOT SCOPE THE MONEY. Sales, delivery, VAT and order counts on this
- * route are whole-store whatever the filter says, because attributing order-level
- * money to a category needs the pro-rata allocation the analytics screen does, and
- * silently relabelling an unallocated sum as a category figure is the exact
- * failure this whole change exists to end. The client says so on the tiles.
+ * THE CATEGORIES OVERLAP ON THE ORDER READS, deliberately. An order holding a
+ * printer and a spool is one order in each of the two, so no client may add the
+ * per-category figures back into a store total. The alternative was this route
+ * answering "how much filament is selling?" with the whole store's money and a
+ * label placed three tiles away, which is what the owner rejected (2026-12-24).
+ *
+ * `-` is the uncategorised marker, bounded by `MAX_CATEGORY_BYTES` like every
+ * other category on the wire.
  */
 const StatsQueryParams = z.object({ threshold, category: str().max(400).optional() }).strict();
 

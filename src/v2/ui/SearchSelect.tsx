@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Check, ChevronsUpDown, Search } from 'lucide-react';
 import { Float } from './Float';
 
@@ -24,6 +24,7 @@ export function SearchSelect<T extends string>({
   emptyText = 'Nothing matches that.',
   align = 'left',
   triggerPrefix,
+  style,
 }: {
   /** Accessible name for the control. */
   label: string;
@@ -35,6 +36,13 @@ export function SearchSelect<T extends string>({
   align?: 'left' | 'right';
   /** A small icon inside the trigger, before the current label. */
   triggerPrefix?: ReactNode;
+  /**
+   * Sizing for the wrapper, for the screens where the picker shares a row with
+   * something else and must not eat it: the table head caps its filter at
+   * 12rem, the way the native `select` it replaced did. Additive only — the
+   * picker's own screens (the page headers) pass nothing.
+   */
+  style?: CSSProperties;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -75,7 +83,7 @@ export function SearchSelect<T extends string>({
   const current = options.find((o) => o.value === value);
 
   return (
-    <div className="sselect">
+    <div className="sselect" style={style}>
       <button
         ref={trigger}
         type="button"

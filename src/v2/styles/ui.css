@@ -1268,6 +1268,109 @@
   font-weight: var(--w-semi);
 }
 
+/* ═══ CATEGORY BARS ═══════════════════════════════════════════════════════
+   `CategoryBars.tsx`. One grid template is shared by the head and the rows, so
+   a column cannot drift out of line the way two independently-flowed flex rows
+   do — which is the whole reason this is a grid and not a stack of `.defs`.
+   The bar carries the comparison the middot-separated figures never could: how
+   much of the store this category is. */
+.catrows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  font-size: var(--t-md);
+}
+
+.catrow {
+  display: grid;
+  grid-template-columns: minmax(5rem, 1.1fr) minmax(3rem, 2fr) 4.5rem 4.5rem 3rem;
+  align-items: center;
+  gap: var(--s3);
+  width: 100%;
+  text-align: left;
+}
+
+.catrow--head {
+  padding: 0 var(--s2) var(--s1);
+  border-bottom: 1px solid var(--border-sub);
+  font-size: var(--t-sm);
+  font-weight: var(--w-medium);
+  color: var(--ink-sub);
+}
+
+/* Only the row is a button, so the head keeps its own type and never inherits a
+   control's padding or hover fill. */
+button.catrow {
+  padding: var(--s2);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  font: inherit;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+button.catrow:hover {
+  background: var(--surface-hover);
+}
+
+/* The bucket the page is filtered to — the same picked-row tint the picker
+   panels use, so "this is what you are looking at" is one idea in two places. */
+button.catrow.is-on {
+  background: var(--accent-soft);
+}
+
+button.catrow.is-on .catcol--name {
+  color: var(--accent);
+}
+
+.catcol--name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-strong);
+  font-weight: var(--w-medium);
+}
+
+button.catrow > .catcol--bar {
+  height: 6px;
+  min-width: 0;
+  border-radius: 999px;
+  background: var(--surface-sunken);
+  overflow: hidden;
+}
+
+.catcol--bar > i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.catcol--num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.catcol--low {
+  color: var(--warn-ink);
+  font-weight: var(--w-semi);
+}
+
+/* A phone gets the answers and loses the chart: at 390px a bar column is a
+   handful of pixels, and the count beside it is the same fact. */
+@media (max-width: 48rem) {
+  .catrow {
+    grid-template-columns: minmax(0, 1fr) 4.5rem 3rem;
+  }
+
+  .catcol--bar,
+  .catcol--variants {
+    display: none;
+  }
+}
+
 /* ═══ TAG INPUT ═══════════════════════════════════════════════════════════
    Chips inside the field, the caret after the last chip, suggestions from the
    store's own vocabulary underneath. The whole box is a click target for the
