@@ -4,6 +4,7 @@ import { pathParam, readJson, readQuery, str } from '../../middleware/errors';
 import { requireAuth } from '../../middleware/session';
 import { currentDb } from '../../app-env';
 import { createArea, listAreas, patchArea } from './repo';
+import { revalidateMarketing } from '../../shop/catalog/revalidate';
 import type { AppEnv } from '../../app-env';
 
 /**
@@ -124,6 +125,7 @@ routes.get('/areas', auth, async (c) => {
 routes.post('/areas', staff, async (c) => {
   const body = await readJson(c, CreateBody);
   const area = await createArea(currentDb(c), body, { now: Date.now() });
+  revalidateMarketing();
   return c.json({ area }, 201);
 });
 
@@ -134,5 +136,6 @@ routes.patch('/areas/:id', staff, async (c) => {
   const id = pathParam(c, 'id');
   const { expectedRevision, ...patch } = await readJson(c, PatchBody);
   const area = await patchArea(currentDb(c), id, patch, { expectedRevision, now: Date.now() });
+  revalidateMarketing();
   return c.json({ area });
 });

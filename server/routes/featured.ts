@@ -9,6 +9,7 @@ import {
   reorderFeatured,
   unfeaturePost,
 } from '../repo/featured';
+import { revalidateBlog } from '../shop/catalog/revalidate';
 import { currentDb } from '../app-env';
 import type { AppEnv } from '../app-env';
 
@@ -110,12 +111,15 @@ routes.post('/posts/:id/feature', adminOnly, async (c) => {
   const items = await featurePost(currentDb(c), pathParam(c, 'id'), {
     replace: body.replace,
   });
+  revalidateBlog();
   return c.json({ items });
 });
 
-routes.post('/posts/:id/unfeature', adminOnly, async (c) =>
-  c.json({ items: await unfeaturePost(currentDb(c), pathParam(c, 'id')) }),
-);
+routes.post('/posts/:id/unfeature', adminOnly, async (c) => {
+  const items = await unfeaturePost(currentDb(c), pathParam(c, 'id'));
+  revalidateBlog();
+  return c.json({ items });
+});
 
 /**
  * PUT, because it REPLACES the ordering rather than amending it.
@@ -127,5 +131,7 @@ routes.post('/posts/:id/unfeature', adminOnly, async (c) =>
  */
 routes.put('/featured', adminOnly, async (c) => {
   const body = await readJson(c, ReorderBody);
-  return c.json({ items: await reorderFeatured(currentDb(c), body.ids) });
+  const items = await reorderFeatured(currentDb(c), body.ids);
+  revalidateBlog();
+  return c.json({ items });
 });

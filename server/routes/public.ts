@@ -170,7 +170,7 @@ export function newestUpdatedAt(
 
 /** Plan D6's table, in one place rather than spelled at each call site. */
 export const CACHE = {
-  list: 'public, s-maxage=60, stale-while-revalidate=300',
+  list: 'no-store',
   /**
    * SHORT, because a full-text query is unbounded in cardinality: cached at the
    * list TTL it would pollute the edge with one entry per phrase anyone ever
@@ -187,8 +187,8 @@ export const CACHE = {
    * level down: the first time either TTL should move, whoever moves it has to
    * notice that two unrelated surfaces are reading it.
    */
-  featured: 'public, s-maxage=60, stale-while-revalidate=300',
-  detail: 'public, s-maxage=300, stale-while-revalidate=3600',
+  featured: 'no-store',
+  detail: 'no-store',
   /**
    * A POSITIVE TTL ON A 404, deliberately. Detail reads carry no limiter, so
    * unknown-slug probing would otherwise reach Postgres on every request.

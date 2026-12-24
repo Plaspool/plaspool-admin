@@ -42,6 +42,7 @@ import {
   unarchiveProduct,
   unpublishProduct,
 } from './products';
+import { revalidateCatalog } from './revalidate';
 import type { Product, ProductPatch, VariantPatch, VariantWithPrice } from './types';
 
 /*
@@ -1336,6 +1337,8 @@ csvRoutes.post('/admin/products/import', auth, async (c) => {
       invalid.push({ line: group.line, problem: problemOf(err) });
     }
   }
+
+  if (created + updated > 0) revalidateCatalog();
 
   return c.json({ applied: true, created, updated, skipped, invalid });
 });

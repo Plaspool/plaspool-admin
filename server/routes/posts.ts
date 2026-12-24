@@ -21,6 +21,7 @@ import {
 import { pruneAutosaves } from '../repo/revisions';
 import { listPosts } from '../repo/query';
 import { NotFoundError } from '../repo/errors';
+import { revalidateBlog } from '../shop/catalog/revalidate';
 import { currentDb, currentUser } from '../app-env';
 import type { AppEnv } from '../app-env';
 import type { Db } from '../db/client';
@@ -247,6 +248,9 @@ routes.patch('/posts/:id', auth, async (c) => {
   });
 
   await schedulePrune(db, post, kind ?? 'autosave');
+  if (post.status === 'published' || current.status === 'published') {
+    revalidateBlog(current.slug, post.slug);
+  }
   return c.json({ post });
 });
 
@@ -289,7 +293,9 @@ for (const [name, run] of Object.entries(TRANSITIONS)) {
     const user = currentUser(c);
     const current = await requirePost(db, pathParam(c, 'id'));
     assertAuthorized(current, user, 'write');
-    return c.json({ post: await run(db, current.id, user) });
+    const post = await run(db, current.id, user);
+    revalidateBlog(current.slug, post.slug);
+    return c.json({ post });
   });
 }
 
@@ -331,6 +337,7 @@ routes.delete('/posts/:id', auth, async (c) => {
   const post = await requirePost(db, pathParam(c, 'id'));
   assertAuthorized(post, currentUser(c), 'destroy');
   await destroyPost(db, post.id);
+  if (post.status === 'published') revalidateBlog(post.slug);
   return c.json({ ok: true });
 });
 
