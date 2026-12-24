@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Truck } from 'lucide-react';
 import {
   shopApi,
+  type CourierActiveId,
   type ShopCourierMissingWeight,
   type ShopCourierQuote,
   type ShopFulfillment,
@@ -15,7 +16,7 @@ import { Banner, Button } from '../ui/primitives';
 import { AffixField, Radio } from '../ui/Field';
 import { Modal } from '../ui/Modal';
 import { useToast } from '../ui/Toast';
-import { COURIER_COPY, PROVIDER_ENV, PROVIDER_LABEL } from './courier-copy';
+import { COURIER_COPY, courierEnvVars } from './courier-copy';
 
 /**
  * BOOKING A COURIER FOR ONE PARCEL — quote, weights, options, confirm.
@@ -63,16 +64,19 @@ const D = COURIER_COPY.dialog;
  * than a sentence of ours: only Fez or Terminal can say WHICH part of the
  * request they would not take.
  */
-export function describeCourierError(cause: unknown, providerLabel: string): string {
+export function describeCourierError(cause: unknown, providerLabel: string, provider: CourierActiveId | null = null): string {
   if (cause instanceof ApiError) {
-    const body = cause.body as { message?: string; provider?: 'fez' | 'terminal' } | undefined;
+    const body = cause.body as { message?: string; provider?: CourierActiveId } | undefined;
     switch (cause.code) {
-      case 'provider_not_configured':
-        return D.notConfigured(
-          PROVIDER_ENV[
-            body?.provider ?? (providerLabel === PROVIDER_LABEL.terminal ? 'terminal' : 'fez')
-          ],
-        );
+      case 'provider_not_configured': {
+        /* Name the courier the refusal is about — the server's own field first,
+           then the one this dialog is working on. The old fallback inferred it
+           from the label and defaulted to Fez, which sent a Travella operator to
+           add `FEZ_USER_ID`. When even that is unknown, say where to look. */
+        const named = body?.provider ?? provider;
+        const env = courierEnvVars(named);
+        return env ? D.notConfigured(env) : D.notConfiguredHere(providerLabel);
+      }
       case 'provider_rejected':
         return D.rejected(providerLabel, body?.message ?? cause.detail ?? 'no reason given');
       /* The one refusal that names the boxes to go and fill in — an order
@@ -90,6 +94,12 @@ export function describeCourierError(cause: unknown, providerLabel: string): str
          not then record. */
       case 'already_shipped':
         return D.alreadyShipped;
+      case 'courier_booked_cancel_first':
+        return 'Cancel the live courier booking before ungrouping this shipment.';
+      case 'ungroup_refused':
+        return 'This shipment can no longer be ungrouped. Reload to see its current status.';
+      case 'group_conflict':
+        return 'This parcel belongs to a different combined shipment.';
       case 'provider_manual':
         return D.manual;
       /* A 403 from the variants PATCH behind the weights step: this dialog is
@@ -119,6 +129,7 @@ export function CourierDialog({
   parcel,
   index,
   order,
+  provider,
   providerLabel,
   onClose,
   onBooked,
@@ -126,6 +137,9 @@ export function CourierDialog({
   parcel: ShopFulfillment;
   index: number;
   order: ShopOrder;
+  /** Which courier is switched on, so a refusal can name ITS variables rather
+   *  than a guessed pair. */
+  provider: CourierActiveId;
   providerLabel: string;
   onClose: () => void;
   /** Booked, or found already booked: close and re-read the order. */
@@ -168,7 +182,7 @@ export function CourierDialog({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const describe = (cause: unknown): string => describeCourierError(cause, providerLabel);
+  const describe = (cause: unknown): string => describeCourierError(cause, providerLabel, provider);
 
   /**
    * The lines a `weights_missing` refusal names, or `null` if that is not what
@@ -473,8 +487,17 @@ export function CourierDialog({
   })();
 
   return (
-    <Modal title={D.title(providerLabel, index)} onClose={onClose} footer={footer}>
+    <Modal
+      title={parcel.shipmentGroup ? D.combinedTitle(providerLabel, index) : D.title(providerLabel, index)}
+      onClose={onClose}
+      footer={footer}
+    >
       <div className="stack">
+        {parcel.shipmentGroup ? (
+          <Banner tone="info" title="Combined shipment">
+            {D.combinedNotice(parcel.shipmentGroup.orderNumbers)}
+          </Banner>
+        ) : null}
         <p className="muted" style={{ fontSize: 'var(--t-sm)', margin: 0 }}>
           {D.recipient}: {String((order.shippingAddress as { name?: unknown }).name ?? order.email)}{' '}
           · {shortAddress(order.shippingAddress)}
@@ -485,7 +508,7 @@ export function CourierDialog({
         {phase.kind === 'weights' ? (
           <>
             <Banner tone="warn" title={D.weightsTitle}>
-              {canWeigh ? D.weightsBlocking : D.weightsNoPermission}
+              {canWeigh ? D.weightsBlocking(providerLabel) : D.weightsNoPermission(providerLabel)}
             </Banner>
             {canWeigh ? weightInputs(phase.lines) : itemList(phase.lines)}
           </>

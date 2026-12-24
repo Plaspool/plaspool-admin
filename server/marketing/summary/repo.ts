@@ -202,10 +202,12 @@ async function readLatestLedger(
 ): Promise<(LedgerEntry & { customerEmail: string })[]> {
   const res = await db.execute(sql`
     SELECT l.id, l.kind, l.delta, l.balance_after, l.reason, l.program_id,
-           p.name AS program_name, l.return_request_id, l.order_id,
+           p.name AS program_name, l.promotion_id, pm.name AS promotion_name,
+           l.return_request_id, l.order_id,
            l.actor_type, l.actor_id, l.created_at, l.customer_email
       FROM marketing_ledger l
       LEFT JOIN marketing_programs p ON p.id = l.program_id
+      LEFT JOIN marketing_promotions pm ON pm.id = l.promotion_id
      ORDER BY l.created_at DESC, l.id DESC
      LIMIT ${limit}`);
 
@@ -217,6 +219,8 @@ async function readLatestLedger(
     reason: String(row.reason),
     programId: row.program_id == null ? null : String(row.program_id),
     programName: row.program_name == null ? null : String(row.program_name),
+    promotionId: row.promotion_id == null ? null : String(row.promotion_id),
+    promotionName: row.promotion_name == null ? null : String(row.promotion_name),
     returnRequestId: row.return_request_id == null ? null : String(row.return_request_id),
     orderId: row.order_id == null ? null : String(row.order_id),
     actorType: String(row.actor_type) as LedgerEntry['actorType'],

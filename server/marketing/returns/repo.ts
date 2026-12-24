@@ -1328,6 +1328,9 @@ export async function inspect(
       email: sql`upd.customer_email`,
       customerId: sql`upd.customer_id`,
       programId: sql`upd.program_id`,
+      /* No promotion: a return award is earned at the counter, not credited by an
+       * offer. The column exists for 1420's two reward kinds only. */
+      promotionId: sql`NULL`,
       kind: 'return_award',
       delta: sql`upd.points_awarded`,
       /*
@@ -1362,6 +1365,7 @@ export async function inspect(
          * the one `marketing_ledger_bonus_uq` makes unrepeatable.
          */
         programId: sql`NULL`,
+        promotionId: sql`NULL`,
         kind: 'manual',
         delta: sql`${topUp}::integer`,
         balanceAfter: sql`bal.balance`,

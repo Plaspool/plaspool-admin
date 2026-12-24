@@ -20,6 +20,7 @@ import type { TemplateSet } from '../../../email/system-templates';
 import {
   LIFECYCLE_ATTEMPTS,
   asErrorSubject,
+  lineRefs,
   readOrder,
   type Order,
   type OrderRead,
@@ -50,8 +51,17 @@ import {
 
 export type FulfillmentStatus = 'pending' | 'shipped' | 'delivered' | 'cancelled';
 
-/** Which courier booked a parcel. NULL on the row = shipped by hand. */
-export type CourierProvider = 'fez' | 'terminal';
+/**
+ * Which courier booked a parcel. NULL on the row = shipped by hand.
+ *
+ * A DELIBERATE COPY of logistics' `ProviderId`. Orders cannot import it —
+ * `logistics/service.ts` already imports this module, so an import the other way
+ * would be a cycle and a layering inversion (Orders does not know couriers
+ * exist; couriers know Orders exists). The copy is checked, not trusted:
+ * `logistics/service.ts` asserts `SameUnion<CourierProvider, ProviderId>`, so
+ * adding a courier on one side and not the other stops the build.
+ */
+export type CourierProvider = 'fez' | 'terminal' | 'travella';
 
 /** Our normalised reading of the courier's last raw status (migration 0980). */
 export type CourierState =
@@ -85,6 +95,9 @@ export interface Fulfillment {
   providerCostMinor: number | null;
   providerSyncedAt: number | null;
   providerLastError: string | null;
+  /* ── shipping matching (1440). NULL = ships alone; set = shares one physical
+   *  box / one courier booking with every member of the group under this id. ── */
+  shipmentGroupId: string | null;
 }
 
 const FULFILLMENT_COLUMNS = [
@@ -106,6 +119,7 @@ const FULFILLMENT_COLUMNS = [
   'provider_cost_minor',
   'provider_synced_at',
   'provider_last_error',
+  'shipment_group_id',
 ];
 
 /** `SELECT`/`RETURNING` list, optionally alias-qualified. Shared with repo/courier.ts. */
@@ -140,10 +154,11 @@ export function rowToFulfillment(row: Record<string, unknown>): Fulfillment {
     providerCostMinor: row.provider_cost_minor == null ? null : Number(row.provider_cost_minor),
     providerSyncedAt: toEpochMsOrNull(row.provider_synced_at),
     providerLastError: text(row.provider_last_error),
+    shipmentGroupId: text(row.shipment_group_id),
   };
 }
 
-const LINE_AGG = sql`
+export const LINE_AGG = sql`
   COALESCE((
     SELECT json_agg(json_build_object('id', fl.id, 'order_line_id', fl.order_line_id,
                                       'qty', fl.qty) ORDER BY fl.id)
@@ -823,6 +838,242 @@ export const deliverFulfillment = (
   revealedBoxes(db, { fulfillmentId: id }).then((boxes) =>
     fulfillmentTransition(db, id, deliverTransition(boxes), now, link, actorId, templates),
   );
+
+export interface FulfillmentGroupTarget {
+  fulfillment: Fulfillment;
+  order: OrderRead;
+  link: AccessLink | null;
+}
+
+interface GroupMailRow {
+  id: string;
+  fulfillment_id: string;
+  kind: 'shipment' | 'delivered' | 'review_invite';
+  dedupe_key: string;
+  to_email: string;
+  subject: string;
+  body: string;
+  html: string | null;
+}
+
+interface GroupOrderRow {
+  order_id: string;
+  event_id: string;
+  revision: number;
+  generation: number;
+  payload: unknown;
+}
+
+/**
+ * Move a whole combined box to its next lifecycle state in ONE statement.
+ *
+ * The ordinary transition above deliberately handles one fulfilment. A group is
+ * different: half its members shipped and half still pending is not a state the
+ * customer or the warehouse can act on. This path locks every affected order,
+ * then the group, then its members in a deterministic order, and writes the
+ * fulfilment transitions, timeline entries, email intents and (for SHIP) each
+ * order's fulfilled settlement behind the same revision/membership guard.
+ */
+export async function transitionFulfillmentGroup(
+  db: Db,
+  kind: 'ship' | 'deliver',
+  groupId: string,
+  groupRevision: number,
+  primaryId: string,
+  targets: readonly FulfillmentGroupTarget[],
+  now: number,
+  actorId: string | null,
+  templates: TemplateSet,
+  details?: FulfillmentDetails,
+): Promise<Fulfillment | null> {
+  const ordered = [...new Map(targets.map((target) => [target.fulfillment.id, target])).values()]
+    .sort((a, b) => a.fulfillment.id.localeCompare(b.fulfillment.id));
+  if (ordered.length === 0) return null;
+
+  const transition = kind === 'ship' ? shipTransition(details) : deliverTransition(new Map());
+  const mails: GroupMailRow[] = [];
+  const orders = new Map<string, GroupOrderRow>();
+
+  for (const target of ordered) {
+    const boxes = kind === 'deliver'
+      ? await revealedBoxes(db, { fulfillmentId: target.fulfillment.id })
+      : new Map<string, { title: string }[][]>();
+    const targetTransition = kind === 'ship' ? shipTransition(details) : deliverTransition(boxes);
+    const owed = targetTransition.mail?.(target.order, target.fulfillment, target.link, templates);
+    const owedMails = owed === undefined ? [] : Array.isArray(owed) ? owed : [owed];
+    for (const mail of owedMails) {
+      mails.push({
+        id: newId(ID.emailIntent),
+        fulfillment_id: target.fulfillment.id,
+        kind: mail.kind,
+        dedupe_key: mail.dedupeKey,
+        to_email: mail.to,
+        subject: mail.subject,
+        body: mail.body,
+        html: mail.html ?? null,
+      });
+    }
+
+    if (!orders.has(target.order.order.id)) {
+      const shipping = withDetails(target.fulfillment, details);
+      orders.set(target.order.order.id, {
+        order_id: target.order.order.id,
+        event_id: newId(ID.event),
+        revision: target.order.order.revision,
+        generation: target.order.generation,
+        payload: kind === 'ship'
+          ? {
+              orderId: target.order.order.id,
+              orderNumber: target.order.order.orderNumber,
+              fulfillmentId: target.fulfillment.id,
+              carrier: shipping.carrier,
+              trackingNumber: shipping.trackingNumber,
+              lines: lineRefs(target.order.lines),
+              fulfilledAt: now,
+            }
+          : null,
+      });
+    }
+  }
+
+  const orderIds = [...orders.keys()].sort();
+  const expected = ordered.map((target) => ({
+    id: target.fulfillment.id,
+    timeline_id: newId(ID.timeline),
+    revision: target.fulfillment.revision,
+  }));
+  const expectedOrders = [...orders.values()];
+  const allowedOrderStatus = sql`o.status IN ('paid', 'partially_refunded', 'fulfilled')`;
+
+  const ctes: SQL[] = [
+    sql`order_lock AS (
+      SELECT id FROM shop_orders
+       WHERE id IN (${sql.join(orderIds.map((id) => sql`${id}`), sql`, `)})
+       ORDER BY id FOR UPDATE
+    )`,
+    sql`group_lock AS (
+      SELECT g.* FROM shop_shipment_groups g
+       WHERE g.id = ${groupId} AND EXISTS (SELECT 1 FROM order_lock)
+       FOR UPDATE
+    )`,
+    sql`members AS (
+      SELECT f.* FROM shop_fulfillments f
+        JOIN group_lock g ON g.id = f.shipment_group_id
+       ORDER BY f.id FOR UPDATE OF f
+    )`,
+    sql`expected AS (
+      SELECT * FROM jsonb_to_recordset(${JSON.stringify(expected)}::jsonb)
+        AS e(id text, timeline_id text, revision integer)
+    )`,
+    sql`expected_orders AS (
+      SELECT * FROM jsonb_to_recordset(${JSON.stringify(expectedOrders)}::jsonb)
+        AS e(order_id text, event_id text, revision integer, generation integer, payload jsonb)
+    )`,
+    sql`valid AS (
+      SELECT (SELECT count(*) FROM group_lock) = 1
+         AND (SELECT count(*) FROM order_lock) = ${orderIds.length}
+         AND (SELECT revision FROM group_lock LIMIT 1) = ${groupRevision}
+         AND EXISTS (SELECT 1 FROM members WHERE id = ${primaryId})
+         AND NOT EXISTS (
+           SELECT 1 FROM expected e
+            WHERE NOT EXISTS (
+              SELECT 1 FROM members m WHERE m.id = e.id AND m.revision = e.revision
+            )
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM members m
+            WHERE NOT EXISTS (SELECT 1 FROM expected e WHERE e.id = m.id)
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM expected_orders eo
+             JOIN shop_orders o ON o.id = eo.order_id
+            WHERE o.revision <> eo.revision
+               OR o.lifecycle_generation <> eo.generation
+               OR NOT (${allowedOrderStatus})
+         ) AS ok
+    )`,
+    sql`changed AS (
+      UPDATE shop_fulfillments f
+         SET ${transition.set(now)}, revision = f.revision + 1
+        FROM members m, valid v
+       WHERE f.id = m.id AND v.ok AND ${transition.guard}
+      RETURNING ${sql.raw(returning('f'))}
+    )`,
+    sql`timeline AS (
+      INSERT INTO shop_order_events (id, order_id, type, message, occurred_at, actor_id)
+      SELECT e.timeline_id, changed.order_id, ${transition.timeline.type},
+             ${transition.timeline.message}, ${now}, ${actorId}
+        FROM changed
+        JOIN expected e ON e.id = changed.id
+      RETURNING 1
+    )`,
+    sql`mail_input AS (
+      SELECT * FROM jsonb_to_recordset(${JSON.stringify(mails)}::jsonb)
+        AS m(id text, fulfillment_id text, kind text, dedupe_key text, to_email text,
+             subject text, body text, html text)
+    )`,
+    sql`mails AS (
+      INSERT INTO shop_order_email_intents
+        (id, order_id, kind, to_email, subject, body, html, created_at, dedupe_key)
+      SELECT m.id, changed.order_id, m.kind, m.to_email,
+             m.subject, m.body, m.html, ${now}, m.dedupe_key
+        FROM changed
+        JOIN mail_input m ON m.fulfillment_id = changed.id
+      ON CONFLICT (dedupe_key) DO NOTHING
+      RETURNING 1
+    )`,
+  ];
+
+  if (kind === 'ship') {
+    ctes.push(
+      sql`order_input AS (
+        SELECT * FROM jsonb_to_recordset(${JSON.stringify(expectedOrders)}::jsonb)
+          AS o(order_id text, event_id text, revision integer, generation integer, payload jsonb)
+      )`,
+      sql`settled AS (
+        UPDATE shop_orders o
+           SET status = 'fulfilled', fulfilled_at = ${now}, revision = o.revision + 1
+          FROM order_input oi, valid v
+         WHERE o.id = oi.order_id
+           AND v.ok
+           AND o.revision = oi.revision
+           AND o.lifecycle_generation = oi.generation
+           AND o.status = 'paid'
+           AND NOT EXISTS (
+             SELECT 1 FROM shop_order_lines ol
+              WHERE ol.order_id = o.id
+                AND ol.qty > (
+                  COALESCE((
+                    SELECT sum(fl.qty) FROM shop_fulfillment_lines fl
+                      JOIN shop_fulfillments f ON f.id = fl.fulfillment_id
+                     WHERE fl.order_line_id = ol.id
+                       AND f.status IN ('shipped', 'delivered')
+                  ), 0)
+                  + COALESCE((
+                    SELECT sum(fl.qty) FROM shop_fulfillment_lines fl
+                      JOIN changed c ON c.id = fl.fulfillment_id
+                     WHERE fl.order_line_id = ol.id
+                  ), 0)
+                )
+           )
+        RETURNING o.id
+      )`,
+      sql`emit AS (
+        INSERT INTO commerce_events (id, type, subject_id, payload, occurred_at)
+        SELECT oi.event_id, 'order.fulfilled', oi.order_id, oi.payload, ${now}
+          FROM order_input oi
+          JOIN settled s ON s.id = oi.order_id
+        RETURNING 1
+      )`,
+    );
+  }
+
+  const res = await db.execute(sql`WITH ${sql.join(ctes, sql`, `)} SELECT ok FROM valid`);
+  if (res.rows[0]?.ok !== true) return null;
+  const primary = await readFulfillment(db, primaryId);
+  if (!primary) throw new NotFoundError(primaryId);
+  return primary.fulfillment;
+}
 
 export const cancelFulfillment = (
   db: Db,

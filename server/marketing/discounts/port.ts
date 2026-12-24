@@ -42,8 +42,10 @@ import type {
  * ═══════════════════════════════════════════════════════════════════════════
  */
 
-/** What one row has to say about whether it still applies. */
-interface CodeRow {
+/** What one row has to say about whether it still applies. Exported alongside
+ *  `discountRule` because `promotions/port.ts` reads a promotion's code into the
+ *  same shape rather than inventing a second one. */
+export interface CodeRow {
   id: string;
   code: string;
   kind: 'percent' | 'fixed_amount' | 'free_shipping';
@@ -52,6 +54,8 @@ interface CodeRow {
   shippingCapMinor: number | null;
   currency: string | null;
   status: string;
+  /** `'code'` is typable, `'auto'` belongs to a promotion and is not (spec §4.2). */
+  applyMode: string;
   startsAt: number | null;
   endsAt: number | null;
   maxRedemptions: number | null;
@@ -126,6 +130,12 @@ function ruleFor(row: CodeRow, currency: string): CodeDiscount {
       };
 }
 
+/* Exported for `promotions/port.ts`, which produces the SAME customer-facing words
+   for the SAME kind of rule. Two implementations of "15% off" in one subsystem is
+   how a typed code and a server-resolved one start to read differently on an
+   invoice, and the freeze cannot tell them apart by construction. */
+export { labelFor as discountLabel, ruleFor as discountRule };
+
 /**
  * The judgement, as data — every reason in one place and in one order.
  *
@@ -134,6 +144,12 @@ function ruleFor(row: CodeRow, currency: string): CodeDiscount {
  * because each line has to name its own reason, which is the entire feature.
  */
 function refuse(row: CodeRow, currency: string, now: number): DiscountRejection | null {
+  /* AN AUTOMATIC OFFER IS NOT TYPABLE, and `not_found` is the right word rather
+     than a new one: telling a shopper "that code does not exist" is exactly what is
+     true from where they stand, and it does not disclose that a promotion they are
+     not entitled to exists at all. This line is the whole of spec §4.2 — without it
+     an `auto` code copied out of the admin's list becomes a public discount. */
+  if (row.applyMode === 'auto') return 'not_found';
   // A switched-off code is switched off whether or not its window is open.
   if (row.status !== 'active') return 'disabled';
   if (row.startsAt !== null && now < row.startsAt) return 'not_started';
@@ -157,7 +173,7 @@ export function discountPort(db: Db): DiscountCodePort {
     async validate({ code, currency, now }): Promise<DiscountOutcome> {
       const res = await db.execute(sql`
         SELECT id, code, kind, percent_bps, amount_minor, currency,
-               shipping_cap_minor, status,
+               shipping_cap_minor, status, apply_mode,
                starts_at, ends_at, max_redemptions, redeemed_count
           FROM marketing_discount_codes
          WHERE code = ${normalise(code)}`);
@@ -174,6 +190,7 @@ export function discountPort(db: Db): DiscountCodePort {
         shippingCapMinor:
           raw.shipping_cap_minor == null ? null : Number(raw.shipping_cap_minor),
         status: String(raw.status),
+        applyMode: String(raw.apply_mode ?? 'code'),
         /* `Number`, not a bare comparison: `starts_at` and `ends_at` are bigint
          * columns, which the Neon driver hands back as STRINGS and PGlite is
          * configured to imitate — so `"1786600001000" > now` would be a string

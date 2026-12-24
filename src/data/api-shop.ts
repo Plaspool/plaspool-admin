@@ -668,7 +668,15 @@ export interface ShopOrderLine {
 
 export type FulfillmentStatus = 'pending' | 'shipped' | 'delivered' | 'cancelled';
 
-export type CourierProviderId = 'manual' | 'fez' | 'terminal';
+/**
+ * `manual` plus every courier the server knows. Mirrors `ProviderId` in
+ * `server/shop/logistics/port.ts`, and the assertion in `service.ts` is what
+ * keeps the two lists the same length — a courier added on the server but not
+ * here fails a typecheck rather than rendering as nothing.
+ */
+export type CourierProviderId = 'manual' | 'fez' | 'terminal' | 'travella';
+/** The couriers that can actually CARRY a parcel — everything except `manual`. */
+export type CourierActiveId = Exclude<CourierProviderId, 'manual'>;
 export type CourierState =
   | 'draft' | 'booked' | 'picked_up' | 'in_transit' | 'delivered'
   | 'returned' | 'cancelled' | 'failed' | 'unknown';
@@ -685,7 +693,7 @@ export interface ShopFulfillment {
   revision: number;
   lines: { id: string; orderLineId: string; qty: number }[];
   /** Courier booking (migration 0980) — all absent on responses from before couriers shipped; read as null. */
-  provider?: Exclude<CourierProviderId, 'manual'> | null;
+  provider?: CourierActiveId | null;
   providerRef?: string | null;
   providerStatus?: string | null;
   courierState?: CourierState | null;
@@ -694,7 +702,52 @@ export interface ShopFulfillment {
   providerCostMinor?: number | null;
   providerSyncedAt?: number | null;
   providerLastError?: string | null;
+  /** Migration 1440. Null/absent means this parcel ships alone. */
+  shipmentGroupId?: string | null;
+  shipmentGroup?: ShopShipmentGroupSummary | null;
 }
+
+/** The combined parcel hydrated onto every grouped fulfillment in OrderDetail. */
+export interface ShopShipmentGroupSummary {
+  id: string;
+  orderNumbers: string[];
+  siblings: { orderId: string; orderNumber: string; fulfillmentId: string }[];
+  providerCostMinor: number | null;
+}
+
+/** The persisted shipment-group row returned by the combine endpoint. */
+export interface ShopShipmentGroup {
+  id: string;
+  matchKey: string;
+  createdBy: string | null;
+  createdAt: number;
+  providerCostMinor: number | null;
+  revision: number;
+}
+
+/** One actionable partner order: attach its pending parcel or create one for the
+ *  remaining goods. An unfilled mystery box is shown but cannot be selected. */
+export interface ShopShippingMatch {
+  orderId: string;
+  orderNumber: string;
+  email: string;
+  placedAt: number;
+  itemCount: number;
+  remainingQty: number;
+  fulfillmentId: string | null;
+  shipmentGroupId: string | null;
+  canCreateFulfillment: boolean;
+  unfilledBox: boolean;
+}
+
+export interface ShopShippingCluster {
+  matchKey: string;
+  orders: ShopShippingMatch[];
+}
+
+export type ShopCombineOrderInput =
+  | { orderId: string; mode: 'create_fulfillment' }
+  | { orderId: string; mode: 'attach_fulfillment'; fulfillmentId: string };
 
 /**
  * The delivery-courier surface (`server/shop/logistics/*`, migration 0980).
@@ -722,11 +775,18 @@ export interface ShopCourierProviderStatus {
    * parcels and can never hear what happened to them.
    */
   webhookReady: boolean;
-  environment: 'sandbox' | 'live';
+  /**
+   * `unknown` is a real answer, not a placeholder. Travella's sandbox is a
+   * property of the KEY rather than of the base URL, so on a settings read
+   * there is nothing to classify — only a live `GET /wallet` says which mode a
+   * key is in. Both existing couriers can always answer, so `unknown` is only
+   * ever rendered for the third one.
+   */
+  environment: 'sandbox' | 'live' | 'unknown';
   webhookUrl: string;
 }
 export interface ShopCourierWebhookRow {
-  id: string; provider: 'fez' | 'terminal'; providerRef: string | null; rawStatus: string | null;
+  id: string; provider: CourierActiveId; providerRef: string | null; rawStatus: string | null;
   verified: boolean; applied: 'applied' | 'ignored' | 'unmatched' | 'rejected'; receivedAt: number;
 }
 export interface ShopCourierSettings {
@@ -736,7 +796,13 @@ export interface ShopCourierSettings {
   revision: number;
   /** Rides along on every settings read (`settingsView` in the courier routes); tolerated, not yet shown. */
   updatedAt: number;
-  providers: { fez: ShopCourierProviderStatus; terminal: ShopCourierProviderStatus };
+  /**
+   * A `Record` over the union rather than two named keys, so the settings screen
+   * cannot render a courier list shorter than the server's. `Object.entries` of
+   * this is the webhook loop, and a courier the server reports but this type
+   * never mentioned used to be invisible here permanently.
+   */
+  providers: Record<CourierActiveId, ShopCourierProviderStatus>;
   variantsMissingWeight: number;
   variantsTotal: number;
   recentWebhooks: ShopCourierWebhookRow[];
@@ -792,7 +858,7 @@ export interface ShopCourierOption {
 }
 export interface ShopCourierMissingWeight { orderLineId: string; variantId: string; sku: string; title: string }
 export interface ShopCourierQuote {
-  provider: 'fez' | 'terminal';
+  provider: CourierActiveId;
   providerLabel: string;
   weightKg: number;
   quoteRef: string | null;
@@ -832,17 +898,19 @@ export interface ShopCourierRefresh {
  * ═══════════════════════════════════════════════════════════════════════════
  */
 export type ShopCourierDiagnosticRequest =
-  | { check: 'connection'; provider: 'fez' | 'terminal' }
+  | { check: 'connection'; provider: CourierActiveId }
   | {
       check: 'quote';
-      provider: 'fez' | 'terminal';
+      /** TRAVELLA CHARGES ₦100 FOR THIS ONE, on success. `charge` in the answer
+       *  says so after the fact; the copy on the button says it before. */
+      provider: CourierActiveId;
       /** A made-up destination. No name and no phone: this check is about an ADDRESS —
        *  the recipient is synthesised on the server from the shop's own ship-from. */
       to: { line1: string; city: string; region: string; postalCode?: string };
       /** Defaults to 1000 g on the server. */
       weightGrams?: number;
       }
-  | { check: 'webhook_self_test'; provider: 'fez' | 'terminal' }
+  | { check: 'webhook_self_test'; provider: CourierActiveId }
   | { check: 'provider_simulate'; provider: 'terminal'; shipmentId: string };
 
 /**
@@ -1245,6 +1313,9 @@ export interface ShopOrderDetail {
   boxFills?: ShopBoxFill[];
   /** Migration 1240. When the shop couldn't fill this order's box by itself. */
   boxShortAt?: number | null;
+  /** Migration 1440. Other paid online orders that can still share this delivery. */
+  shippingMatches?: ShopShippingMatch[];
+  existingUnbookedGroupId?: string | null;
 }
 
 // ------------------------------------------------------------ manual orders
@@ -2508,7 +2579,7 @@ export const shopApi = {
     });
   },
 
-  async registerCourierWebhook(provider: 'fez' | 'terminal'): Promise<void> {
+  async registerCourierWebhook(provider: CourierActiveId): Promise<void> {
     await shopFetch<{ ok: boolean }>(`${BASE}/logistics/webhooks/register`, {
       method: 'POST',
       body: { provider },
@@ -2762,6 +2833,36 @@ export const shopApi = {
       id,
       subject: 'Order',
       signal,
+    });
+  },
+
+  /** Active clusters of unbooked orders that share a customer and destination. */
+  async listShippingMatches(limit = 20, signal?: AbortSignal): Promise<ShopShippingCluster[]> {
+    const res = await shopFetch<{ groups: ShopShippingCluster[] }>(
+      `${BASE}/shipping-matches`,
+      { query: { limit }, signal },
+    );
+    return Array.isArray(res?.groups) ? res.groups : [];
+  },
+
+  /** Combine under one physical parcel while every order keeps its own finances. */
+  async combineShippingMatches(body: {
+    orders: ShopCombineOrderInput[];
+    existingGroupId?: string | null;
+  }): Promise<{ group: ShopShipmentGroup; fulfillments: ShopFulfillment[] }> {
+    return shopFetch(`${BASE}/shipping-matches/combine`, {
+      method: 'POST',
+      body,
+      subject: 'Order',
+    });
+  },
+
+  /** Detach an unbooked group and keep each member as a standalone parcel. */
+  async ungroupShipment(groupId: string): Promise<{ ok: true }> {
+    return shopFetch(`${BASE}/shipment-groups/${seg(groupId)}`, {
+      method: 'DELETE',
+      id: groupId,
+      subject: 'Order',
     });
   },
 

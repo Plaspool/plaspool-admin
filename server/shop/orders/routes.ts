@@ -53,13 +53,9 @@ import {
   type OrderTimelineEntry,
 } from './repo/orders';
 import {
-  cancelFulfillment,
   createFulfillment,
-  deliverFulfillment,
   listFulfillments,
   readFulfillment,
-  shipFulfillment,
-  updateFulfillmentDetails,
   type Fulfillment,
 } from './repo/fulfillments';
 import {
@@ -75,6 +71,18 @@ import { readRestock, restockCancelledOrder } from './repo/restock';
 import { boxLinesFor, boxShortAt, listBoxFills, revealedBoxes, saveBoxFill } from '../boxes/fills';
 import { processMysteryBoxes } from '../boxes/auto';
 import { returnBoxItemsToStock } from '../boxes/restock';
+import { findShippingMatches, listShippingClusters } from './matching';
+import {
+  assertOrderGroupsCancellable,
+  cancelShipmentGroupMember,
+  combineShipping,
+  deliverShipmentGroup,
+  shipmentGroupSummary,
+  shipShipmentGroup,
+  unbookedGroupIdForOrder,
+  ungroupShipping,
+  updateShipmentGroupDetails,
+} from './repo/shipment-groups';
 
 /**
  * The HTTP surface (brief §6).
@@ -212,6 +220,32 @@ const FulfillmentBody = z
     carrier: str().max(300).nullable().optional(),
     trackingNumber: str().max(300).nullable().optional(),
   })
+  .strict();
+
+/** `POST /admin/shipping-matches/combine` — one action per distinct order. */
+const CombineShippingBody = z
+  .object({
+    orders: z
+      .array(
+        z.discriminatedUnion('mode', [
+          z.object({ orderId: str().min(1).max(300), mode: z.literal('create_fulfillment') }).strict(),
+          z
+            .object({
+              orderId: str().min(1).max(300),
+              mode: z.literal('attach_fulfillment'),
+              fulfillmentId: str().min(1).max(300),
+            })
+            .strict(),
+        ]),
+      )
+      .min(1)
+      .max(100),
+    existingGroupId: str().min(1).max(300).nullable().optional(),
+  })
+  .strict();
+
+const ShippingMatchesQuery = z
+  .object({ limit: z.coerce.number().int().min(1).max(100).optional() })
   .strict();
 
 /**
@@ -536,6 +570,27 @@ function registerAdminRoutes(
     return c.json(await searchOrders(db, { ...q, search, era }));
   });
 
+  /** Active clusters of paid online orders that can still share one courier box. */
+  routes.get('/admin/shipping-matches', auth, async (c) => {
+    const q = readQuery(c, ShippingMatchesQuery);
+    return c.json({ groups: await listShippingClusters(currentDb(c), q.limit ?? 20) });
+  });
+
+  /** Combine under one shipment group; the repo's single CTE is the transaction. */
+  routes.post('/admin/shipping-matches/combine', auth, async (c) => {
+    const db = currentDb(c);
+    const body = await readJson(c, CombineShippingBody);
+    const result = await combineShipping(db, body, currentUser(c).id, deps().now());
+    return c.json(result);
+  });
+
+  /** Detach an unbooked group, keeping each member as a standalone pending parcel. */
+  routes.delete('/admin/shipment-groups/:groupId', auth, async (c) => {
+    const db = currentDb(c);
+    await ungroupShipping(db, pathParam(c, 'groupId'), currentUser(c).id, deps().now());
+    return c.json({ ok: true });
+  });
+
   routes.get('/admin/orders/:id', auth, async (c) => {
     const db = currentDb(c);
     const read = await requireOrder(db, pathParam(c, 'id'));
@@ -674,7 +729,7 @@ function registerAdminRoutes(
       /* Nothing at all was asked for. `.strict()` already refused unknown keys,
        * so an empty object is a caller that meant to send something. */
       if (!hasDetails) throw new BadRequestError('status');
-      const fulfillment = await updateFulfillmentDetails(db, id, {
+      const fulfillment = await updateShipmentGroupDetails(db, id, {
         carrier: body.carrier,
         trackingNumber: body.trackingNumber,
       });
@@ -698,45 +753,45 @@ function registerAdminRoutes(
        * because the link is an HMAC over the order NUMBER, which this route has
        * only the fulfilment id for.
        */
-      const delivering = await requireOrder(db, existing.fulfillment.orderId);
       return c.json({
-        fulfillment: await deliverFulfillment(
+        fulfillment: await deliverShipmentGroup(
           db,
           id,
           now,
           actorId,
-          linkFor(c, delivering, deps()),
           await loadTemplates(db),
+          (order) => linkFor(c, order, deps()),
         ),
       });
     }
     if (body.status === 'cancelled') {
-      return c.json({ fulfillment: await cancelFulfillment(db, id, now, actorId) });
+      return c.json({ fulfillment: await cancelShipmentGroupMember(db, id, now, actorId) });
     }
 
-    const order = await requireOrder(db, existing.fulfillment.orderId);
-    const fulfillment = await shipFulfillment(
+    const fulfillment = await shipShipmentGroup(
       db,
       id,
       now,
-      linkFor(c, order, deps()),
       actorId,
       await loadTemplates(db),
       /* Ship-time details ride the SAME statement as the transition, so the
        * shipment email renders the values the operator just confirmed — see
        * `shipTransition`. Absent fields keep whatever the parcel holds. */
       hasDetails ? { carrier: body.carrier, trackingNumber: body.trackingNumber } : undefined,
+      (order) => linkFor(c, order, deps()),
     );
-    const settled = await settleOrderFulfilled(
-      db,
-      order.order.id,
-      {
-        fulfillmentId: fulfillment.id,
-        carrier: fulfillment.carrier,
-        trackingNumber: fulfillment.trackingNumber,
-      },
-      now,
-    );
+    const settled = existing.fulfillment.shipmentGroupId
+      ? (await readOrder(db, existing.fulfillment.orderId))?.order ?? null
+      : await settleOrderFulfilled(
+          db,
+          existing.fulfillment.orderId,
+          {
+            fulfillmentId: fulfillment.id,
+            carrier: fulfillment.carrier,
+            trackingNumber: fulfillment.trackingNumber,
+          },
+          now,
+        );
     return c.json({ fulfillment, order: settled });
   });
 
@@ -972,6 +1027,11 @@ function registerAdminRoutes(
         seen.add(choice.orderLineId);
       }
     }
+
+    /* A refund cannot be taken back once a combined parcel has shipped or a
+     * live courier is on its way. Ask before money moves; the order transition
+     * repeats the same guard under locks before it changes any state. */
+    await assertOrderGroupsCancellable(db, read.order.id);
 
     let refundedAmount: number | undefined;
 
@@ -1340,6 +1400,17 @@ async function withActorNames(db: Db, timeline: OrderTimelineEntry[]) {
  * screen missing whatever the next field added is, with no error anywhere.
  */
 async function orderDetail(db: Db, read: OrderRead, deps: ResolvedDeps) {
+  const fulfillments = await listFulfillments(db, read.order.id);
+  const groupIds = [...new Set(fulfillments.map((f) => f.shipmentGroupId).filter((id): id is string => id !== null))];
+  const groups = await Promise.all(groupIds.map((id) => shipmentGroupSummary(db, id)));
+  const byGroup = new Map(groups.filter((group) => group !== null).map((group) => [group.id, group]));
+  const online = read.order.source === 'online';
+  const [shippingMatches, existingUnbookedGroupId] = online
+    ? await Promise.all([
+        findShippingMatches(db, read.order.id),
+        unbookedGroupIdForOrder(db, read.order.id),
+      ])
+    : [[], null];
   return {
     order: read.order,
     lines: read.lines,
@@ -1362,7 +1433,13 @@ async function orderDetail(db: Db, read: OrderRead, deps: ResolvedDeps) {
     boxFills: await listBoxFills(db, read.order.id),
     /* Migration 1240. When the shop could not fill this order's box by itself. */
     boxShortAt: await boxShortAt(db, read.order.id),
-    fulfillments: await listFulfillments(db, read.order.id),
+    fulfillments: fulfillments.map((f) =>
+      f.shipmentGroupId === null
+        ? f
+        : { ...f, shipmentGroup: byGroup.get(f.shipmentGroupId) ?? null },
+    ),
+    shippingMatches,
+    existingUnbookedGroupId,
     timeline: await withActorNames(db, await listTimeline(db, read.order.id)),
     /*
      * THE EMAIL INTENTS ARE PART OF THE ADMIN VIEW, and brief §5 says why: "an email you

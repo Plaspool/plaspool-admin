@@ -1,7 +1,127 @@
-export type ProviderId = 'fez' | 'terminal';
+export type ProviderId = 'fez' | 'terminal' | 'travella';
+
+/**
+ * THE SAME UNION AS A TUPLE, because `zod` needs literals it can hold and a
+ * `Record<ProviderId, …>` cannot give it any.
+ *
+ * The assertion below is what keeps the two in step in BOTH directions, and it is
+ * here rather than at each `z.enum` call site so a courier cannot be added to the
+ * type and left out of the API. `routes.ts` and `webhooks.ts` used to hand-write
+ * `['fez', 'terminal']` twice each; a third courier would have passed typecheck,
+ * been offered by the settings screen, and been refused by the schema on save.
+ *
+ * A missing name makes `_PROVIDERS_ARE_THE_UNION` resolve to `never` and the
+ * `= true` below stops compiling. An extra one fails where the tuple is used as
+ * `readonly ProviderId[]`.
+ */
+export const PROVIDER_IDS = ['fez', 'terminal', 'travella'] as const;
+export const SETTINGS_PROVIDER_IDS = ['manual', ...PROVIDER_IDS] as const;
+
+/**
+ * Mutual assignability: the two unions must name exactly each other.
+ *
+ * Exported because Orders keeps its OWN copy of the courier union
+ * (`orders/repo/fulfillments.ts#CourierProvider`) and cannot import this one —
+ * `logistics/service.ts` already imports Orders, so the reverse would be a cycle
+ * and a layering inversion. A copy needs a checker, and this is the checker.
+ */
+export type SameUnion<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
+
+/** Every courier, plus `manual` for a shop that ships by hand. */
+export type SettingsProvider = (typeof SETTINGS_PROVIDER_IDS)[number];
+
+const _PROVIDERS_ARE_THE_UNION: SameUnion<ProviderId, (typeof PROVIDER_IDS)[number]> = true;
+void _PROVIDERS_ARE_THE_UNION;
 export type CourierState =
   | 'draft' | 'booked' | 'picked_up' | 'in_transit' | 'delivered'
   | 'returned' | 'cancelled' | 'failed' | 'unknown';
+
+/**
+ * WHICH OF THE THREE QUESTIONS EACH COURIER ANSWERS, as a map rather than a
+ * ternary — and the shape is the point, not the content.
+ *
+ * Every one of these used to be spelled `provider === 'x' ? a : b`. A union of
+ * two makes that look exhaustive when it is not: a THIRD courier lands in the
+ * `: b` arm and silently inherits the second courier's behaviour. Travella is
+ * where that would have been found — `status.ts` mistranslating its statuses,
+ * `deps.ts` building it from `TERMINAL_SECRET_KEY`, the health route judging it
+ * by the same variable. A `Record<ProviderId, …>` cannot be silently incomplete:
+ * `tsc` refuses it until the new courier is classified, which is the only
+ * honest moment to decide.
+ */
+
+/**
+ * Does this courier price PER KILOGRAMME, so that a line with no weight is a
+ * price built on a guess rather than a rounding difference?
+ *
+ * Fez bands 0–5 kg into one price, so a missing weight there is a warning.
+ * Terminal prices per item by weight, and Travella multiplies `unitWeightKg` by
+ * `quantity` — worse, measured 2026-12-17: omit both weight fields and Travella
+ * answers 201 having quietly priced the parcel at `weightKg: 1`. So both of
+ * those refuse before the courier is called.
+ */
+export const PRICES_BY_WEIGHT: Record<ProviderId, boolean> = {
+  fez: false, terminal: true, travella: true,
+};
+
+/**
+ * Does a booking CONVERT something the courier kept from the quote?
+ *
+ * Terminal quotes against a draft shipment and books a rate off it; Travella
+ * quotes into a `QTE-…` that expires in 24 h and converts it into a package.
+ * For both, the `quoteRef` the client sends back must be the one this parcel
+ * holds, or the booking is a price nobody agreed to. Fez prices a state and a
+ * weight and holds nothing, so a Fez quote leaves the row untouched.
+ */
+export const BOOKS_FROM_QUOTE: Record<ProviderId, boolean> = {
+  fez: false, terminal: true, travella: true,
+};
+
+/**
+ * Does asking for a price COST, whether or not anyone books it?
+ *
+ * Fez and Terminal answer for free, so a booking path may re-quote to learn the
+ * amount it is about to pay. Travella debits ₦100 per successful quote — measured
+ * as an `api_price_check` debit in its own wallet ledger — so a second quote is
+ * a second invoice, and a shopper path that re-asks on every page load is a
+ * spend event. `courier-rates.ts` and `service.ts#bookParcel` both read this.
+ */
+export const QUOTE_IS_CHARGED: Record<ProviderId, boolean> = {
+  fez: false, terminal: false, travella: true,
+};
+
+/**
+ * Does this courier quote FROM the ship-from address we send it?
+ *
+ * Fez collects from an address held in its own portal, so it can be switched on
+ * before ours is filled in. Terminal refuses the shipment without one and
+ * Travella needs the pickup fields in the quote body — its saved pickup profile
+ * is empty and cannot be set with an API key — so for both, an incomplete
+ * address is knowable here and worth saying so before a round trip.
+ */
+export const NEEDS_SHIP_FROM: Record<ProviderId, boolean> = {
+  fez: false, terminal: true, travella: true,
+};
+
+/**
+ * Does a booking need a SECOND quote, because the courier tells us the price
+ * only when we ask for it?
+ *
+ * Fez's booking answer carries no amount at all, and a parcel with no
+ * `provider_cost_minor` is a shipping bill nobody can reconcile — so it is
+ * quoted again on the way in. Terminal must not be: a second quote mints a
+ * second draft. Travella must NOT be either, and for a harder reason than
+ * Terminal's tidiness — `QUOTE_IS_CHARGED` says a quote is a ₦100 debit, so a
+ * re-quote on the booking path is paying twice for one parcel.
+ *
+ * ITS OWN MAP RATHER THAN `!BOOKS_FROM_QUOTE`, because those two facts agree by
+ * luck today and mean different things: a courier can hold a quote it refuses to
+ * re-ask for, and the day one arrives a derived boolean would quietly book it at
+ * a price nobody checked.
+ */
+export const REQUOTES_AT_BOOK: Record<ProviderId, boolean> = {
+  fez: true, terminal: false, travella: false,
+};
 
 export interface ShipFrom {
   name: string; phone: string; email?: string; line1: string; line2?: string;
@@ -280,7 +400,23 @@ export interface ProviderLockers {
 }
 
 export type LogisticsErrorCode =
-  | 'not_configured' | 'provider_rejected' | 'provider_unavailable' | 'bad_response' | 'bad_signature' | 'address_incomplete';
+  | 'not_configured' | 'provider_rejected' | 'provider_unavailable' | 'bad_response' | 'bad_signature' | 'address_incomplete'
+  /**
+   * THE COURIER DOES NOT DO THIS AT ALL, as opposed to refusing it for this
+   * parcel (`provider_rejected`) or being unreachable (`provider_unavailable`).
+   *
+   * It exists because Travella publishes NO CANCEL ENDPOINT — measured
+   * 2026-12-17 against every plausible route: `POST`/`PATCH /packages/{id}/cancel`
+   * are 404, `DELETE /packages/{id}` is 405 allowing only `GET, HEAD`, and
+   * `GET /profile`'s `allowedEndpoints` list names no cancel route either.
+   * Mapping that onto `provider_rejected` would tell an operator Travella had
+   * said no to this parcel, when the truth is that nobody can un-book one
+   * through the API and the fix is a phone call.
+   *
+   * ANSWERED 409 BY `routes.ts#providerFailure` — a verdict that cannot change
+   * on a retry, which is what a 502 would invite.
+   */
+  | 'not_supported';
 
 export class LogisticsError extends Error {
   readonly code: LogisticsErrorCode;
@@ -320,5 +456,5 @@ export class LogisticsError extends Error {
 }
 
 export const PROVIDER_LABEL: Record<ProviderId | 'manual', string> = {
-  manual: 'By hand', fez: 'Fez Delivery', terminal: 'Terminal Africa',
+  manual: 'By hand', fez: 'Fez Delivery', terminal: 'Terminal Africa', travella: 'Travella',
 };

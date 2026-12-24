@@ -1,9 +1,10 @@
 import type { Db } from '../../db/client';
 import { logisticsEnv } from './config';
-import type { FezEnv, TerminalEnv } from './config';
+import type { FezEnv, LogisticsEnv, TerminalEnv, TravellaEnv } from './config';
 import { createFezProvider } from './fez/adapter';
 import type { LogisticsProvider, ProviderId } from './port';
 import { createTerminalProvider } from './terminal/adapter';
+import { createTravellaProvider } from './travella/adapter';
 
 /**
  * What this subsystem needs from the ones it cannot see, **taken by injection**
@@ -59,14 +60,40 @@ export interface ResolvedLogisticsDeps {
  * The env-built adapters. `fez` and `terminal` ARE DIRECT IMPORTS, not the
  * constructor-injected seam this record was first built as. Building a
  * `FezClient`/`TerminalClient` from an env is each adapter module's own job
- * and nowhere else's, so *something* here has to import them; a record rather
- * than a branch per provider is kept anyway, so a THIRD courier would be one
- * more line rather than a change to this module's shape.
+ * and nowhere else's, so *something* here has to import them.
+ *
+ * THE COMMENT HERE USED TO SAY a third courier would be "one more line rather
+ * than a change to this module's shape". It was wrong, and Travella is the
+ * proof: the shape below is a record, but the thing that READ it
+ * (`providerFor`) was a two-way ternary, so the third courier would have been
+ * built from `TERMINAL_SECRET_KEY` and no compiler would have minded. A record
+ * of constructors is only exhaustive when the lookup is too — see
+ * `buildFromEnv`.
  */
 export const envProviders: {
   fez: ((env: FezEnv) => LogisticsProvider) | null;
   terminal: ((env: TerminalEnv) => LogisticsProvider) | null;
-} = { fez: (env) => createFezProvider(env), terminal: (env) => createTerminalProvider(env) };
+  travella: ((env: TravellaEnv) => LogisticsProvider) | null;
+} = {
+  fez: (env) => createFezProvider(env),
+  terminal: (env) => createTerminalProvider(env),
+  travella: (env) => createTravellaProvider(env),
+};
+
+/**
+ * WHICH CONSTRUCTOR AND WHICH HALF OF THE ENV, one entry per courier.
+ *
+ * `Record<ProviderId, …>` is the point: adding a fourth courier to the union
+ * makes this object a compile error until it is classified, which is the only
+ * moment anyone is ever in a position to decide what "configured" means for a
+ * courier they have never met. A `switch` with a `default` would not do it, and
+ * neither would a ternary chain.
+ */
+const buildFromEnv: Record<ProviderId, (env: LogisticsEnv) => LogisticsProvider | null> = {
+  fez: (env) => (env.fez && envProviders.fez ? envProviders.fez(env.fez) : null),
+  terminal: (env) => (env.terminal && envProviders.terminal ? envProviders.terminal(env.terminal) : null),
+  travella: (env) => (env.travella && envProviders.travella ? envProviders.travella(env.travella) : null),
+};
 
 let registered: LogisticsDeps = {};
 let defaults: LogisticsDeps = {};
@@ -138,14 +165,9 @@ export function resolveLogisticsDeps(): ResolvedLogisticsDeps {
       if (built.has(id)) return built.get(id) ?? null;
 
       const env = logisticsEnv();
-      const adapter =
-        id === 'fez'
-          ? env.fez && envProviders.fez
-            ? envProviders.fez(env.fez)
-            : null
-          : env.terminal && envProviders.terminal
-            ? envProviders.terminal(env.terminal)
-            : null;
+      /* One lookup, and `buildFromEnv[id]` cannot be missing: `ProviderId` is the
+         key type, so every courier must be described here or the build stops. */
+      const adapter = buildFromEnv[id](env);
       built.set(id, adapter);
       return adapter;
     },

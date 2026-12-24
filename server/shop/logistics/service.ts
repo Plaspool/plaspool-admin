@@ -3,10 +3,18 @@ import type { TemplateSet } from '../../email/system-templates';
 import { storefrontOrigin } from '../storefront-url';
 import { mintGuestToken } from '../orders/tokens';
 import type { AccessLink } from '../orders/mailer';
+import { supportEmail } from '../orders/mailer';
 import { readOrder, settleOrderFulfilled } from '../orders/repo/orders';
 import type { OrderRead } from '../orders/repo/orders';
 import { deliverFulfillment, readFulfillment, shipFulfillment } from '../orders/repo/fulfillments';
-import type { Fulfillment } from '../orders/repo/fulfillments';
+import type { CourierProvider, Fulfillment } from '../orders/repo/fulfillments';
+import {
+  deliverShipmentGroup,
+  listShipmentGroupMembers,
+  readShipmentGroup,
+  shipShipmentGroup,
+} from '../orders/repo/shipment-groups';
+import type { ShipmentGroupMember } from '../orders/repo/shipment-groups';
 import {
   CourierConflictError,
   recordCourierBooking,
@@ -14,10 +22,18 @@ import {
   recordCourierDraft,
   recordCourierSnapshot,
   recordCourierSyncError,
+  type CourierWriteSnapshot,
 } from '../orders/repo/courier';
-import { readShippingAddress } from './address';
+import { companyShipFrom, readShippingAddress } from './address';
 import type { ResolvedLogisticsDeps } from './deps';
 import { LogisticsError, PROVIDER_LABEL } from './port';
+import type { SameUnion } from './port';
+import {
+  BOOKS_FROM_QUOTE,
+  PRICES_BY_WEIGHT,
+  QUOTE_IS_CHARGED,
+  REQUOTES_AT_BOOK,
+} from './port';
 import type {
   LogisticsProvider,
   ParcelInput,
@@ -66,8 +82,17 @@ export interface MissingWeight {
   title: string;
 }
 
+/**
+ * ORDERS KEEPS ITS OWN COPY of the courier union, for the layering reason that
+ * file states: couriers may import Orders, never the reverse. This line is what
+ * stops the copy from rotting — add a courier to one side and not the other and
+ * the build stops here rather than at a CHECK constraint on a live booking.
+ */
+const _ORDERS_NAMES_THE_SAME_COURIERS: SameUnion<CourierProvider, ProviderId> = true;
+void _ORDERS_NAMES_THE_SAME_COURIERS;
+
 export interface QuoteResponse {
-  provider: 'fez' | 'terminal';
+  provider: ProviderId;
   providerLabel: string;
   weightKg: number;
   /** Terminal's draft shipment id, which `book` must be given back. Null for Fez. */
@@ -227,7 +252,75 @@ export async function buildParcelInput(
     /* The order's address is the fallback for the one field a courier needs to
        notify anybody — plenty of checkouts carry no address-level email. */
     to: { ...to, email: to.email ?? order.order.email, routingCity: zone ?? to.routingCity },
-    from: settings.shipFrom,
+    from: companyShipFrom(settings.shipFrom, supportEmail()),
+    items,
+    valueMinor: items.reduce((sum, item) => sum + item.unitMinor * item.qty, 0),
+    packaging: settings.packaging,
+    packagingRef: settings.terminalPackagingId,
+  };
+  return { input, missing: missingWeights(items) };
+}
+
+/**
+ * One courier request for every pending member of a combined parcel. The provider
+ * sees the group id as `uniqueID` (Fez echoes it in `orderNos`), the joined order
+ * numbers as its reference, and the concatenated lines/weight/value of the whole
+ * box. Each order's frozen totals and fulfillment rows remain untouched.
+ */
+export async function buildGroupParcelInput(
+  db: Db,
+  deps: ResolvedLogisticsDeps,
+  members: ShipmentGroupMember[],
+  settings: LogisticsSettings,
+  routingCity?: string | null,
+): Promise<{ input: ParcelInput; missing: ParcelLine[] }> {
+  const orders = await Promise.all(members.map((member) => readOrder(db, member.orderId)));
+  const present = orders.filter((order): order is OrderRead => order !== null);
+  if (present.length === 0) throw new LogisticsError('bad_response', 'Combined parcel has no orders');
+  if (present.some((order) => order.order.currency !== present[0]!.order.currency)) {
+    throw new LogisticsError('bad_response', 'Combined parcel orders have different currencies');
+  }
+
+  const byLine = new Map<string, ParcelLine>();
+  for (let i = 0; i < members.length; i += 1) {
+    const order = orders[i];
+    const fulfillment = members[i]!.fulfillment;
+    if (!order) continue;
+    for (const line of order.lines) {
+      const covered = fulfillment.lines.find((fl) => fl.orderLineId === line.id);
+      if (!covered) continue;
+      const existing = byLine.get(line.id);
+      if (existing) {
+        existing.qty += covered.qty;
+      } else {
+        byLine.set(line.id, {
+          orderLineId: line.id,
+          variantId: line.variantId,
+          title: line.title,
+          sku: line.sku,
+          qty: covered.qty,
+          unitMinor: line.unitAmount,
+          weightGrams: null,
+        });
+      }
+    }
+  }
+  const items = [...byLine.values()];
+  const weights = await deps.catalog.weightsFor(db, [...new Set(items.map((item) => item.variantId))]);
+  for (const item of items) item.weightGrams = weights.get(item.variantId) ?? null;
+
+  const first = present[0]!;
+  const to = readShippingAddress(first.order.shippingAddress);
+  const zone = routingCity != null && routingCity.trim() !== '' ? routingCity.trim() : null;
+  const orderNumber = [...new Set(present.map((order) => order.order.orderNumber))].join('+');
+  const groupId = members[0]?.fulfillment.shipmentGroupId;
+  if (!groupId) throw new LogisticsError('bad_response', 'Combined parcel has no group');
+
+  const input: ParcelInput = {
+    fulfillmentId: groupId,
+    orderNumber: orderNumber.length <= 60 ? orderNumber : `${orderNumber.slice(0, 57)}...`,
+    to: { ...to, email: to.email ?? first.order.email, routingCity: zone ?? to.routingCity },
+    from: companyShipFrom(settings.shipFrom, supportEmail()),
     items,
     valueMinor: items.reduce((sum, item) => sum + item.unitMinor * item.qty, 0),
     packaging: settings.packaging,
@@ -253,9 +346,15 @@ async function load(
  * asked and none of them refused.
  *
  * `providerId` IS CARRIED SEPARATELY FROM `settings.provider`, which is the
- * wider `manual | fez | terminal`. Once `manual` has been refused the courier
- * is one of two, and saying so here is what lets the writes below name it
- * without a cast — the compiler holds the narrowing that the refusal earned.
+ * wider `manual | …` — one more member than a courier can ever be booked as.
+ * Once `manual` has been refused the courier is a real one, and saying so here
+ * is what lets the writes below name it without a cast — the compiler holds the
+ * narrowing that the refusal earned.
+ *
+ * It used to read "the courier is one of two", which is the kind of sentence a
+ * third courier makes false. Nothing here depends on the count any more; every
+ * per-courier decision below goes through a `Record<ProviderId, …>` in `port.ts`
+ * so the count cannot be re-asserted by accident.
  */
 interface Preflight {
   settings: LogisticsSettings;
@@ -263,6 +362,10 @@ interface Preflight {
   provider: LogisticsProvider;
   f: Fulfillment;
   order: OrderRead;
+  /** Non-null when this fulfillment is one member of a combined parcel. */
+  members: ShipmentGroupMember[] | null;
+  /** Exact membership/revisions the provider request was built from. */
+  snapshot: CourierWriteSnapshot;
 }
 
 /**
@@ -287,7 +390,25 @@ async function preflight(
   if (ctx.f.status !== 'pending' || !REBOOKABLE.has(ctx.f.courierState)) {
     return { refused: 'already_booked' };
   }
-  return { settings, providerId, provider, f: ctx.f, order: ctx.order };
+  const members = ctx.f.shipmentGroupId
+    ? await listShipmentGroupMembers(db, ctx.f.shipmentGroupId)
+    : null;
+  if (members && (members.length === 0 || members.some((member) =>
+    member.fulfillment.status !== 'pending' || !REBOOKABLE.has(member.fulfillment.courierState),
+  ))) {
+    return { refused: 'already_booked' };
+  }
+  const group = ctx.f.shipmentGroupId ? await readShipmentGroup(db, ctx.f.shipmentGroupId) : null;
+  if (ctx.f.shipmentGroupId && !group) return { refused: 'already_booked' };
+  const snapshot: CourierWriteSnapshot = {
+    groupId: ctx.f.shipmentGroupId ?? null,
+    groupRevision: group?.revision ?? null,
+    members: (members ?? [{ fulfillment: ctx.f }]).map((member) => ({
+      id: member.fulfillment.id,
+      revision: member.fulfillment.revision,
+    })),
+  };
+  return { settings, providerId, provider, f: ctx.f, order: ctx.order, members, snapshot };
 }
 
 /**
@@ -313,17 +434,20 @@ export async function quoteParcel(
 ): Promise<QuoteResponse | Refusal | null> {
   const pre = await preflight(db, deps, fulfillmentId);
   if (pre === null || 'refused' in pre) return pre;
-  const { settings, providerId, provider, f, order } = pre;
-
-  const { input, missing } = await buildParcelInput(db, deps, order, f, settings, routingCity);
+  const { settings, providerId, provider, f, members } = pre;
+  const { input, missing } = members
+    ? await buildGroupParcelInput(db, deps, members, settings, routingCity)
+    : await buildParcelInput(db, deps, pre.order, f, settings, routingCity);
   /*
    * THE OWNER'S RULE, AND IT IS CHECKED BEFORE THE COURIER IS CALLED AT ALL.
-   * Terminal prices per item by weight, so a line with none is a shipment
-   * priced on a guess — and a guess made by us, on a parcel a customer has
-   * already paid for. Fez bands 0–5 kg into one price, so a missing weight
-   * there is a warning, not a refusal.
+   * A courier that prices per kilogramme turns an unweighed line into a price
+   * built on a guess — a guess made by us, on a parcel a customer has already
+   * paid for. Terminal does this openly; Travella does it maliciously, measured
+   * 2026-12-17: omit both weight fields and it answers 201 having quietly priced
+   * the parcel at 1 kg. Fez bands 0–5 kg into one price, so a missing weight
+   * there is a warning rather than a refusal.
    */
-  if (providerId === 'terminal' && missing.length > 0) {
+  if (PRICES_BY_WEIGHT[providerId] && missing.length > 0) {
     return { refused: 'weights_missing', lines: missing.map(asMissing) };
   }
 
@@ -353,7 +477,7 @@ export async function quoteParcel(
         provider: providerId,
         providerRef: quote.providerRef,
         now,
-      });
+      }, pre.snapshot);
     } catch (err) {
       /*
        * SOMEBODY BOOKED IT WHILE WE WERE ASKING THE PRICE — the same race
@@ -380,7 +504,10 @@ export async function quoteParcel(
 }
 
 /**
- * Book it. **The one call in this subsystem that spends money.**
+ * Book it. **The call that commits us to a courier.** Whether a QUOTE also
+ * costs anything is `QUOTE_IS_CHARGED`, and Travella says yes — so this path is
+ * deliberately built to book from a quote someone else already paid for rather
+ * than to ask a second time.
  *
  * THE REFUSALS ARE RE-ASKED HERE rather than trusted from the quote, because
  * a quote and a booking are two requests with an operator between them: the
@@ -389,8 +516,9 @@ export async function quoteParcel(
  *
  * `routingCity` MUST BE THE ONE THE QUOTE WAS ASKED WITH, and the client sends
  * it back for exactly that reason: this parcel is priced again below (Fez) or
- * booked against a draft built from it (Terminal), and a booking made against
- * a different zone from the one that was quoted is a price nobody agreed to.
+ * booked against a quote built from it (Terminal, Travella), and a booking made
+ * against a different zone from the one that was quoted is a price nobody
+ * agreed to.
  */
 export async function bookParcel(
   db: Db,
@@ -406,23 +534,30 @@ export async function bookParcel(
 ): Promise<Fulfillment | Refusal | null> {
   const pre = await preflight(db, deps, fulfillmentId);
   if (pre === null || 'refused' in pre) return pre;
-  const { settings, providerId, provider, f, order } = pre;
-
-  const { input, missing } = await buildParcelInput(db, deps, order, f, settings, a.routingCity);
-  if (providerId === 'terminal' && missing.length > 0) {
+  const { settings, providerId, provider, f, members } = pre;
+  const { input, missing } = members
+    ? await buildGroupParcelInput(db, deps, members, settings, a.routingCity)
+    : await buildParcelInput(db, deps, pre.order, f, settings, a.routingCity);
+  if (PRICES_BY_WEIGHT[providerId] && missing.length > 0) {
     return { refused: 'weights_missing', lines: missing.map(asMissing) };
   }
 
   /*
-   * TERMINAL BOOKS A RATE ON A DRAFT, so the `quoteRef` the client sends back
-   * must be the draft this parcel actually holds. A mismatch means the dialog
-   * is quoting a shipment that has since been re-quoted (every quote mints a
-   * fresh draft, because weights may have changed) — and booking rate A of
-   * last week's draft would ship at a price nobody agreed to. Reported the
-   * way the courier's own refusals are, because the operator's next move is
-   * the same one: get a fresh quote.
+   * A BOOKING THAT CONVERTS A QUOTE HAS TO BE GIVEN BACK THE SAME QUOTE, so the
+   * `quoteRef` the client sends must be the one this parcel actually holds. A
+   * mismatch means the dialog is showing a quote that has since been re-asked
+   * (every quote mints a fresh Terminal draft or Travella `QTE-…`, because
+   * weights may have changed) — and booking rate A of last week's draft would
+   * ship at a price nobody agreed to. Reported the way the courier's own
+   * refusals are, because the operator's next move is the same one: get a fresh
+   * quote.
+   *
+   * Travella also expires: a quote converts within 24 h and a stale `QTE-…`
+   * comes back as a 400 the adapter recognises. That refusal is the courier's
+   * to make; this check only stops us paying for a round trip we already know
+   * is wrong.
    */
-  if (providerId === 'terminal' && (!a.quoteRef || a.quoteRef !== f.providerRef)) {
+  if (BOOKS_FROM_QUOTE[providerId] && (!a.quoteRef || a.quoteRef !== f.providerRef)) {
     throw new LogisticsError(
       'provider_rejected',
       'That quote is no longer current — get a fresh one',
@@ -430,17 +565,26 @@ export async function bookParcel(
   }
 
   /*
-   * RE-QUOTE FEZ TO LEARN THE PRICE WE ARE ABOUT TO PAY. Fez's booking answer
-   * carries no amount at all, and a parcel with no `provider_cost_minor` is a
-   * shipping bill nobody can reconcile at the end of the month. Terminal needs
-   * no second call: its price is the rate that was chosen, and a second quote
-   * there would mint a second draft.
+   * RE-QUOTE TO LEARN THE PRICE WE ARE ABOUT TO PAY — but only where a quote is
+   * free and the courier tells us no amount on the booking. Fez's booking answer
+   * carries nothing, and a parcel with no `provider_cost_minor` is a shipping
+   * bill nobody can reconcile at the end of the month.
+   *
+   * Terminal needs no second call: its price is the rate that was chosen, and a
+   * second quote would mint a second draft. Travella needs no second call and
+   * MUST NOT get one — a quote is a ₦100 debit and the price is already on the
+   * package the create returns.
    *
    * `?? options[0]` and not a refusal: Fez offers exactly one option, so an
    * `optionId` from a stale dialog names the same delivery it always did.
    */
   let chosen: QuoteOption | null = null;
-  if (providerId === 'fez') {
+  if (REQUOTES_AT_BOOK[providerId]) {
+    if (QUOTE_IS_CHARGED[providerId]) {
+      /* Unreachable with today's three couriers, and the one combination that
+         would be a billing incident rather than a bug. */
+      throw new LogisticsError('not_supported', 'This courier charges for a quote and cannot be re-quoted at booking');
+    }
     const quote = await provider.quote(input);
     chosen = quote.options.find((option) => option.id === a.optionId) ?? quote.options[0] ?? null;
   }
@@ -461,8 +605,8 @@ export async function bookParcel(
       state: booked.state,
       now: a.now,
       actorId: a.actorId,
-      message: `Booked with ${booked.carrier}${cost == null ? '' : ` · ${naira(cost)}`} · ${booked.trackingNumber}`,
-    });
+      message: `Booked with ${booked.carrier}${cost == null ? '' : ` · ${naira(cost)}`} · ${booked.trackingNumber} · ${input.orderNumber}`,
+    }, pre.snapshot);
   } catch (err) {
     /*
      * SOMEBODY GOT THERE FIRST, and the courier has already been asked — which
@@ -510,6 +654,14 @@ export async function applyCourierUpdate(
 
   /* The snapshot decides "did anything change" inside its own UPDATE, so a
      replayed webhook and an idle poll add nothing to the timeline. */
+  /* Pin the group before the snapshot write. A combine that lands between the
+   * snapshot and the lifecycle fan-out clears the old waybill and bumps this
+   * revision; the post-check below must compare against the membership the
+   * courier update actually started against. */
+  const groupId = f.shipmentGroupId;
+  const before = groupId ? await readShipmentGroup(db, groupId) : null;
+  if (groupId && !before) throw new LogisticsError('provider_rejected', 'This combined shipment no longer exists');
+
   const snap = await recordCourierSnapshot(db, f.id, {
     rawStatus: u.rawStatus,
     state: u.state,
@@ -526,6 +678,38 @@ export async function applyCourierUpdate(
 
   const wantsShipped =
     u.state === 'picked_up' || u.state === 'in_transit' || u.state === 'delivered';
+
+  /* A combined parcel is one courier story but N customer stories. The snapshot
+   * above fanned out once; the grouped transitions keep every dedupe key, access
+   * link and fulfilled settlement per-order while moving the whole box atomically. */
+  if (groupId) {
+    if (!before) throw new LogisticsError('provider_rejected', 'This combined shipment no longer exists');
+    const members = await listShipmentGroupMembers(db, groupId);
+    const hadPending = members.some((member) => member.fulfillment.status === 'pending');
+    const hadShipped = members.some((member) => member.fulfillment.status === 'shipped');
+    if (wantsShipped && hadPending) {
+      const shipped = await shipShipmentGroup(
+        db, f.id, a.now, null, a.templates, undefined, (order) => accessLinkFor(order, a.now), before.revision,
+      );
+      if (shipped.id === f.id) current = shipped;
+      if (transitioned !== 'delivered') transitioned = 'shipped';
+    }
+    if (u.state === 'delivered' && (hadShipped || hadPending)) {
+      const delivered = await deliverShipmentGroup(
+        db, f.id, a.now, null, a.templates, (order) => accessLinkFor(order, a.now), before.revision,
+      );
+      if (delivered.id === f.id) current = delivered;
+      transitioned = 'delivered';
+    }
+    const after = await readShipmentGroup(db, groupId);
+    if (!after || after.revision !== before.revision) {
+      /* Each grouped transition is atomic and idempotent, so a retry resumes a
+       * stable member set without leaving half the box in the next state. */
+      throw new LogisticsError('provider_rejected', 'The combined shipment changed while the courier update was being applied');
+    }
+    return { fulfillment: current, changed: snap.changed, transitioned };
+  }
+
   if (wantsShipped && current.status === 'pending') {
     /* `actorId` is null: a courier is not a teammate, and the timeline should
        not name one for something nobody here pressed. */
@@ -628,6 +812,12 @@ export async function cancelParcelCourier(
 
   /* Asked from a FRESH read (`load` above), and asked before the courier is. */
   if (ctx.f.status !== 'pending') return { refused: 'already_shipped' };
+  if (ctx.f.shipmentGroupId) {
+    const members = await listShipmentGroupMembers(db, ctx.f.shipmentGroupId);
+    if (members.some((member) => member.fulfillment.status !== 'pending')) {
+      return { refused: 'already_shipped' };
+    }
+  }
 
   const provider = deps.providerFor(ctx.f.provider);
   if (!provider) {

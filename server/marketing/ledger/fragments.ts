@@ -37,8 +37,24 @@ import type { SQL } from 'drizzle-orm';
  * ═══════════════════════════════════════════════════════════════════════════
  */
 
-/** `marketing_ledger_kind_ck`, in TypeScript. */
-export type LedgerKind = 'return_award' | 'manual' | 'redemption' | 'redemption_release';
+/**
+ * `marketing_ledger_kind_ck`, in TypeScript.
+ *
+ * THE LAST TWO ARRIVE WITH MIGRATION 1420 and are the promotion reward lifecycle:
+ * `promotion_reward` credits an affiliate's wallet when a held reward becomes
+ * available, `promotion_reversal` takes back the part of it a refund cancelled.
+ * They are separate kinds rather than `manual` rows with a promotion id because
+ * `LedgerFilter` groups by kind — a reward buried under `manual` would be
+ * indistinguishable from an operator's correction, which is the one thing a
+ * commission dispute needs to never be.
+ */
+export type LedgerKind =
+  | 'return_award'
+  | 'manual'
+  | 'redemption'
+  | 'redemption_release'
+  | 'promotion_reward'
+  | 'promotion_reversal';
 
 /** `marketing_ledger_actor_ck` / `marketing_return_events_actor_ck`. */
 export type ActorType = 'admin' | 'customer' | 'system';
@@ -149,6 +165,17 @@ export interface LedgerEntryDraft {
   /** `NULL` for a manual adjustment: it belongs to no program
    *  (`marketing_ledger_award_sign_ck` only demands one for an award). */
   programId: SQL;
+  /**
+   * The promotion a reward row came from, or `NULL`.
+   *
+   * REQUIRED AS A BIND RATHER THAN AN OPTIONAL KEY because
+   * `marketing_ledger_promotion_link_ck` refuses a `promotion_reward` or
+   * `promotion_reversal` row with no link: an optional field would let a fourth
+   * credit path compile, run, and answer 500 from a CHECK — while the whole point
+   * of the column is that a dispute can be traced to the offer that promised the
+   * money. Every other kind passes `NULL` explicitly.
+   */
+  promotionId: SQL;
   kind: LedgerKind;
   /** SIGNED. Positive credits, negative debits — the ledger is the arithmetic. */
   delta: SQL;
@@ -185,10 +212,12 @@ export interface LedgerEntryDraft {
 export function ledgerInsertFragment(draft: LedgerEntryDraft): SQL {
   return sql`
     INSERT INTO marketing_ledger
-      (id, customer_email, customer_id, program_id, kind, delta, balance_after,
-       reason, return_request_id, order_id, actor_type, actor_id, created_at)
+      (id, customer_email, customer_id, program_id, promotion_id, kind, delta,
+       balance_after, reason, return_request_id, order_id, actor_type, actor_id,
+       created_at)
     SELECT ${draft.id}::text, (${draft.email})::text, (${draft.customerId})::text,
-           (${draft.programId})::text, ${draft.kind}::text, (${draft.delta})::integer,
+           (${draft.programId})::text, (${draft.promotionId})::text,
+           ${draft.kind}::text, (${draft.delta})::integer,
            (${draft.balanceAfter})::integer, ${draft.reason}::text,
            (${draft.returnRequestId})::text, (${draft.orderId})::text,
            ${draft.actorType}::text, ${draft.actorId}::text, ${draft.now}::bigint

@@ -29,6 +29,8 @@ export const ID = {
   orderLine: 'oln_',
   fulfillment: 'ful_',
   fulfillmentLine: 'fll_',
+  /** A row of `shop_shipment_groups` — one combined physical parcel (migration 1440). */
+  shipmentGroup: 'shg_',
   /** A row of `shop_order_events` — customer-visible history. */
   timeline: 'oev_',
   /** A row of `commerce_events` — the outbox. */

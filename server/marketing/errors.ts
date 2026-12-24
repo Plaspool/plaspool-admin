@@ -1,5 +1,6 @@
 import {
   BadRequestError,
+  NotFoundError,
   PreconditionFailedError,
   StaleWriteError,
 } from '../repo/errors';
@@ -92,7 +93,9 @@ export type MarketingEntity =
   | 'banner'
   | 'audience'
   | 'discount'
-  | 'area';
+  | 'area'
+  | 'promotion'
+  | 'grant';
 
 /**
  * The CAS lost, and the caller gets the row that beat it — under its own name.
@@ -461,3 +464,130 @@ export class AudienceInUseError extends MarketingConflictError {
     this.banners = banners;
   }
 }
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * PROMOTIONS (spec 2026-12-24). Four new conditions and one inherited shape.
+ *
+ * They follow the arrangement every other router here uses, because the
+ * arrangement is the point: a duplicate is a 400 aimed at a field that the
+ * catalogue upgrades to a 409, a conflict with stored state extends
+ * `PreconditionFailedError` so an escape from marketing's `onError` is still a
+ * retry-stopping 4xx, and each carries the ONE fact a form needs to change its
+ * sentence rather than fall back to "something went wrong".
+ * ════════════════════════════════════════════════════════════════════════════ */
+
+/**
+ * That promotion key is taken.
+ *
+ * `DuplicateProgramKeyError` one entity over, for the same reason: "already taken"
+ * is a conflict with state and "has a capital letter in it" is a malformed field,
+ * and collapsing them sends somebody hunting for characters in a key whose only
+ * problem is that it exists.
+ */
+export class DuplicatePromotionKeyError extends BadRequestError {
+  readonly key: string;
+
+  constructor(key: string) {
+    super('key');
+    this.name = 'DuplicatePromotionKeyError';
+    this.key = key;
+  }
+}
+
+/**
+ * The application window is not open, in one of four distinguishable ways.
+ *
+ * THE REASON TRAVELS BECAUSE THE COPY DEPENDS ON IT, and only `cooldown` can
+ * compute a sentence at all: "you may apply again after 12 March" is readable from
+ * the promotion's own policy, whereas "this programme is staff-added only" and "an
+ * admin paused yours" are three different things that would otherwise collapse into
+ * one dead end. A date is not sent — the client has the promotion row.
+ */
+export type ApplicationClosure = 'staff_only' | 'suspended' | 'cooldown' | 'closed';
+
+export class ApplicationClosedError extends MarketingConflictError {
+  readonly reason: ApplicationClosure;
+
+  constructor(reason: ApplicationClosure) {
+    super('apply');
+    this.name = 'ApplicationClosedError';
+    this.reason = reason;
+  }
+}
+
+/**
+ * This person already holds, or has asked for, this promotion.
+ *
+ * NOT AN ERROR TO A SHOPPER and the UI treatment is a confirmation, which is why it
+ * carries the grant: the storefront's "your educator discount is active" panel is
+ * rendered out of this payload on the second click of the button, and a 409 that
+ * forced a refetch would flash an empty state first.
+ */
+export class AlreadyGrantedError extends MarketingConflictError {
+  readonly status: 'pending' | 'approved';
+  readonly grant: object;
+
+  constructor(status: 'pending' | 'approved', grant: object) {
+    super('apply');
+    this.name = 'AlreadyGrantedError';
+    this.status = status;
+    this.grant = grant;
+  }
+}
+
+/**
+ * A status the promotion graph does not allow.
+ *
+ * 409, not 400: nothing about the REQUEST was malformed — the same `status` value
+ * is legal from a different one. The row is carried so a second tab that activated
+ * the campaign while this form was open re-renders from the payload instead of
+ * showing a third state as though it had won (D7).
+ */
+export class InvalidPromotionStatusError extends MarketingConflictError {
+  readonly from: string;
+  readonly to: string;
+  readonly promotion: object | null;
+
+  constructor(from: string, to: string, promotion: object | null) {
+    super('status');
+    this.name = 'InvalidPromotionStatusError';
+    this.from = from;
+    this.to = to;
+    this.promotion = promotion;
+  }
+}
+
+/**
+ * The automatic offer has already been redeemed, so its value is fixed.
+ *
+ * THE ONLY CONDITION HERE THAT IS NOT ABOUT A PERSON. It exists because a
+ * promotion's discount is still a discount code, and a code is printed, quoted and
+ * promised (see `discounts/repo.ts`): repricing one after its first use rewrites a
+ * promise. The admin's way out is to archive the campaign and create the next one,
+ * which is the same answer the discounts screen gives and for the same reason.
+ */
+export class OfferAlreadyUsedError extends MarketingConflictError {
+  constructor() {
+    super('reprice');
+    this.name = 'OfferAlreadyUsedError';
+  }
+}
+
+/**
+ * No application from that address on that programme.
+ *
+ * `NotFoundError` underneath, so the fallback is the 404 it genuinely is — a queue
+ * acting on a row that has since been removed is not a conflict, and the address in
+ * the payload is what makes the toast say which row it meant rather than "the
+ * decision failed".
+ */
+export class GrantNotFoundError extends NotFoundError {
+  readonly email: string;
+
+  constructor(email: string) {
+    super(email);
+    this.name = 'GrantNotFoundError';
+    this.email = email;
+  }
+}
+

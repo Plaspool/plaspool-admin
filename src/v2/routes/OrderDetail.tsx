@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import { useLocation, useParams } from 'react-router-dom';
-import { Ban, Check, CreditCard, PackageCheck, Pencil, Receipt, Truck, Undo2 } from 'lucide-react';
+import { useLocation, useParams, Link } from 'react-router-dom';
+import { Ban, Check, CreditCard, Download, PackageCheck, Pencil, Receipt, RefreshCw, Truck, Unlink, Undo2 } from 'lucide-react';
 import {
   moneyRefusalMessage,
   parseRefund,
@@ -16,6 +16,8 @@ import {
   type ShopOrderDetail,
   type ShopOrderLine,
   type ShopRestockChoice,
+  type ShopShippingCluster,
+  type ShopShippingMatch,
   type ShopTimelineEntry,
   type ShopUnconfirmedRefund,
 } from '../../data/api-shop';
@@ -24,17 +26,18 @@ import { getSession } from '../../data/session';
 import { useAsync } from '../lib/useAsync';
 import { dateTime, humanise, money, orderTone } from '../lib/format';
 import { PageHeader } from '../ui/Page';
-import { Badge, Banner, Button, ButtonLink } from '../ui/primitives';
+import { Badge, Banner, Button, ButtonLink, ExternalButtonLink } from '../ui/primitives';
 import { Card } from '../ui/Card';
 import { Defs, type DefRow } from '../ui/Defs';
 import { Checkbox, MoneyField, Radio, TextField } from '../ui/Field';
 import { BoxFillModal } from './BoxFillModal';
-import { MenuItem, MenuSeparator } from '../ui/Menu';
+import { Menu, MenuItem, MenuItemLink, MenuSeparator } from '../ui/Menu';
 import { Modal } from '../ui/Modal';
 import { Timeline, type TimelineEvent } from '../ui/Timeline';
 import { useToast } from '../ui/Toast';
 import { CourierDialog, describeCourierError } from './CourierDialog';
-import { COURIER_COPY, canBook, courierStateBadge } from './courier-copy';
+import { CombineShippingModal } from './CombineShippingModal';
+import { COURIER_COPY, PROVIDER_LABEL, canBook, courierStateBadge } from './courier-copy';
 import {
   dayLabel,
   diffSnapshots,
@@ -169,6 +172,54 @@ function sendableUnits(
   return Math.max(0, Math.min(remaining, free));
 }
 
+/** The current order expressed in the same shape as its possible partners, so
+ *  the combine dialog can offer its pending parcels or its remaining goods. */
+function currentShippingMatches(detail: ShopOrderDetail): ShopShippingMatch[] {
+  const { order, lines, fulfillments, boxLines = [], boxFills = [] } = detail;
+  const rebookable = new Set(['draft', 'cancelled', 'failed', 'returned']);
+  const matches: ShopShippingMatch[] = fulfillments
+    .filter(
+      (fulfillment) =>
+        fulfillment.status === 'pending' &&
+        (!fulfillment.providerRef || rebookable.has(fulfillment.courierState ?? '')),
+    )
+    .map((fulfillment) => ({
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      email: order.email,
+      placedAt: order.placedAt,
+      itemCount: fulfillment.lines.reduce((sum, line) => sum + line.qty, 0),
+      remainingQty: lines.reduce((sum, line) => sum + Math.max(0, line.qty - line.fulfilledQty), 0),
+      fulfillmentId: fulfillment.id,
+      shipmentGroupId: fulfillment.shipmentGroupId ?? null,
+      canCreateFulfillment: false,
+      unfilledBox: false,
+    }));
+
+  const remainingQty = lines.reduce((sum, line) => sum + Math.max(0, line.qty - line.fulfilledQty), 0);
+  const unfilledBox = boxLines.some((boxLine) => {
+    const line = lines.find((candidate) => candidate.id === boxLine.orderLineId);
+    if (!line) return false;
+    const free = boxFills.filter((fill) => fill.orderLineId === line.id && boxIsFree(fill, fulfillments)).length;
+    return line.qty - line.fulfilledQty > free;
+  });
+  if (remainingQty > 0) {
+    matches.push({
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      email: order.email,
+      placedAt: order.placedAt,
+      itemCount: remainingQty,
+      remainingQty,
+      fulfillmentId: null,
+      shipmentGroupId: null,
+      canCreateFulfillment: !unfilledBox,
+      unfilledBox,
+    });
+  }
+  return matches;
+}
+
 function deriveNextStep(
   order: ShopOrderDetail['order'],
   lines: ShopOrderLine[],
@@ -208,6 +259,42 @@ function timelineEvent(entry: ShopTimelineEntry): TimelineEvent {
   };
 }
 
+/** Whole-order cancellation can be refused by the same grouped-parcel guards as
+ *  the parcel actions, but the next move is worded for the order being cancelled. */
+function describeCancelError(cause: unknown): string {
+  if (cause instanceof ApiError) {
+    if (cause.code === 'already_shipped') {
+      return 'This order has a parcel that has already shipped and cannot be cancelled.';
+    }
+    if (cause.code === 'courier_booked_cancel_first') {
+      return 'Cancel the live courier booking before cancelling this order.';
+    }
+  }
+  return describeRefundError(cause);
+}
+
+/** The answer this screen falls back to whenever the courier question could not
+ *  be read — and the shape of a shop that books nothing through an API. */
+const BY_HAND: ShopCourierProvider = { provider: 'manual', label: PROVIDER_LABEL.manual };
+
+/**
+ * THE COURIER NAME, MADE SAFE BEFORE IT REACHES A BUTTON.
+ *
+ * `label` is the server's own, read out of a map keyed on the provider list that
+ * build ships with. When the database holds a courier the code does not know — a
+ * rollback, or a switch-on that ran ahead of a release — that map answers
+ * `undefined`, and this screen printed "Book with undefined" beside a settings
+ * page that threw on the same missing key.
+ *
+ * The local copy is the fallback and the raw id the last resort, so the name on
+ * the button is either a courier or the word the database used for it. Never the
+ * word `undefined`, shown to somebody holding a parcel.
+ */
+function readCourierProvider(value: ShopCourierProvider): ShopCourierProvider {
+  const known = (PROVIDER_LABEL as Partial<Record<string, string>>)[value.provider];
+  return { provider: value.provider, label: known ?? value.label ?? value.provider };
+}
+
 export default function OrderDetail() {
   const { id } = useParams<{ id: string }>();
   const toast = useToast();
@@ -221,13 +308,13 @@ export default function OrderDetail() {
      order must never fail to load because the courier question could not be
      answered: anything but a clean answer reads as By hand, which is the
      screen exactly as it was before couriers existed. */
-  const [courier, setCourier] = useState<ShopCourierProvider>({ provider: 'manual', label: 'By hand' });
+  const [courier, setCourier] = useState<ShopCourierProvider>(BY_HAND);
   useEffect(() => {
     const controller = new AbortController();
     shopApi
       .getCourierProvider(controller.signal)
-      .then((c) => setCourier(c))
-      .catch(() => setCourier({ provider: 'manual', label: 'By hand' }));
+      .then((c) => setCourier(readCourierProvider(c)))
+      .catch(() => setCourier(BY_HAND));
     return () => controller.abort();
   }, [id]);
 
@@ -259,6 +346,7 @@ export default function OrderDetail() {
     (location.state as { stockFailed?: ManualOrderStock['failed'] } | null)?.stockFailed ?? [];
 
   const [modal, setModal] = useState<'none' | 'fulfil' | 'cancel' | 'refund' | 'void'>('none');
+  const [combineOpen, setCombineOpen] = useState(false);
   /* Migration 1220. The mystery box being filled, if any. */
   const [filling, setFilling] = useState<{ lineId: string; boxNo: number } | null>(null);
   /* A refund nobody could confirm, and what the owner is about to say happened to it. */
@@ -297,6 +385,39 @@ export default function OrderDetail() {
   if (loading || !data) return <OrderSkeleton />;
 
   const { order, lines, fulfillments, timeline, emails, payment } = data;
+  const shippingMatches = data.shippingMatches ?? [];
+  const existingGroupId = data.existingUnbookedGroupId ?? null;
+  const currentMatches = currentShippingMatches(data);
+  const activeCurrentGroupIds = [...new Set(
+    fulfillments
+      .filter((fulfillment) => fulfillment.status !== 'cancelled')
+      .map((fulfillment) => fulfillment.shipmentGroupId)
+      .filter((id): id is string => id !== null && id !== undefined),
+  )];
+  const usableCurrentMatches = currentMatches.filter((match) =>
+    match.shipmentGroupId === null &&
+    (activeCurrentGroupIds.length === 0 ||
+      (activeCurrentGroupIds.length === 1 && activeCurrentGroupIds[0] === existingGroupId)),
+  );
+  const addableMatches = existingGroupId
+    ? shippingMatches.filter((match) => match.shipmentGroupId === null)
+    : shippingMatches;
+  const combineMatches = [...usableCurrentMatches, ...addableMatches];
+  const combineClusters: ShopShippingCluster[] = [{ matchKey: 'current-order', orders: combineMatches }];
+  const canReviewMatches =
+    (order.status === 'paid' || order.status === 'partially_refunded') &&
+    (existingGroupId !== null
+      ? combineMatches.length > 0
+      : new Set(combineMatches.map((match) => match.orderId)).size >= 2);
+  const combineOrderNumbers = [...new Set(combineMatches.map((match) => match.orderNumber))];
+  const groupSummary = fulfillments.find((fulfillment) => fulfillment.shipmentGroup)?.shipmentGroup ?? null;
+  const groupSiblings = groupSummary
+    ? [...new Map(
+        groupSummary.siblings
+          .filter((sibling) => sibling.orderId !== order.id)
+          .map((sibling) => [sibling.orderId, sibling]),
+      ).values()]
+    : [];
   const currency = order.currency;
   const itemCount = lines.reduce((n, l) => n + l.qty, 0);
   /* Migration 1220. Which lines are mystery boxes, and what is in the filled ones.
@@ -375,10 +496,7 @@ export default function OrderDetail() {
       toast.show(`Parcel ${index} ${humanise(res.fulfillment.status).toLowerCase()}`);
       parcelChanged(Boolean(res.order));
     } catch (cause) {
-      toast.show(
-        cause instanceof Error && cause.message ? cause.message : 'Something went wrong.',
-        'critical',
-      );
+      toast.show(describeCourierError(cause, courier.label), 'critical');
     }
   }
 
@@ -550,6 +668,43 @@ export default function OrderDetail() {
         menu={(close) => (
           <>
             {nextStepItem(close)}
+            {fulfillments.some((fulfillment) => fulfillment.status !== 'cancelled') ? <MenuSeparator /> : null}
+            {fulfillments.flatMap((fulfillment, index) => {
+              if (fulfillment.status === 'cancelled') return [];
+              const parcelNo = index + 1;
+              const combined = fulfillment.shipmentGroup !== null && fulfillment.shipmentGroup !== undefined;
+              const paperwork = COURIER_COPY.parcel;
+              return [
+                <MenuItemLink
+                  key={`${fulfillment.id}-label`}
+                  icon={<Download aria-hidden="true" />}
+                  href={shopApi.parcelPdfUrl(fulfillment.id, 'label')}
+                  onSelect={close}
+                >
+                  {`Parcel ${parcelNo} ${combined ? paperwork.combinedLabelPdf : paperwork.labelPdf}`}
+                </MenuItemLink>,
+                <MenuItemLink
+                  key={`${fulfillment.id}-slip`}
+                  icon={<Download aria-hidden="true" />}
+                  href={shopApi.parcelPdfUrl(fulfillment.id, 'slip')}
+                  onSelect={close}
+                >
+                  {`Parcel ${parcelNo} ${combined ? paperwork.combinedSlipPdf : paperwork.slipPdf}`}
+                </MenuItemLink>,
+                ...(fulfillment.labelUrl
+                  ? [
+                      <MenuItemLink
+                        key={`${fulfillment.id}-waybill`}
+                        icon={<Download aria-hidden="true" />}
+                        href={fulfillment.labelUrl}
+                        onSelect={close}
+                      >
+                        {`Parcel ${parcelNo} ${paperwork.waybill}`}
+                      </MenuItemLink>,
+                    ]
+                  : []),
+              ];
+            })}
             {canRefund || canCancel ? <MenuSeparator /> : null}
             {canRefund ? (
               <MenuItem
@@ -579,6 +734,31 @@ export default function OrderDetail() {
         )}
       />
       )}
+
+      {canReviewMatches ? (
+        <Banner
+          tone="info"
+          title={existingGroupId ? 'Add to this combined shipment' : 'Another order can share this delivery'}
+          action={<Button onClick={() => setCombineOpen(true)}>Review matches</Button>}
+        >
+          {combineOrderNumbers.slice(0, 4).map((orderNumber) => `#${orderNumber}`).join(', ')}
+          {combineOrderNumbers.length > 4 ? ` and ${combineOrderNumbers.length - 4} more` : ''}{' '}
+          can share this delivery. Combining keeps every order’s payment and emails separate.
+        </Banner>
+      ) : null}
+
+      {groupSummary ? (
+        <Banner tone="info" title="Combined shipment">
+          This parcel ships with{' '}
+          {groupSiblings.map((sibling, index) => (
+            <Fragment key={sibling.fulfillmentId}>
+              {index > 0 ? ', ' : ''}
+              <Link to={`/orders/${sibling.orderId}`} className="mono">{sibling.orderNumber}</Link>
+            </Fragment>
+          ))}
+          . One courier booking covers the box; each order keeps its own payment, emails and tracking.
+        </Banner>
+      ) : null}
 
       {voided ? (
         <Banner tone="warn" title="This order was voided">
@@ -1024,11 +1204,27 @@ export default function OrderDetail() {
           }}
         />
       ) : null}
-      {courierDialog ? (
+      {combineOpen ? (
+        <CombineShippingModal
+          clusters={combineClusters}
+          existingGroupId={existingGroupId}
+          onClose={() => setCombineOpen(false)}
+          onDone={() => {
+            setCombineOpen(false);
+            reload();
+          }}
+        />
+      ) : null}
+      {courierDialog && courier.provider !== 'manual' ? (
         <CourierDialog
           parcel={courierDialog.parcel}
           index={courierDialog.index}
           order={order}
+          /* Narrowed at the door rather than guessed downstream: a refusal from
+             a courier has to name THAT courier's variables, and `manual` never
+             reaches this dialog at all — so the branch that drops it out is the
+             one that also drops the booking buttons. */
+          provider={courier.provider}
           providerLabel={courier.label}
           onClose={() => setCourierDialog(null)}
           onBooked={() => {
@@ -1343,6 +1539,14 @@ function FulfilmentRow({
 }) {
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
+  const group = fulfillment.shipmentGroup ?? null;
+  const siblings = group
+    ? [...new Map(
+        group.siblings
+          .filter((sibling) => sibling.orderId !== fulfillment.orderId)
+          .map((sibling) => [sibling.orderId, sibling]),
+      ).values()]
+    : [];
 
   const tone =
     fulfillment.status === 'delivered'
@@ -1365,7 +1569,33 @@ function FulfilmentRow({
   const badge = courierStateBadge(state);
   const courierOn = courier.provider !== 'manual';
   const bookable = courierOn && fulfillment.status === 'pending' && canBook(state);
+  const rebookable = !fulfillment.providerRef || canBook(state);
+  const costMinor = fulfillment.providerCostMinor ?? group?.providerCostMinor ?? null;
   const P = COURIER_COPY.parcel;
+
+  /* ── ONE move on the surface, the rest behind "More actions" ────────────
+     A single pending parcel can legally offer seven — book, refresh, call the
+     courier off, ship by hand, fix tracking, ungroup, cancel — and side by side
+     they overflowed the card. The row now works the way the page header does:
+     the move this parcel is waiting on stays visible, everything else is one
+     click away and nothing is dropped. */
+  const showRefresh =
+    fulfillment.status === 'shipped'
+      ? Boolean(fulfillment.provider)
+      : courierOn && !bookable && state !== null && state !== 'draft';
+  const showCancelCourier =
+    fulfillment.status === 'pending' && courierOn && !bookable && state === 'booked';
+  /* Whether the menu holds anything of its own. A shipped parcel with no courier
+     behind it has exactly one move, and an empty trigger is worse than none. */
+  const hasMenu = fulfillment.status === 'pending' || showRefresh || showCancelCourier;
+  const primary =
+    fulfillment.status === 'shipped'
+      ? 'deliver'
+      : bookable
+        ? 'book'
+        : showRefresh
+          ? 'refresh'
+          : 'ship';
 
   /** Ask the courier where the parcel is, or call the booking off. Both
    *  answer with the parcel, and both re-read the order rather than patching
@@ -1394,7 +1624,7 @@ function FulfilmentRow({
       }
       onChanged(false);
     } catch (cause) {
-      toast.show(describeCourierError(cause, courier.label), 'critical');
+      toast.show(describeCourierError(cause, courier.label, fulfillment.provider ?? null), 'critical');
     } finally {
       setBusy(null);
     }
@@ -1411,7 +1641,21 @@ function FulfilmentRow({
          "shipped but the order has parcels left" — see the client contract. */
       onChanged(Boolean(res.order));
     } catch (cause) {
-      toast.show(cause instanceof Error && cause.message ? cause.message : 'Something went wrong.', 'critical');
+      toast.show(describeCourierError(cause, courier.label), 'critical');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function ungroup() {
+    if (!group) return;
+    setBusy('ungroup');
+    try {
+      await shopApi.ungroupShipment(group.id);
+      toast.show('Shipment ungrouped — each parcel can be booked on its own');
+      onChanged(false);
+    } catch (cause) {
+      toast.show(describeCourierError(cause, courier.label), 'critical');
     } finally {
       setBusy(null);
     }
@@ -1424,10 +1668,22 @@ function FulfilmentRow({
         <div className="row" style={{ gap: 'var(--s2)' }}>
           <strong style={{ fontSize: 'var(--t-md)' }}>Parcel {index}</strong>
           <Badge tone={tone}>{humanise(fulfillment.status)}</Badge>
+          {group ? <Badge tone="info">Combined</Badge> : null}
         </div>
         <div className="muted" style={{ fontSize: 'var(--t-sm)', marginTop: 2 }}>
           {contents}
         </div>
+        {group ? (
+          <div className="muted" style={{ fontSize: 'var(--t-sm)' }}>
+            Ships with{' '}
+            {siblings.map((sibling, siblingIndex) => (
+              <Fragment key={sibling.fulfillmentId}>
+                {siblingIndex > 0 ? ', ' : ''}
+                <Link to={`/orders/${sibling.orderId}`} className="mono">{sibling.orderNumber}</Link>
+              </Fragment>
+            ))}
+          </div>
+        ) : null}
         <div className="muted" style={{ fontSize: 'var(--t-sm)' }}>
           {fulfillment.carrier ? `${fulfillment.carrier} · ` : ''}
           {fulfillment.trackingNumber ? (
@@ -1444,27 +1700,6 @@ function FulfilmentRow({
           ) : (
             'No tracking'
           )}
-          {fulfillment.labelUrl ? (
-            <>
-              {' · '}
-              <a href={fulfillment.labelUrl} target="_blank" rel="noreferrer">
-                {P.waybill}
-              </a>
-            </>
-          ) : null}
-          {/* THE SHOP'S OWN PAPERWORK, at every status and whether or not a courier
-              ever touched this parcel. Re-printing is the point: a label is drawn
-              from what the parcel weighs and where it is going TODAY, so a box that
-              grew, a slip lost in transit and a parcel booked by hand all come off
-              the same two links. */}
-          {' · '}
-          <a href={shopApi.parcelPdfUrl(fulfillment.id, 'label')} target="_blank" rel="noreferrer">
-            {P.labelPdf}
-          </a>
-          {' · '}
-          <a href={shopApi.parcelPdfUrl(fulfillment.id, 'slip')} target="_blank" rel="noreferrer">
-            {P.slipPdf}
-          </a>
           {' · created '}
           {dateTime(fulfillment.createdAt)}
           {fulfillment.shippedAt ? ` · shipped ${dateTime(fulfillment.shippedAt)}` : ''}
@@ -1480,9 +1715,9 @@ function FulfilmentRow({
                 {fulfillment.providerStatus}
               </span>
             ) : null}
-            {fulfillment.providerCostMinor != null ? (
+            {costMinor != null ? (
               <span className="muted" style={{ fontSize: 'var(--t-sm)' }}>
-                {P.cost(money(fulfillment.providerCostMinor, 'NGN'))}
+                {P.cost(money(costMinor, 'NGN'))}
               </span>
             ) : null}
             {fulfillment.providerLastError ? (
@@ -1490,59 +1725,132 @@ function FulfilmentRow({
             ) : null}
           </div>
         ) : null}
+        {fulfillment.status !== 'cancelled' ? (
+          <div className="row" style={{ gap: 'var(--s2)', marginTop: 6, flexWrap: 'wrap' }}>
+            <ExternalButtonLink href={shopApi.parcelPdfUrl(fulfillment.id, 'label')}>
+              <Download aria-hidden="true" />
+              {group ? P.combinedLabelPdf : P.labelPdf}
+            </ExternalButtonLink>
+            <ExternalButtonLink href={shopApi.parcelPdfUrl(fulfillment.id, 'slip')}>
+              <Download aria-hidden="true" />
+              {group ? P.combinedSlipPdf : P.slipPdf}
+            </ExternalButtonLink>
+            {fulfillment.labelUrl ? (
+              <ExternalButtonLink href={fulfillment.labelUrl}>
+                <Download aria-hidden="true" />
+                {P.waybill}
+              </ExternalButtonLink>
+            ) : null}
+          </div>
+        ) : null}
       </div>
-      <div className="row" style={{ gap: 'var(--s2)' }}>
-        {fulfillment.status === 'pending' ? (
-          <>
-            {bookable ? (
-              <Button tone="primary" onClick={onBook}>
-                {state === 'cancelled' || state === 'failed' || state === 'returned'
-                  ? P.bookAgain
-                  : P.book(courier.label)}
-              </Button>
-            ) : null}
-            {courierOn && !bookable && state === 'booked' ? (
-              <>
-                <Button busy={busy === 'refresh'} onClick={() => void courierAction('refresh')}>
-                  {P.refresh}
-                </Button>
-                <Button tone="plain" busy={busy === 'cancel'} onClick={() => void courierAction('cancel')}>
-                  {P.cancelCourier}
-                </Button>
-              </>
-            ) : null}
-            {/* Picked up, on its way, delivered by the courier while the parcel
-                row still says pending: nothing to cancel, everything to re-ask. */}
-            {courierOn && !bookable && state !== null && state !== 'booked' && state !== 'draft' ? (
-              <Button busy={busy === 'refresh'} onClick={() => void courierAction('refresh')}>
-                {P.refresh}
-              </Button>
-            ) : null}
-            {/* Still reachable with a courier on: a pickup nobody webhooked, a
-                parcel somebody carried themselves. */}
-            <Button tone={courierOn ? 'plain' : 'default'} onClick={onShip}>
-              {courierOn ? P.shipByHand : 'Mark shipped'}
-            </Button>
-            <Button tone="plain" onClick={onEditTracking}>
-              Edit tracking
-            </Button>
-            <Button tone="plain" busy={busy === 'cancelled'} onClick={() => void move('cancelled')}>
-              Cancel parcel
-            </Button>
-          </>
-        ) : fulfillment.status === 'shipped' ? (
-          <>
-            {fulfillment.provider ? (
-              <Button tone="plain" busy={busy === 'refresh'} onClick={() => void courierAction('refresh')}>
-                {P.refresh}
-              </Button>
-            ) : null}
+      {fulfillment.status === 'pending' || fulfillment.status === 'shipped' ? (
+        <div
+          className="row"
+          style={{ gap: 'var(--s2)', flexWrap: 'wrap', justifyContent: 'flex-end' }}
+        >
+          {hasMenu ? (
+            <Menu label="More actions">
+              {(close) => (
+                <>
+                  {fulfillment.status === 'pending' && primary !== 'ship' ? (
+                    /* Still reachable with a courier on: a pickup nobody
+                       webhooked, a parcel somebody carried themselves. */
+                    <MenuItem
+                      icon={<Truck aria-hidden="true" />}
+                      onSelect={() => {
+                        close();
+                        onShip();
+                      }}
+                    >
+                      {courierOn ? P.shipByHand : 'Mark shipped'}
+                    </MenuItem>
+                  ) : null}
+                  {fulfillment.status === 'pending' ? (
+                    <MenuItem
+                      icon={<Pencil aria-hidden="true" />}
+                      onSelect={() => {
+                        close();
+                        onEditTracking();
+                      }}
+                    >
+                      Edit tracking
+                    </MenuItem>
+                  ) : null}
+                  {/* Picked up, on its way, delivered by the courier while the
+                      parcel row still says pending: nothing to cancel, everything
+                      to re-ask. */}
+                  {showRefresh && primary !== 'refresh' ? (
+                    <MenuItem
+                      icon={<RefreshCw aria-hidden="true" />}
+                      onSelect={() => {
+                        close();
+                        void courierAction('refresh');
+                      }}
+                    >
+                      {P.refresh}
+                    </MenuItem>
+                  ) : null}
+                  {showCancelCourier ? (
+                    <MenuItem
+                      icon={<Ban aria-hidden="true" />}
+                      onSelect={() => {
+                        close();
+                        void courierAction('cancel');
+                      }}
+                    >
+                      {P.cancelCourier}
+                    </MenuItem>
+                  ) : null}
+                  {fulfillment.status === 'pending' && group && rebookable ? (
+                    <MenuItem
+                      icon={<Unlink aria-hidden="true" />}
+                      onSelect={() => {
+                        close();
+                        void ungroup();
+                      }}
+                    >
+                      {P.ungroup}
+                    </MenuItem>
+                  ) : null}
+                  {fulfillment.status === 'pending' ? (
+                    <>
+                      <MenuSeparator />
+                      <MenuItem
+                        critical
+                        icon={<Ban aria-hidden="true" />}
+                        onSelect={() => {
+                          close();
+                          void move('cancelled');
+                        }}
+                      >
+                        Cancel parcel
+                      </MenuItem>
+                    </>
+                  ) : null}
+                </>
+              )}
+            </Menu>
+          ) : null}
+          {fulfillment.status === 'shipped' ? (
             <Button busy={busy === 'delivered'} onClick={() => void move('delivered')}>
               Mark delivered
             </Button>
-          </>
-        ) : null}
-      </div>
+          ) : primary === 'book' ? (
+            <Button tone="primary" onClick={onBook}>
+              {state === 'cancelled' || state === 'failed' || state === 'returned'
+                ? P.bookAgain
+                : P.book(courier.label)}
+            </Button>
+          ) : primary === 'refresh' ? (
+            <Button busy={busy === 'refresh'} onClick={() => void courierAction('refresh')}>
+              {P.refresh}
+            </Button>
+          ) : (
+            <Button onClick={onShip}>Mark shipped</Button>
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -1601,14 +1909,18 @@ function ShipDialog({
          carries one. */
       onDone(mode === 'ship' && Boolean(res.order));
     } catch (cause) {
-      setError(cause instanceof Error && cause.message ? cause.message : 'Something went wrong.');
+      setError(describeCourierError(cause, parcel.provider === 'terminal' ? 'Terminal Africa' : 'Fez Delivery'));
       setBusy(false);
     }
   }
 
   return (
     <Modal
-      title={mode === 'ship' ? `Mark Parcel ${index} shipped` : `Parcel ${index} tracking`}
+      title={
+        mode === 'ship'
+          ? `Mark Parcel ${index} shipped${parcel.shipmentGroup ? ' · combined shipment' : ''}`
+          : `Parcel ${index} tracking${parcel.shipmentGroup ? ' · combined shipment' : ''}`
+      }
       onClose={onClose}
       footer={
         <>
@@ -1627,6 +1939,13 @@ function ShipDialog({
       }
     >
       <div className="stack">
+        {parcel.shipmentGroup ? (
+          <Banner tone="info" title="Combined shipment">
+            {mode === 'ship'
+              ? `This marks every order in ${parcel.shipmentGroup.orderNumbers.join(', ')} as shipped and sends each customer their own shipping email.`
+              : `Tracking details are saved on every parcel in ${parcel.shipmentGroup.orderNumbers.join(', ')}.`}
+          </Banner>
+        ) : null}
         <div className="row" style={{ gap: 'var(--s3)', alignItems: 'flex-start' }}>
           <div style={{ flex: 1 }}>
             <TextField
@@ -1959,7 +2278,7 @@ function CancelModal({
         onDone();
         return;
       }
-      setError(describeRefundError(cause));
+      setError(describeCancelError(cause));
       setBusy(false);
     }
   }

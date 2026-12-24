@@ -2,11 +2,13 @@ import { useCallback, useEffect, useState, type InputHTMLAttributes, type ReactN
 import { Lock, Settings as SettingsIcon, Truck } from 'lucide-react';
 import {
   shopApi,
+  type CourierActiveId,
   type CourierProviderId,
   type ShopCourierDiagnosticRequest,
   type ShopCourierDiagnosticResult,
   type ShopCourierOption,
   type ShopCourierPackaging,
+  type ShopCourierProviderStatus,
   type ShopCourierSettings,
   type ShopShipFrom,
 } from '../../data/api-shop';
@@ -20,17 +22,27 @@ import { Card } from '../ui/Card';
 import { AffixField, TextField } from '../ui/Field';
 import { Modal } from '../ui/Modal';
 import { useToast } from '../ui/Toast';
-import { COURIER_COPY, PROVIDER_BLURB, PROVIDER_ENV, PROVIDER_LABEL } from './courier-copy';
+import {
+  COURIER_COPY,
+  NEEDS_SHIP_FROM,
+  PROVIDER_BLURB,
+  PROVIDER_ENV,
+  PROVIDER_LABEL,
+  PROVIDER_SHORT,
+  QUOTES_AGAINST_THE_BOX,
+  SWITCH_EXTRA,
+  courierEnvVars,
+} from './courier-copy';
 
 /**
  * DELIVERY COURIER — `/settings/delivery-courier`: who carries a parcel to the
  * customer, and where they collect it from. One courier at a time, the whole
  * shop, because a parcel is booked against one account.
  *
- * THE TERMINAL MODAL GATES THE SAVE RATHER THAN NARRATING IT (spec §5.3).
- * Choosing Terminal Africa does not even move the selection: it opens the
- * warning, and only *Switch to Terminal* sets the choice — so nothing reaches
- * the server until somebody has read what Terminal needs (a weight on every
+ * THE SWITCH-ON MODAL GATES THE SAVE RATHER THAN NARRATING IT (spec §5.3).
+ * Choosing a demanding courier does not even move the selection: it opens the
+ * warning, and only *Switch to X* sets the choice — so nothing reaches the
+ * server until somebody has read what that courier needs (a weight on every
  * variant, a complete ship-from, money in the wallet, a connected webhook).
  * Cancelling leaves By hand exactly where it was.
  *
@@ -47,7 +59,45 @@ import { COURIER_COPY, PROVIDER_BLURB, PROVIDER_ENV, PROVIDER_LABEL } from './co
 
 const C = COURIER_COPY.settings;
 const D = C.diagnostics;
-const PROVIDERS: CourierProviderId[] = ['manual', 'fez', 'terminal'];
+/**
+ * The whole choice list, in the order the cards render.
+ *
+ * A literal array rather than `Object.keys(settings.providers)`: the order is a
+ * decision (by hand first, then the two Nigerian couriers, then the newest), and
+ * the server's response carries no ranking. What is NOT here any more is a
+ * two-name assumption — the `Record` type on `providers` is what makes a missing
+ * courier a compile error instead of a card that never appears.
+ */
+const PROVIDERS: CourierProviderId[] = ['manual', 'fez', 'terminal', 'travella'];
+
+/** The same list minus the choice that involves no courier — every card that has
+ *  a status, a webhook row, and a set of environment variables. */
+const ACTIVE_PROVIDERS = PROVIDERS.filter((p): p is CourierActiveId => p !== 'manual');
+
+/**
+ * THE ANSWER FOR A COURIER THIS SERVER SAID NOTHING ABOUT.
+ *
+ * `providers` is typed as a complete record, and a matching server does build it
+ * that way — but the release that teaches an admin a courier and the database row
+ * that switched it on are not one atomic thing. Indexing a key that is not there
+ * and reading `.configured` off it threw, and the whole route fell to the error
+ * boundary: nobody could see the shop's courier settings at all, which is how a
+ * `travella` row met a build that only knew two names.
+ *
+ * Every status read on this page goes through `statusOf`, and an unanswered
+ * courier is rendered as the thing it actually is — not set up on the server this
+ * screen is talking to.
+ */
+const NOT_REPORTED: ShopCourierProviderStatus = {
+  configured: false,
+  webhookReady: false,
+  environment: 'unknown',
+  webhookUrl: '',
+};
+
+function statusOf(settings: ShopCourierSettings, p: CourierActiveId): ShopCourierProviderStatus {
+  return settings.providers[p] ?? NOT_REPORTED;
+}
 
 /* ═════════════════════════════════════════════════ TEST THIS COURIER ════ */
 
@@ -97,6 +147,11 @@ function readDraftId(detail: unknown): string | null {
   return typeof v === 'string' && v !== '' ? v : null;
 }
 
+function readEnvironment(detail: unknown): 'sandbox' | 'live' | null {
+  const v = asRecord(detail).environment;
+  return v === 'sandbox' || v === 'live' ? v : null;
+}
+
 /** One half of a simulation: what they said when asked, and what their own log says. */
 function readLeg(detail: unknown, key: 'simulate' | 'deliveries'): { ok: boolean; message: string | null } | null {
   const raw = asRecord(detail)[key];
@@ -116,7 +171,7 @@ type DiagnosticOutcome = Pick<ShopCourierDiagnosticResult, 'ok' | 'summary' | 'd
  * the server's CODE — an operator reading `ship_from_incomplete` on a courier
  * screen learns nothing and cannot tell whether they broke it.
  */
-function describeCheckFailure(cause: unknown, provider: 'fez' | 'terminal'): string {
+function describeCheckFailure(cause: unknown, provider: CourierActiveId): string {
   if (cause instanceof ApiError) {
     if (cause.code === 'ship_from_incomplete') return D.shipFromIncomplete;
     if (cause.code === 'provider_not_configured') return C.notSetUp(PROVIDER_ENV[provider]);
@@ -231,20 +286,21 @@ function SimulateDetail({ result }: { result: DiagnosticOutcome }) {
 }
 
 type ShipFromDraft = Record<keyof Omit<ShopShipFrom, 'countryCode'>, string>;
-const EMPTY_SHIP_FROM: ShipFromDraft = { name: '', phone: '', email: '', line1: '', line2: '', city: '', region: '', postalCode: '' };
+const EMPTY_SHIP_FROM: ShipFromDraft = { name: 'PlaSpool', phone: '', email: '', line1: '', line2: '', city: '', region: '', postalCode: '' };
 const REQUIRED_SHIP_FROM: (keyof ShipFromDraft)[] = ['name', 'phone', 'line1', 'city', 'region', 'postalCode'];
 
 function toDraft(from: ShopShipFrom | null): ShipFromDraft {
   if (!from) return EMPTY_SHIP_FROM;
   return {
-    name: from.name, phone: from.phone, email: from.email ?? '', line1: from.line1, line2: from.line2 ?? '',
+    /* The sender is the company, never the person who last saved this form. */
+    name: 'PlaSpool', phone: from.phone, email: from.email ?? '', line1: from.line1, line2: from.line2 ?? '',
     city: from.city, region: from.region, postalCode: from.postalCode,
   };
 }
 
 /** `null` when every field is blank (nothing to send); the address when complete; a list of missing keys otherwise. */
 function fromDraft(d: ShipFromDraft): { value: ShopShipFrom | null } | { missing: (keyof ShipFromDraft)[] } {
-  const blank = Object.values(d).every((v) => v.trim() === '');
+  const blank = Object.entries(d).every(([key, value]) => key === 'name' || value.trim() === '');
   if (blank) return { value: null };
   const missing = REQUIRED_SHIP_FROM.filter((k) => d[k].trim() === '');
   if (missing.length > 0) return { missing };
@@ -252,7 +308,6 @@ function fromDraft(d: ShipFromDraft): { value: ShopShipFrom | null } | { missing
     value: {
       name: d.name.trim(), phone: d.phone.trim(), line1: d.line1.trim(), city: d.city.trim(),
       region: d.region.trim(), postalCode: d.postalCode.trim(), countryCode: 'NG',
-      ...(d.email.trim() ? { email: d.email.trim() } : {}),
       ...(d.line2.trim() ? { line2: d.line2.trim() } : {}),
     },
   };
@@ -271,11 +326,12 @@ export default function SettingsDeliveryCourier() {
   const [provider, setProvider] = useState<CourierProviderId>('manual');
   const [shipFrom, setShipFrom] = useState<ShipFromDraft>(EMPTY_SHIP_FROM);
   const [packaging, setPackaging] = useState<Record<keyof ShopCourierPackaging, string>>({ name: '', lengthCm: '', widthCm: '', heightCm: '', weightKg: '' });
-  const [terminalModal, setTerminalModal] = useState(false);
+  const [switchTo, setSwitchTo] = useState<CourierActiveId | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [missing, setMissing] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const [connecting, setConnecting] = useState<'fez' | 'terminal' | null>(null);
+  const [connecting, setConnecting] = useState<CourierActiveId | null>(null);
+  const [seenEnv, setSeenEnv] = useState<Partial<Record<CourierActiveId, 'sandbox' | 'live'>>>({});
 
   /* ── Test this courier ─────────────────────────────────────────────────
      A busy flag and a result PER CHECK, not one of each: these four ask four
@@ -381,9 +437,13 @@ export default function SettingsDeliveryCourier() {
     setError(null);
     /* The warning comes BEFORE the choice moves, not before the save: a
        selection that sits switched on while the reader is still reading is a
-       state somebody can walk away from. */
-    if (next === 'terminal' && provider !== 'terminal') {
-      setTerminalModal(true);
+       state somebody can walk away from.
+
+       Keyed off the courier's needs rather than off the name `terminal`, so a
+       second courier that also refuses an unweighed parcel inherits the warning
+       instead of silently skipping it. */
+    if (next !== 'manual' && NEEDS_SHIP_FROM[next] && provider !== next) {
+      setSwitchTo(next);
       return;
     }
     setProvider(next);
@@ -391,15 +451,16 @@ export default function SettingsDeliveryCourier() {
 
   async function save() {
     if (!settings) return;
+    const needsFrom = provider !== 'manual' && NEEDS_SHIP_FROM[provider];
     const from = fromDraft(shipFrom);
     if ('missing' in from) {
       setMissing(from.missing);
-      setError(provider === 'terminal' ? C.shipFromIncomplete : 'Finish the ship-from address, or clear it.');
+      setError(needsFrom ? C.shipFromIncomplete(PROVIDER_LABEL[provider]) : 'Finish the ship-from address, or clear it.');
       return;
     }
-    if (provider === 'terminal' && from.value === null) {
+    if (needsFrom && from.value === null) {
       setMissing(REQUIRED_SHIP_FROM);
-      setError(C.shipFromIncomplete);
+      setError(C.shipFromIncomplete(PROVIDER_LABEL[provider]));
       return;
     }
     const pack: ShopCourierPackaging = {
@@ -425,19 +486,24 @@ export default function SettingsDeliveryCourier() {
          routes answer the latter. They are the same sentence to the reader. */
       if (cause instanceof ApiError && (cause.code === 'conflict' || cause.code === 'stale_write')) setError(C.conflict);
       else if (cause instanceof ApiError && cause.code === 'ship_from_incomplete') {
-        setError(C.shipFromIncomplete);
+        setError(C.shipFromIncomplete(PROVIDER_LABEL[provider]));
         const body = cause.body as { missing?: string[] } | undefined;
         setMissing(body?.missing ?? REQUIRED_SHIP_FROM);
       } else if (cause instanceof ApiError && cause.code === 'provider_not_configured') {
-        const p = (cause.body as { provider?: 'fez' | 'terminal' } | undefined)?.provider ?? (provider as 'fez' | 'terminal');
-        setError(C.notSetUp(PROVIDER_ENV[p]));
+        /* The courier the server named, else the one this form is pointing at.
+           Used to fall back to "not Terminal's label, so it is Fez's", which
+           would have told a Travella operator to add `TERMINAL_SECRET_KEY`. */
+        const p = (cause.body as { provider?: CourierActiveId } | undefined)?.provider
+          ?? (provider === 'manual' ? null : provider);
+        const env = courierEnvVars(p);
+        setError(env ? C.notSetUp(env) : C.notSetUpHere);
       } else setError(cause instanceof Error && cause.message ? cause.message : 'Something went wrong.');
     } finally {
       setBusy(false);
     }
   }
 
-  async function connect(p: 'fez' | 'terminal') {
+  async function connect(p: CourierActiveId) {
     setConnecting(p);
     try {
       await shopApi.registerCourierWebhook(p);
@@ -470,6 +536,8 @@ export default function SettingsDeliveryCourier() {
          draft must not disarm a button the previous price legitimately armed. */
       const draft = result.check === 'quote' ? readDraftId(result.detail) : null;
       if (draft) setDraftId(draft);
+      const learned = result.check === 'connection' && result.ok ? readEnvironment(result.detail) : null;
+      if (learned) setSeenEnv((e) => ({ ...e, [body.provider]: learned }));
     } catch (cause) {
       setDiagOut((o) => ({ ...o, [key]: { ok: false, summary: describeCheckFailure(cause, body.provider) } }));
       if (cause instanceof ApiError && cause.code === 'ship_from_incomplete') {
@@ -508,7 +576,7 @@ export default function SettingsDeliveryCourier() {
    * courier can actually reach - which is why the hint says so, since a button
    * that quietly changes what a storefront sells would be a surprise.
    */
-  async function refreshExports(p: 'fez' | 'terminal') {
+  async function refreshExports(p: CourierActiveId) {
     setExportsBusy(true);
     try {
       const out = await shopApi.refreshCourierExports();
@@ -520,7 +588,7 @@ export default function SettingsDeliveryCourier() {
     }
   }
 
-  async function refreshPlaces(p: 'fez' | 'terminal') {
+  async function refreshPlaces(p: CourierActiveId) {
     setPlacesBusy(true);
     try {
       const out = await shopApi.refreshCourierPlaces();
@@ -537,7 +605,7 @@ export default function SettingsDeliveryCourier() {
 
   /** The price check's own guard, so a body the server's `.strict()` Zod would
    *  reject with a code never leaves this screen. */
-  function askForPrice(p: 'fez' | 'terminal') {
+  function askForPrice(p: CourierActiveId) {
     const to = {
       line1: diagTo.line1.trim(),
       city: diagTo.city.trim(),
@@ -562,8 +630,8 @@ export default function SettingsDeliveryCourier() {
   }
 
   /** The courier the four checks would ask, or `null` when there is nobody to ask. */
-  const testable: 'fez' | 'terminal' | null =
-    provider !== 'manual' && settings !== null && settings.providers[provider].configured ? provider : null;
+  const testable: CourierActiveId | null =
+    provider !== 'manual' && settings !== null && statusOf(settings, provider).configured ? provider : null;
 
   const field = (
     key: keyof ShipFromDraft,
@@ -608,13 +676,17 @@ export default function SettingsDeliveryCourier() {
           <Card title={C.choiceLegend}>
             <div className="stack stack--tight" role="radiogroup" aria-label={C.choiceLegend}>
               {PROVIDERS.map((p) => {
-                const status = p === 'manual' ? null : settings.providers[p];
-                const off = status !== null && !status.configured;
+                /* ONE OBJECT, not two parallel maybes. The courier's id and its
+                   status exist together — `manual` has no status — and pairing
+                   them is what lets the two sentences below name the right
+                   variables without re-deciding which courier this is. */
+                const card = p === 'manual' ? null : { courier: p, status: statusOf(settings, p) };
+                const off = card !== null && !card.status.configured;
                 /* BOOKABLE BUT DEAF — see `webhookNotReady`. Not `off`: the
                    courier works for everything this card decides, and greying
                    it out would stop a shop booking parcels over a status feed
                    it can live without for a day. */
-                const deaf = status !== null && status.configured && !status.webhookReady;
+                const deaf = card !== null && card.status.configured && !card.status.webhookReady;
                 const picked = provider === p;
                 return (
                   <label
@@ -633,20 +705,20 @@ export default function SettingsDeliveryCourier() {
                     <span>
                       <span className="row" style={{ gap: 'var(--s2)', alignItems: 'baseline', flexWrap: 'wrap' }}>
                         <span style={{ fontWeight: 'var(--w-semi)' }}>{PROVIDER_LABEL[p]}</span>
-                        {status ? (
+                        {card ? (
                           <span className="muted" style={{ fontSize: 'var(--t-sm)' }}>
-                            {status.configured
-                              ? `${C.envLine(status.environment)} · ${C.connected}`
-                              : C.notSetUp(PROVIDER_ENV[p as 'fez' | 'terminal'])}
+                            {card.status.configured
+                              ? `${C.envLine(seenEnv[card.courier] ?? card.status.environment)} · ${C.connected}`
+                              : C.notSetUp(PROVIDER_ENV[card.courier])}
                           </span>
                         ) : null}
                       </span>
                       <span className="field__hint" style={{ display: 'block', marginTop: 2 }}>
                         {PROVIDER_BLURB[p]}
                       </span>
-                      {deaf ? (
+                      {card && deaf ? (
                         <span className="field__error" style={{ display: 'block', marginTop: 4 }}>
-                          {C.webhookNotReady(p as 'fez' | 'terminal')}
+                          {C.webhookNotReady(card.courier)}
                         </span>
                       ) : null}
                     </span>
@@ -659,10 +731,14 @@ export default function SettingsDeliveryCourier() {
           <Card title={C.shipFromTitle}>
             <p className="muted" style={{ fontSize: 'var(--t-sm)', margin: 0 }}>{C.shipFromHint}</p>
             <div className="row" style={{ gap: 'var(--s3)', alignItems: 'flex-start' }}>
-              <div style={{ flex: 1 }}>{field('name', 'Name')}</div>
-              <div style={{ flex: 1 }}>{field('phone', 'Phone', { inputMode: 'tel', placeholder: '+234…' })}</div>
+              <div style={{ flex: 1 }}>
+                <span className="field__label">Sender</span>
+                <div style={{ fontSize: 'var(--t-md)', fontWeight: 'var(--w-medium)' }}>PlaSpool</div>
+                <span className="field__hint">Company name printed on labels and packing slips.</span>
+              </div>
+              <div style={{ flex: 1 }}>{field('phone', 'Company phone', { inputMode: 'tel', placeholder: '+234…' })}</div>
             </div>
-            {field('email', 'Email', { type: 'email' })}
+            <span className="field__hint">The sender email is PlaSpool’s configured support address.</span>
             {field('line1', 'Address line 1')}
             {field('line2', 'Address line 2')}
             <div className="row" style={{ gap: 'var(--s3)', alignItems: 'flex-start' }}>
@@ -672,7 +748,7 @@ export default function SettingsDeliveryCourier() {
             </div>
           </Card>
 
-          {provider === 'terminal' ? (
+          {provider !== 'manual' && QUOTES_AGAINST_THE_BOX[provider] ? (
             <Card title={C.packagingTitle}>
               <p className="muted" style={{ fontSize: 'var(--t-sm)', margin: 0 }}>{C.packagingHint}</p>
               <TextField label="Box name" value={packaging.name} onChange={(e) => setPackaging((p) => ({ ...p, name: e.target.value }))} />
@@ -697,23 +773,30 @@ export default function SettingsDeliveryCourier() {
 
           <Card title={C.webhooksTitle}>
             <p className="muted" style={{ fontSize: 'var(--t-sm)', margin: 0 }}>{C.webhooksHint}</p>
-            {(['fez', 'terminal'] as const).map((p) => {
-              /* NO SIGNING KEY, NO BUTTON. Registering the URL would succeed
+            {ACTIVE_PROVIDERS.map((p) => {
+              /* NO COURIER TO OFFER A URL FOR. An unanswered courier has no
+                 webhook to register either — its card above already says it is
+                 not set up on this server, so the row is dropped rather than
+                 printed as an empty address.
+
+                 NO SIGNING KEY, NO BUTTON. Registering the URL would succeed
                  and every callback it produced would then be refused as
                  unverifiable — a "connected" state that quietly means the
                  opposite. The reason travels with the control, and the same
                  sentence sits on the courier's card above. */
-              const deaf = settings.providers[p].configured && !settings.providers[p].webhookReady;
+              const status = settings.providers[p];
+              if (!status) return null;
+              const deaf = status.configured && !status.webhookReady;
               return (
                 <div key={p} className="row" style={{ gap: 'var(--s3)', alignItems: 'center', flexWrap: 'wrap' }}>
                   <div style={{ flex: 1, minWidth: '14rem' }}>
                     <div style={{ fontWeight: 'var(--w-medium)' }}>{PROVIDER_LABEL[p]}</div>
-                    <div className="muted mono" style={{ fontSize: 'var(--t-sm)', wordBreak: 'break-all' }}>{settings.providers[p].webhookUrl}</div>
+                    <div className="muted mono" style={{ fontSize: 'var(--t-sm)', wordBreak: 'break-all' }}>{status.webhookUrl}</div>
                   </div>
                   <Button
                     aria-label={`${C.connect} for ${PROVIDER_LABEL[p]}`}
                     title={deaf ? C.webhookNotReady(p) : undefined}
-                    disabled={!settings.providers[p].configured || deaf}
+                    disabled={!status.configured || deaf}
                     busy={connecting === p}
                     onClick={() => void connect(p)}
                   >
@@ -767,7 +850,7 @@ export default function SettingsDeliveryCourier() {
           */}
           {testable ? (
             <Card title={D.title}>
-              <p className="muted" style={{ fontSize: 'var(--t-sm)', margin: 0 }}>{D.hint}</p>
+              <p className="muted" style={{ fontSize: 'var(--t-sm)', margin: 0 }}>{D.hint(testable)}</p>
 
               <div className="stack stack--tight">
                 <div className="row" style={{ gap: 'var(--s3)', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -809,7 +892,7 @@ export default function SettingsDeliveryCourier() {
               </div>
 
               <div className="stack stack--tight">
-                <p className="muted" style={{ fontSize: 'var(--t-sm)', margin: 0 }}>{D.quoteHint}</p>
+                <p className="muted" style={{ fontSize: 'var(--t-sm)', margin: 0 }}>{D.quoteHint(testable)}</p>
                 <div className="row" style={{ gap: 'var(--s3)', alignItems: 'flex-start', flexWrap: 'wrap' }}>
                   <div style={{ flex: 2, minWidth: '12rem' }}>
                     <TextField
@@ -906,32 +989,36 @@ export default function SettingsDeliveryCourier() {
         </>
       ) : null}
 
-      {terminalModal && settings ? (
+      {switchTo && settings ? (
         <Modal
-          title={C.terminalModal.title}
-          onClose={() => setTerminalModal(false)}
+          title={C.switchModal.title(PROVIDER_LABEL[switchTo])}
+          onClose={() => setSwitchTo(null)}
           footer={
             <>
-              <Button onClick={() => setTerminalModal(false)}>{C.terminalModal.cancel}</Button>
+              <Button onClick={() => setSwitchTo(null)}>{C.switchModal.cancel}</Button>
               <Button
                 tone="primary"
                 onClick={() => {
-                  setTerminalModal(false);
-                  setProvider('terminal');
+                  setSwitchTo(null);
+                  setProvider(switchTo);
                 }}
               >
-                {C.terminalModal.confirm}
+                {C.switchModal.confirm(PROVIDER_SHORT[switchTo])}
               </Button>
             </>
           }
         >
           <div className="stack stack--tight" style={{ fontSize: 'var(--t-md)', lineHeight: 1.55 }}>
-            <p style={{ margin: 0 }}>{C.terminalModal.intro}</p>
+            <p style={{ margin: 0 }}>{C.switchModal.intro(PROVIDER_SHORT[switchTo])}</p>
             <ul style={{ margin: 0, paddingLeft: 'var(--s5)' }}>
-              <li>{C.terminalModal.weights(settings.variantsMissingWeight, settings.variantsTotal)}</li>
-              <li>{C.terminalModal.shipFrom}</li>
-              <li>{C.terminalModal.wallet}</li>
-              <li>{C.terminalModal.webhook}</li>
+              <li>{C.switchModal.weights(settings.variantsMissingWeight, settings.variantsTotal)}</li>
+              <li>{C.switchModal.shipFrom}</li>
+              <li>{C.switchModal.wallet(PROVIDER_SHORT[switchTo])}</li>
+              <li>{C.switchModal.webhook}</li>
+              {/* The bullet that is true of one courier and not the others — the
+                  price of asking, and the absence of a way back out. Said here,
+                  before the switch, because after it is an invoice. */}
+              {SWITCH_EXTRA[switchTo] ? <li>{SWITCH_EXTRA[switchTo]}</li> : null}
             </ul>
           </div>
         </Modal>

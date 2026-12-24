@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { ChevronRight, Package, Percent, Receipt, TicketPercent, Truck } from 'lucide-react';
 import type { Discount } from '../../data/api-marketing';
 import { discountsApi } from '../data/discounts';
+import { promotionsApi, type Promotion } from '../data/promotions';
 import { useAsync } from '../lib/useAsync';
 import { money, shortDate } from '../lib/format';
 import { AnalyticsBar, AnalyticsMenuItem, PageHeader, useAnalyticsBar, type Metric } from '../ui/Page';
@@ -24,9 +25,11 @@ import { useToast } from '../ui/Toast';
  *
  * v2 SHIPPED THE TABLE WITH A GAP NOTICE ABOVE IT; the owner had the notice
  * removed on 2026-08-31, accepting the storefront gap as their own knowledge
- * rather than a banner. The gap that is left is the automatic discount — money
- * off with no code to type. The create route has no such method, so the form
- * offers the choice and refuses to save it.
+ * rather than a banner. THE GAP IS NOW CLOSED, SOMEWHERE ELSE: the automatic
+ * discount — money off with no code to type — is a promotion's own offer, made
+ * and unmade on `/promotions`. This form still creates only typable codes,
+ * because `POST /marketing/discounts` has no `apply_mode` and an automatic code
+ * without a member list would be a public discount wearing a private hat.
  *
  * ── WHAT THE UI DELIBERATELY DOES NOT OFFER ────────────────────────────────
  * There is no "Edit" on a row. The server has no route for changing what a code
@@ -34,6 +37,18 @@ import { useToast } from '../ui/Toast';
  * and every copy is a promise already made. Status is the only mutable field,
  * so the row menu offers Disable and Enable and nothing else. An edit button
  * that opened a form the server would 400 is worse than no button.
+ *
+ * THE ONE HONEST EXCEPTION IS VALUE. An automatic code was never printed
+ * anywhere — only members ever saw it — so its promotion MAY reprice it, until
+ * the first redemption makes it a promise (`repo.ts#repriceOffer`). That edit
+ * lives on the programme, not here, because a rate is meaningless without the
+ * list of people it is for.
+ *
+ * PROMOTION-OWNED ROWS APPEAR IN THIS LIST, BADGED. `GET /marketing/discounts`
+ * answers every row and the client cannot see `apply_mode`, so the badge is
+ * joined through the promotion list by `discountCodeId` — an id match, not a
+ * string one. Hiding them would be the alternative; a code that is switched on
+ * and shows up nowhere is the failure this admin keeps refusing.
  */
 
 type Tab = 'all' | 'active' | 'disabled' | 'scheduled' | 'expired';
@@ -79,8 +94,26 @@ export default function Discounts() {
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const { data, error, loading, reload } = useAsync((signal) => discountsApi.list(signal), []);
+  /* The second read exists to NAME what the first cannot: `Discount` has no
+     `apply_mode`, and adding a column to a frozen contract shape (#24-26) to badge a
+     row is not worth it when every automatic code already carries its promotion's id. */
+  const programmes = useAsync((signal) => promotionsApi.list(signal), []);
   const all = data ?? [];
   const now = Date.now();
+
+  const owners = useMemo(() => {
+    const byId = new Map<string, { promotion: Promotion; role: 'offer' | 'template' }>();
+    for (const p of programmes.data ?? []) {
+      if (p.discountCodeId) byId.set(p.discountCodeId, { promotion: p, role: 'offer' });
+      /* A member-code TEMPLATE is `auto` for the same reason — nobody may type it — but
+         no grant resolves through it, so it needs its own sentence rather than "applies
+         it to its members", which would be false. */
+      if (p.memberCodeTemplateId && !byId.has(p.memberCodeTemplateId)) {
+        byId.set(p.memberCodeTemplateId, { promotion: p, role: 'template' });
+      }
+    }
+    return byId;
+  }, [programmes.data]);
 
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -96,12 +129,13 @@ export default function Discounts() {
     const redemptions = all.reduce((n, d) => n + d.redeemedCount, 0);
     return [
       { label: 'Codes', value: String(all.length) },
+      { label: 'Automatic', value: String(all.filter((d) => owners.has(d.id)).length) },
       { label: 'Active now', value: String(live.length) },
       { label: 'Scheduled', value: String(all.filter((d) => derive(d, now).tab === 'scheduled').length) },
       { label: 'Redemptions', value: String(redemptions) },
       { label: 'Percent codes', value: String(all.filter((d) => d.kind === 'percent').length) },
     ];
-  }, [all, now]);
+  }, [all, now, owners]);
 
   async function setStatus(d: Discount, status: 'active' | 'disabled') {
     setBusyId(d.id);
@@ -124,21 +158,31 @@ export default function Discounts() {
       key: 'code',
       header: 'Code',
       primary: true,
-      render: (d) => (
-        <IdCell
-          thumb={
-            d.kind === 'percent' ? (
-              <Percent aria-hidden="true" />
-            ) : d.kind === 'free_shipping' ? (
-              <Truck aria-hidden="true" />
-            ) : (
-              <Receipt aria-hidden="true" />
-            )
-          }
-          title={<span className="mono">{d.code}</span>}
-          meta={d.note ?? undefined}
-        />
-      ),
+      render: (d) => {
+        const owner = owners.get(d.id);
+        return (
+          <IdCell
+            thumb={
+              d.kind === 'percent' ? (
+                <Percent aria-hidden="true" />
+              ) : d.kind === 'free_shipping' ? (
+                <Truck aria-hidden="true" />
+              ) : (
+                <Receipt aria-hidden="true" />
+              )
+            }
+            title={<span className="mono">{d.code}</span>}
+            href={owner ? `/promotions/${owner.promotion.id}` : undefined}
+            meta={
+              owner
+                ? owner.role === 'offer'
+                  ? `Automatic — ${owner.promotion.name} applies it to its members; nobody can type it`
+                  : `Automatic — a copy source for ${owner.promotion.name}’s member codes; nobody can type it`
+                : d.note ?? undefined
+            }
+          />
+        );
+      },
     },
     {
       key: 'state', mobile: 'keep',
@@ -174,32 +218,40 @@ export default function Discounts() {
       key: 'actions', pin: true,
       header: <span className="sr">Actions</span>,
       tight: true,
-      render: (d) => (
-        <Menu tone="plain" label={busyId === d.id ? '…' : '⋯'}>
-          {(close) =>
-            d.status === 'active' ? (
-              <MenuItem
-                critical
-                onSelect={() => {
-                  close();
-                  void setStatus(d, 'disabled');
-                }}
-              >
-                Disable code
-              </MenuItem>
-            ) : (
-              <MenuItem
-                onSelect={() => {
-                  close();
-                  void setStatus(d, 'active');
-                }}
-              >
-                Enable code
-              </MenuItem>
-            )
-          }
-        </Menu>
-      ),
+      render: (d) => {
+        const owner = owners.get(d.id);
+        return (
+          <Menu tone="plain" label={busyId === d.id ? '…' : '⋯'}>
+            {(close) => (
+              <>
+                <MenuItem
+                  critical={d.status === 'active'}
+                  onSelect={() => {
+                    close();
+                    void setStatus(d, d.status === 'active' ? 'disabled' : 'active');
+                  }}
+                >
+                  {d.status === 'active' ? 'Disable code' : 'Enable code'}
+                </MenuItem>
+                {/* Switching a promotion's offer off from here is a genuine emergency
+                    stop, so it stays available; the programme is the only place the
+                    rate or the membership can be touched, so the menu says where that is. */}
+                {owner ? (
+                  <MenuItem
+                    icon={<ChevronRight aria-hidden="true" />}
+                    onSelect={() => {
+                      close();
+                      navigate(`/promotions/${owner.promotion.id}`);
+                    }}
+                  >
+                    Open {owner.promotion.name}
+                  </MenuItem>
+                ) : null}
+              </>
+            )}
+          </Menu>
+        );
+      },
     },
   ];
 
@@ -208,7 +260,7 @@ export default function Discounts() {
       <PageHeader
         icon={<TicketPercent />}
         title="Discounts"
-        subtitle="Codes customers type in at checkout."
+        subtitle="Codes customers type at checkout, and the automatic offers a programme applies for its members."
         actions={
           <Button tone="primary" size="lg" onClick={() => setPicking(true)}>
             Create discount

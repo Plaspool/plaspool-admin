@@ -1,0 +1,349 @@
+/**
+ * PROMOTIONS — the wizard rail, the advanced disclosure, and the two layouts only
+ * this section needs (the evidence-question builder and the application queue).
+ *
+ * The `.wz__*` half is deliberately generic: `src/v2/ui/Wizard.tsx` is reusable and
+ * these are its styles, so the next multi-part setting imports the same two files
+ * rather than copying a block of CSS under a new prefix. `src/v2/ui/Wizard.tsx`
+ * states why a wizard replaced the long form and why a disclosure is not a hiding
+ * place; this file only draws it.
+ *
+ * No new tokens. The rail is built from the same surfaces the cards already use, so
+ * a step chip cannot introduce a grey that exists nowhere else in the admin.
+ */
+
+/* ════════════════════════════════════════════════════════════════ STEP RAIL ══ */
+
+.wz__rail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  margin: 0 0 var(--s4);
+  padding: 0;
+  list-style: none;
+  counter-reset: none;
+}
+
+.wz__step {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 44px;
+  padding: var(--s2) var(--s3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  color: var(--ink-sub);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.wz__step:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.wz__step.is-current {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.wz__step.is-done {
+  color: var(--ink);
+}
+
+.wz__dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--surface-sunken);
+  color: var(--ink-sub);
+  font-size: var(--t-sm);
+  font-weight: var(--w-semi);
+}
+
+.wz__step.is-current .wz__dot {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.wz__step.is-done .wz__dot {
+  background: var(--ok-bg);
+  color: var(--ok-ink);
+}
+
+.wz__dot > svg {
+  width: 14px;
+  height: 14px;
+}
+
+.wz__words {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.wz__label {
+  font-size: var(--t-md);
+  font-weight: var(--w-medium);
+  line-height: 1.25;
+}
+
+.wz__hint {
+  font-size: var(--t-xs);
+  color: var(--ink-muted);
+  line-height: 1.25;
+}
+
+/* Phones get the numbers and the current label only. Six chips with two lines each
+   is not a rail on 360px — it is a wall above the form you came to fill in. */
+@media (max-width: 720px) {
+  .wz__rail {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: var(--s2);
+    scroll-snap-type: x proximity;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .wz__step {
+    scroll-snap-align: center;
+    white-space: nowrap;
+  }
+
+  .wz__hint {
+    display: none;
+  }
+}
+
+/* ════════════════════════════════════════════════════════════ ADVANCED PANEL ══ */
+
+.wz__adv {
+  padding: 0;
+  overflow: hidden;
+}
+
+.wz__disclosure {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  width: 100%;
+  padding: var(--s4);
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: inherit;
+}
+
+.wz__disclosure:hover {
+  background: var(--surface-hover);
+}
+
+.wz__disclosure > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wz__disclosure-sub {
+  font-size: var(--t-sm);
+  color: var(--ink-sub);
+}
+
+.wz__chev {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  color: var(--ink-sub);
+  transition: transform 120ms ease;
+}
+
+.wz__chev.is-open {
+  transform: rotate(180deg);
+}
+
+/* ═══════════════════════════════════════════════════════ EVIDENCE BUILDER ══ */
+
+/* One question per row: slug, label, answer kind, required, remove. The slug leads
+   because it is the part that outlives the label — an application's answer is stored
+   under it, so renaming a question is allowed and re-keying it is not. */
+.po__evid {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+
+.po__evid-row {
+  display: grid;
+  grid-template-columns: minmax(7rem, 1fr) minmax(10rem, 2fr) minmax(6rem, 1fr) auto auto;
+  align-items: end;
+  gap: var(--s2);
+}
+
+.po__evid-keep {
+  display: flex;
+  align-items: center;
+  min-height: 38px;
+  padding: 0 var(--s2);
+}
+
+@media (max-width: 900px) {
+  .po__evid-row {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .po__evid-keep {
+    min-height: 0;
+  }
+}
+
+/* ══════════════════════════════════════════════════════════ APPLICATION QUEUE ══ */
+
+/* The queue is a list of PEOPLE, not a table of records: an application is a handful of
+   answers that have to be read before a button can be pressed, so each one is a card with
+   its evidence inline and its decisions underneath them. The tab strip above it is the
+   shared `.ttabs`, reused rather than redrawn. */
+.po__queue {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.po__gcard {
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-sub);
+  padding: var(--s4);
+}
+
+.po__gcard-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.po__gmail {
+  font-weight: var(--w-medium);
+  overflow-wrap: anywhere;
+}
+
+.po__gsub {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--t-sm);
+  color: var(--ink-sub);
+}
+
+/* The card's body, since the queue is not a `.tscroll` table. The search sits on the
+   same line as a table filter would, so it keeps the shared `.tfilter__search` rules
+   and only adds the gap a stack needs.
+   The count chip is the tab's own: these numbers are real (the whole membership list is
+   loaded to make them), which is exactly the condition `page.css` puts on a counted tab. */
+.po__queue-body {
+  padding: var(--s3) var(--s4) var(--s4);
+}
+
+.po__queue-body > .tfilter__search {
+  margin-bottom: var(--s2);
+}
+
+.po__gcount {
+  display: inline-block;
+  margin-left: var(--s2);
+  padding: 0 var(--s2);
+  border-radius: var(--r-full);
+  background: var(--surface-sunken);
+  color: var(--ink-sub);
+  font-size: var(--t-xs);
+  font-weight: var(--w-semi);
+}
+
+.po__proof {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  margin: var(--s2) 0 0;
+  padding: 0;
+}
+
+.po__proof > li {
+  display: flex;
+  gap: var(--s2);
+  font-size: var(--t-sm);
+}
+
+.po__proof-key {
+  flex: none;
+  min-width: 8rem;
+  color: var(--ink-muted);
+}
+
+.po__proof-val {
+  overflow-wrap: anywhere;
+}
+
+/* Decisions belong next to the evidence they were made from, so the queue's actions
+   sit under each card rather than in a trailing column a phone would drop anyway. */
+.po__apply {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  align-items: center;
+  margin-top: var(--s3);
+}
+
+/* ════════════════════════════════════════════════════════════ EVENT LOG ══ */
+
+.po__log {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.po__log > li + li {
+  padding-top: var(--s3);
+  border-top: 1px solid var(--border-sub);
+}
+
+.po__log-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--s2);
+  align-items: baseline;
+}
+
+.po__log-type {
+  font-weight: var(--w-medium);
+}
+
+.po__log-when {
+  font-size: var(--t-sm);
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.po__log-body {
+  margin: 2px 0 0;
+  font-size: var(--t-sm);
+  color: var(--ink-sub);
+  overflow-wrap: anywhere;
+}

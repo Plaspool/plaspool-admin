@@ -17,6 +17,7 @@ import { AnalyticsBar, AnalyticsMenuItem, PageHeader, useAnalyticsBar, type Metr
 import { Badge, Button, ButtonLink, EmptyState, Banner } from '../ui/primitives';
 import { ReceiptArt } from '../ui/illustrations';
 import { DataTable, IdCell, TablePager, type Column } from '../ui/DataTable';
+import { CombineShippingModal } from './CombineShippingModal';
 
 /**
  * ORDERS — the canonical v2 list screen, and the one every other list copies.
@@ -124,6 +125,7 @@ export default function Orders() {
   const [search, setSearch] = useState('');
   const [source, setSource] = useState<OrderSource | 'all'>('all');
   const [syncing, setSyncing] = useState(false);
+  const [reviewingMatches, setReviewingMatches] = useState(false);
   /* A stack of cursors rather than a page number, because the endpoint is
      cursor-paged and has no total. The stack is what makes Back work: the
      server gives you the NEXT cursor and never the previous one. */
@@ -148,6 +150,17 @@ export default function Orders() {
         signal,
       ),
     [tab, search, source, cursor],
+  );
+
+  /* Matching is a separate, failure-tolerant read: a courier or address problem
+     must never hide the order list itself. */
+  const { data: matchGroups, reload: reloadMatches } = useAsync(
+    (signal) => shopApi.listShippingMatches(20, signal),
+    [],
+  );
+  const matchOrderIds = useMemo(
+    () => new Set((matchGroups ?? []).flatMap((group) => group.orders.map((order) => order.orderId))),
+    [matchGroups],
   );
 
   const rows = data?.items ?? [];
@@ -187,6 +200,7 @@ export default function Orders() {
       setSyncing(false);
     }
     reload();
+    reloadMatches();
   }
 
   const metrics = useMemo<Metric[]>(() => {
@@ -217,16 +231,21 @@ export default function Orders() {
         <IdCell
           title={<span className="mono">{order.orderNumber}</span>}
           meta={
-            /* A sale recorded by hand is marked, so it is never mistaken for
-               one the checkout took — and it may have no email at all. */
-            order.source === 'manual' ? (
-              <>
-                <Badge dot={false}>Manual</Badge>
-                {order.email ? ` ${order.email}` : ''}
-              </>
-            ) : (
-              order.email
-            )
+            <>
+              {matchOrderIds.has(order.id) ? (
+                <>
+                  <Badge dot={false} tone="info">Shipping match</Badge>{' '}
+                </>
+              ) : null}
+              {order.source === 'manual' ? (
+                <>
+                  <Badge dot={false}>Manual</Badge>
+                  {order.email ? ` ${order.email}` : ''}
+                </>
+              ) : (
+                order.email
+              )}
+            </>
           }
           href={`/orders/${order.id}`}
         />
@@ -300,6 +319,17 @@ export default function Orders() {
         </Banner>
       ) : null}
 
+      {matchGroups && matchGroups.length > 0 ? (
+        <Banner
+          tone="info"
+          title={`${matchGroups.length} possible combined ${matchGroups.length === 1 ? 'shipment' : 'shipments'}`}
+          action={<Button onClick={() => setReviewingMatches(true)}>Review matches</Button>}
+        >
+          These paid online orders share a customer email and delivery address, and their parcels can still be
+          booked together. Reviewing does not change anything until you confirm.
+        </Banner>
+      ) : null}
+
       <DataTable
         caption="Orders"
         columns={columns}
@@ -358,6 +388,18 @@ export default function Orders() {
           />
         }
       />
+
+      {reviewingMatches && matchGroups ? (
+        <CombineShippingModal
+          clusters={matchGroups}
+          onClose={() => setReviewingMatches(false)}
+          onDone={() => {
+            setReviewingMatches(false);
+            reload();
+            reloadMatches();
+          }}
+        />
+      ) : null}
 
       {/* This line claimed order detail was "still on the v1 screen" for four
           rounds after it stopped being true — caught by the mobile pass's

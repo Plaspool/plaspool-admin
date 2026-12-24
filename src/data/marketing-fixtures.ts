@@ -605,6 +605,8 @@ export const ledgerWalk: LedgerEntry[] = [
     reason: 'Order 1042 cancelled — redeemed points returned',
     programId: null,
     programName: null,
+    promotionId: null,
+    promotionName: null,
     returnRequestId: null,
     orderId: 'ord_1042',
     actorType: 'system',
@@ -619,6 +621,8 @@ export const ledgerWalk: LedgerEntry[] = [
     reason: 'Redeemed against order 1042',
     programId: null,
     programName: null,
+    promotionId: null,
+    promotionName: null,
     returnRequestId: null,
     orderId: 'ord_1042',
     actorType: 'customer',
@@ -633,6 +637,8 @@ export const ledgerWalk: LedgerEntry[] = [
     reason: 'Goodwill — box arrived crushed',
     programId: goodwillProgram.id,
     programName: goodwillProgram.name,
+    promotionId: null,
+    promotionName: null,
     returnRequestId: null,
     orderId: null,
     actorType: 'admin',
@@ -647,6 +653,8 @@ export const ledgerWalk: LedgerEntry[] = [
     reason: 'Walk-in return, counted at the counter',
     programId: capsProgram.id,
     programName: capsProgram.name,
+    promotionId: null,
+    promotionName: null,
     returnRequestId: null,
     orderId: null,
     actorType: 'admin',
@@ -668,6 +676,8 @@ export const ledgerWalk: LedgerEntry[] = [
     reason: `5 accepted × 7 = 35 ${OLD_LABELS.pointsLabelPlural} to dara@example.com`,
     programId: capsProgram.id,
     programName: capsProgram.name,
+    promotionId: null,
+    promotionName: null,
     returnRequestId: awardedRow.id,
     orderId: null,
     actorType: 'admin',
@@ -859,12 +869,24 @@ export const bannersWithRival: Banner[] = [...banners, rivalBanner];
 /** `liveBanner` with BOTH new columns filled — the one row that exercises the
  *  audience picker and the artwork preview at the same time, and the shape the
  *  storefront campaign actually is. Kept out of `banners` on purpose: the suites
- *  that count that list are about the schedule, not the targeting. */
+ *  that count that list are about the schedule, not the targeting.
+ *
+ *  THE OFFER IS THE TEACHER'S OWN, NOT THE CLASS'S. Spec D1: the educator rate
+ *  discounts the member who was approved, and there is no student account for a
+ *  discount to reach. The copy used to promise "15% off for your students", which is
+ *  a different programme than the one the seed row in migration 1420 prices.
+ *
+ *  No CTA, deliberately: `liveBanner`'s "Book a pickup" contradicts this body, and the
+ *  join page an educator would be sent to is the storefront work of the next phase. A
+ *  banner with no button is legal (`marketing_banners_cta_pair_ck` wants both halves
+ *  together) and it is the honest shape until the page exists. */
 export const bannerWithAudience: Banner = {
   ...liveBanner,
   id: 'bnr_educators',
   title: 'Teaching 3D printing?',
-  body: 'Tell us about your class and take 15% off for your students.',
+  body: 'Tell us about your class and take 15% off your own orders.',
+  ctaText: null,
+  ctaUrl: null,
   audienceId: 'aud_not_educators',
   imageId: 'img_campaign',
 };

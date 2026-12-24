@@ -575,7 +575,14 @@ export const marketingLedger = pgTable(
     /** Nullable — a manual adjustment belongs to no program. */
     programId: text('program_id'),
     kind: text('kind')
-      .$type<'return_award' | 'manual' | 'redemption' | 'redemption_release'>()
+      .$type<
+        | 'return_award'
+        | 'manual'
+        | 'redemption'
+        | 'redemption_release'
+        | 'promotion_reward'
+        | 'promotion_reversal'
+      >()
       .notNull(),
     delta: integer('delta').notNull(),
     balanceAfter: integer('balance_after').notNull(),
@@ -583,6 +590,11 @@ export const marketingLedger = pgTable(
     returnRequestId: text('return_request_id'),
     /** The shop's order id. TEXT, no FK. */
     orderId: text('order_id'),
+    /** Which promotion minted a `promotion_reward` / `promotion_reversal`. NULL on
+     *  every other kind. This is what D14's "one wallet, sources tagged" means in
+     *  practice: the customer reads ONE balance while a report can still separate
+     *  points paid for recycling from points spent on marketing. */
+    promotionId: text('promotion_id'),
     actorType: text('actor_type').$type<'admin' | 'customer' | 'system'>().notNull(),
     actorId: text('actor_id'),
     createdAt: epochMs('created_at').notNull(),
@@ -599,7 +611,7 @@ export const marketingLedger = pgTable(
     ),
     check(
       'marketing_ledger_kind_ck',
-      sql`${t.kind} IN ('return_award','manual','redemption','redemption_release')`,
+      sql`${t.kind} IN ('return_award','manual','redemption','redemption_release','promotion_reward','promotion_reversal')`,
     ),
     check('marketing_ledger_delta_ck', sql`${t.delta} <> 0`),
     check('marketing_ledger_balance_after_ck', sql`${t.balanceAfter} >= 0`),
@@ -631,6 +643,26 @@ export const marketingLedger = pgTable(
     check(
       'marketing_ledger_release_sign_ck',
       sql`${t.kind} <> 'redemption_release' OR ${t.delta} > 0`,
+    ),
+    /* A promotion reward is minted against an order and names the promotion that
+     * owed it, and the reversal that follows a refund carries both too — a debit
+     * whose origin cannot be traced back to the credit it cancels is the kind of
+     * ledger line an auditor spends an afternoon on. */
+    check(
+      'marketing_ledger_promotion_link_ck',
+      sql`${t.kind} NOT IN ('promotion_reward','promotion_reversal') OR (${t.promotionId} IS NOT NULL AND ${t.orderId} IS NOT NULL)`,
+    ),
+    check(
+      'marketing_ledger_promotion_sign_ck',
+      sql`${t.kind} <> 'promotion_reward' OR ${t.delta} > 0`,
+    ),
+    check(
+      'marketing_ledger_reversal_sign_ck',
+      sql`${t.kind} <> 'promotion_reversal' OR ${t.delta} < 0`,
+    ),
+    check(
+      'marketing_ledger_promotion_program_ck',
+      sql`${t.kind} NOT IN ('promotion_reward','promotion_reversal') OR ${t.programId} IS NULL`,
     ),
     /*
      * NOTE: the three IDEMPOTENCY indexes — `marketing_ledger_award_uq`
@@ -873,6 +905,16 @@ export const marketingDiscountCodes = pgTable(
     endsAt: epochMs('ends_at'),
     maxRedemptions: integer('max_redemptions'),
     redeemedCount: integer('redeemed_count').notNull().default(0),
+    /** The promotion this code prices, when it belongs to one. TEXT, no FK, and
+     *  deliberately NULLABLE: a bare campaign code is the majority of existing
+     *  rows, and a NOT NULL here would have made the widening destructive. */
+    promotionId: text('promotion_id'),
+    /** `code` is typed by a shopper; `auto` is resolved by the server from a grant
+     *  and is NEVER reachable by typing (spec D2). An `auto` row whose
+     *  `promotion_id` is NULL is meaningless — nothing can resolve it — and
+     *  `marketing_discount_codes_auto_link_ck` below is what stops that state
+     *  being written. */
+    applyMode: text('apply_mode').$type<'code' | 'auto'>().notNull().default('code'),
     note: text('note'),
     revision: integer('revision').notNull().default(1),
     createdAt: epochMs('created_at').notNull(),
@@ -927,7 +969,554 @@ export const marketingDiscountCodes = pgTable(
       sql`${t.maxRedemptions} IS NULL OR ${t.maxRedemptions} > 0`,
     ),
     check('marketing_discount_codes_redeemed_count_ck', sql`${t.redeemedCount} >= 0`),
+    check('marketing_discount_codes_apply_mode_ck', sql`${t.applyMode} IN ('code','auto')`),
+    /* A row becomes a promise the moment it is typed, so an `auto` code that
+     * belongs to no promotion is a discount nothing can ever hand out. */
+    check(
+      'marketing_discount_codes_auto_link_ck',
+      sql`${t.applyMode} = 'code' OR ${t.promotionId} IS NOT NULL`,
+    ),
     check('marketing_discount_codes_revision_ck', sql`${t.revision} > 0`),
+  ],
+);
+
+// --------------------------------------------------------------- promotions
+
+/**
+ * The campaign header — WHAT is being offered, to whom it may be handed out, and
+ * what the introducer is owed.
+ *
+ * ════════════════════════════════════════════════════════════════════════════
+ * ONE ROW PER PROGRAMME, INHERITED BY EVERY GRANT (spec D6). This is the table an
+ * operator edits when they move the educator discount from 15% to 12%, and the
+ * reason it can be a single row rather than one row per teacher is that the
+ * ARITHMETIC lives on the discount code (`discount_code_id`) while the LIFECYCLE
+ * lives on the grant. A promotion therefore owns no money column of its own
+ * except the reward rate, and it is the one object here whose change must not
+ * reach backwards: the redemption row and `frozen_totals` already recorded what
+ * each order was actually given.
+ *
+ * `key` IS THE ONLY STABLE HANDLE, as with `marketing_programs`: nothing in code
+ * matches on `name` (`no-hardcoded-labels.test.ts` greps for exactly that), and a
+ * seeded template's identity is `key` + `seeded`, never a string a rename could
+ * break.
+ *
+ * EVERY ENUM HERE HAS A CONSUMER (§2.1). Where a column offers three modes, a
+ * phase of the build ships the code that honours each one; the admin picker is
+ * generated from this file's arrays, so a mode with no reader cannot silently
+ * appear as a choice.
+ * ════════════════════════════════════════════════════════════════════════════
+ */
+
+export const PROMOTION_PURPOSES = ['campaign', 'educator', 'affiliate'] as const;
+export type PromotionPurpose = (typeof PROMOTION_PURPOSES)[number];
+
+export const PROMOTION_STATUSES = ['draft', 'active', 'paused', 'archived'] as const;
+export type PromotionStatus = (typeof PROMOTION_STATUSES)[number];
+
+/** How a grant comes to exist. Approval is IMPLIED by `apply` and is not stored
+ *  separately, so the two cannot disagree about the same programme. */
+export const PROMOTION_JOIN_MODES = ['auto', 'apply', 'staff'] as const;
+export type PromotionJoinMode = (typeof PROMOTION_JOIN_MODES)[number];
+
+export const PROMOTION_REAPPLY_POLICIES = ['free', 'cooldown_days', 'final_until_reopened'] as const;
+export type PromotionReapplyPolicy = (typeof PROMOTION_REAPPLY_POLICIES)[number];
+
+/** Which act credits an order: typing the code, a standing introduction, or either.
+ *  spec D9 — the admin chooses, the model does not assume. */
+export const PROMOTION_ATTRIBUTION_MODES = ['code', 'binding', 'both'] as const;
+export type PromotionAttributionMode = (typeof PROMOTION_ATTRIBUTION_MODES)[number];
+
+export const PROMOTION_REWARD_TYPES = ['none', 'points', 'cash'] as const;
+export type PromotionRewardType = (typeof PROMOTION_REWARD_TYPES)[number];
+
+export const PROMOTION_REWARD_MODES = ['percent_of_base', 'fixed_per_order'] as const;
+export type PromotionRewardMode = (typeof PROMOTION_REWARD_MODES)[number];
+
+export const PROMOTION_REWARD_TRIGGERS = [
+  'at_capture',
+  'at_fulfillment',
+  'at_fulfillment_plus_days',
+] as const;
+export type PromotionRewardTrigger = (typeof PROMOTION_REWARD_TRIGGERS)[number];
+
+export const marketingPromotions = pgTable(
+  'marketing_promotions',
+  {
+    id: text('id').primaryKey(),
+    key: text('key').notNull(),
+    name: text('name').notNull(),
+    description: text('description'),
+    purpose: text('purpose').$type<PromotionPurpose>().notNull(),
+    status: text('status').$type<PromotionStatus>().notNull().default('draft'),
+    startsAt: epochMs('starts_at'),
+    endsAt: epochMs('ends_at'),
+    joinMode: text('join_mode').$type<PromotionJoinMode>().notNull().default('apply'),
+    reapplyPolicy: text('reapply_policy')
+      .$type<PromotionReapplyPolicy>()
+      .notNull()
+      .default('cooldown_days'),
+    reapplyCooldownDays: integer('reapply_cooldown_days'),
+    attributionMode: text('attribution_mode')
+      .$type<PromotionAttributionMode>()
+      .notNull()
+      .default('code'),
+    rewardType: text('reward_type').$type<PromotionRewardType>().notNull().default('none'),
+    rewardMode: text('reward_mode').$type<PromotionRewardMode>(),
+    rewardBps: integer('reward_bps'),
+    rewardPoints: integer('reward_points'),
+    rewardMinor: integer('reward_minor'),
+    rewardCurrency: text('reward_currency'),
+    rewardTrigger: text('reward_trigger')
+      .$type<PromotionRewardTrigger>()
+      .notNull()
+      .default('at_fulfillment'),
+    rewardDelayDays: integer('reward_delay_days'),
+    discountCodeId: text('discount_code_id'),
+    /** The row a member's PERSONAL code is copied from when one is minted, and the
+     *  only reason it exists. It is never applied and never typed: resolution reads
+     *  `discountCodeId`, and `validate()` refuses any `auto` row, so a template
+     *  cannot leak a discount. Keeping the two pointers apart is what stops one
+     *  column meaning "the discount holders get" and "the rate a member's code
+     *  carries" at the same time — an affiliate who buys their own code would
+     *  otherwise silently take the programme's own discount. */
+    memberCodeTemplateId: text('member_code_template_id'),
+    /** The admin-defined proof this programme asks for, in order: an array of
+     *  `{key,label,kind,required}`. `marketing_programs.conditions` is the precedent
+     *  for a JSONB column that a widened schema plus an interpreter can change with
+     *  NO migration, and that is exactly what "let the admin set anything as proof"
+     *  needs — a new field kind must not cost a DDL. */
+    evidenceFields: jsonb('evidence_fields').notNull().default(sql`'[]'::jsonb`),
+    seeded: boolean('seeded').notNull().default(false),
+    /** Reserved. Pinned to `{}` so widening it is not a migration. */
+    conditions: jsonb('conditions').$type<Record<string, never>>().notNull().default({}),
+    note: text('note'),
+    revision: integer('revision').notNull().default(1),
+    createdAt: epochMs('created_at').notNull(),
+    updatedAt: epochMs('updated_at').notNull(),
+    createdBy: uuid('created_by'),
+  },
+  (t) => [
+    uniqueIndex('marketing_promotions_key_uq').on(t.key),
+    check(
+      'marketing_promotions_key_ck',
+      sql`${t.key} ~ '^[a-z0-9][a-z0-9_-]{2,31}$'`,
+    ),
+    check('marketing_promotions_name_ck', sql`${t.name} <> '' AND ${t.name} = btrim(${t.name})`),
+    check(
+      'marketing_promotions_purpose_ck',
+      sql`${t.purpose} IN ('campaign','educator','affiliate')`,
+    ),
+    check(
+      'marketing_promotions_status_ck',
+      sql`${t.status} IN ('draft','active','paused','archived')`,
+    ),
+    check(
+      'marketing_promotions_join_mode_ck',
+      sql`${t.joinMode} IN ('auto','apply','staff')`,
+    ),
+    check(
+      'marketing_promotions_reapply_policy_ck',
+      sql`${t.reapplyPolicy} IN ('free','cooldown_days','final_until_reopened')`,
+    ),
+    check(
+      'marketing_promotions_attribution_mode_ck',
+      sql`${t.attributionMode} IN ('code','binding','both')`,
+    ),
+    check(
+      'marketing_promotions_reward_type_ck',
+      sql`${t.rewardType} IN ('none','points','cash')`,
+    ),
+    check(
+      'marketing_promotions_reward_mode_ck',
+      sql`${t.rewardMode} IS NULL OR ${t.rewardMode} IN ('percent_of_base','fixed_per_order')`,
+    ),
+    check(
+      'marketing_promotions_reward_trigger_ck',
+      sql`${t.rewardTrigger} IN ('at_capture','at_fulfillment','at_fulfillment_plus_days')`,
+    ),
+    /* THE PAIRING CHECKS, and they are the reason this table cannot be written
+     * into a state that means two things at once. A reward with no rate is a
+     * promotion that promises money and cannot compute it; a rate on a
+     * `none`-reward promotion is a number no code reads. */
+    check(
+      'marketing_promotions_reward_none_ck',
+      sql`${t.rewardType} <> 'none' OR (
+             ${t.rewardMode} IS NULL AND ${t.rewardBps} IS NULL
+         AND ${t.rewardPoints} IS NULL AND ${t.rewardMinor} IS NULL
+         AND ${t.rewardCurrency} IS NULL AND ${t.rewardTrigger} = 'at_fulfillment'
+         AND ${t.rewardDelayDays} IS NULL)`,
+    ),
+    check(
+      'marketing_promotions_reward_mode_ck2',
+      sql`${t.rewardType} = 'none' OR ${t.rewardMode} IS NOT NULL`,
+    ),
+    check(
+      'marketing_promotions_percent_fields_ck',
+      sql`${t.rewardMode} <> 'percent_of_base' OR (
+             ${t.rewardBps} IS NOT NULL AND ${t.rewardPoints} IS NULL AND ${t.rewardMinor} IS NULL)`,
+    ),
+    check(
+      'marketing_promotions_fixed_fields_ck',
+      sql`${t.rewardMode} <> 'fixed_per_order' OR (
+             ${t.rewardBps} IS NULL AND (
+               (${t.rewardType} = 'points' AND ${t.rewardPoints} IS NOT NULL AND ${t.rewardMinor} IS NULL)
+            OR (${t.rewardType} = 'cash'     AND ${t.rewardMinor} IS NOT NULL AND ${t.rewardCurrency} IS NOT NULL)))`,
+    ),
+    check('marketing_promotions_reward_bps_ck', sql`${t.rewardBps} IS NULL OR ${t.rewardBps} BETWEEN 1 AND 10000`),
+    check('marketing_promotions_reward_points_ck', sql`${t.rewardPoints} IS NULL OR ${t.rewardPoints} > 0`),
+    check('marketing_promotions_reward_minor_ck', sql`${t.rewardMinor} IS NULL OR ${t.rewardMinor} > 0`),
+    check(
+      'marketing_promotions_reward_currency_ck',
+      sql`${t.rewardCurrency} IS NULL OR ${t.rewardCurrency} ~ '^[A-Z]{3}$'`,
+    ),
+    /* A cooling-off period only exists for the trigger that waits, and it has to
+     * be a number a human meant: 0 days is `at_fulfillment` wearing a different
+     * name, and a year is a config mistake rather than a policy. */
+    check(
+      'marketing_promotions_reward_delay_ck',
+      sql`(${t.rewardTrigger} = 'at_fulfillment_plus_days') = (${t.rewardDelayDays} IS NOT NULL)`,
+    ),
+    check(
+      'marketing_promotions_reward_delay_range_ck',
+      sql`${t.rewardDelayDays} IS NULL OR ${t.rewardDelayDays} BETWEEN 1 AND 365`,
+    ),
+    check(
+      'marketing_promotions_reapply_cooldown_ck',
+      sql`(${t.reapplyPolicy} = 'cooldown_days') = (${t.reapplyCooldownDays} IS NOT NULL)`,
+    ),
+    check(
+      'marketing_promotions_reapply_cooldown_range_ck',
+      sql`${t.reapplyCooldownDays} IS NULL OR ${t.reapplyCooldownDays} BETWEEN 1 AND 365`,
+    ),
+    /* Evidence is only ever asked for at application time, so a programme that
+     * approves itself cannot carry a form. */
+    check(
+      'marketing_promotions_evidence_join_ck',
+      sql`${t.joinMode} = 'apply' OR jsonb_array_length(${t.evidenceFields}) = 0`,
+    ),
+    check(
+      'marketing_promotions_evidence_shape_ck',
+      sql`jsonb_typeof(${t.evidenceFields}) = 'array' AND jsonb_typeof(${t.conditions}) = 'object'`,
+    ),
+    check(
+      'marketing_promotions_window_ck',
+      sql`${t.startsAt} IS NULL OR ${t.endsAt} IS NULL OR ${t.endsAt} > ${t.startsAt}`,
+    ),
+    check('marketing_promotions_revision_ck', sql`${t.revision} > 0`),
+  ],
+);
+
+// -------------------------------------------------------------------- grants
+
+export const PROMOTION_GRANT_STATUSES = ['pending', 'approved', 'rejected', 'suspended'] as const;
+export type PromotionGrantStatus = (typeof PROMOTION_GRANT_STATUSES)[number];
+
+export const PROMOTION_GRANT_SOURCES = ['customer', 'admin'] as const;
+export type PromotionGrantSource = (typeof PROMOTION_GRANT_SOURCES)[number];
+
+/**
+ * A person attached to a promotion, for as long as the promotion runs.
+ *
+ * THIS IS THE TABLE "promotions can be linked to a user's account and last
+ * indefinitely" is actually about, and it is not the promotion row: an offer is
+ * one thing and N relationships are N things, so a per-PK row is the only shape
+ * that can suspend one teacher without touching the other four hundred.
+ *
+ * PRIMARY KEY ON (promotion, email) AND NOT A SURROGATE id, as
+ * `marketing_audience_members` already does. It makes the one-grant-per-person
+ * rule structural rather than a query, and it means a reapplication overwrites a
+ * row instead of racing a unique index — which is what D11's "a new application
+ * supersedes the old one" costs, in the cheap direction: the history of both
+ * decisions is in `marketing_promotion_events`, which is append-only.
+ *
+ * THE EDUCATOR PROJECTION (spec D3): approving a grant whose promotion has
+ * `purpose = 'educator'` is the ONLY writer of `shop_customers.is_educator`, and
+ * the same is true of the revoke path. One writer, so the projection and this
+ * table can drift by a crash but never by an edit.
+ */
+export const marketingPromotionGrants = pgTable(
+  'marketing_promotion_grants',
+  {
+    promotionId: text('promotion_id').notNull(),
+    customerEmail: text('customer_email').notNull(),
+    status: text('status').$type<PromotionGrantStatus>().notNull(),
+    source: text('source').$type<PromotionGrantSource>().notNull().default('customer'),
+    /** Answers to the template's `evidence_fields`, stored AS GIVEN — the labels
+     *  live on the promotion, so a renamed field still reads correctly against an
+     *  old application. */
+    evidence: jsonb('evidence').notNull().default(sql`'{}'::jsonb`),
+    decisionNote: text('decision_note'),
+    decidedAt: epochMs('decided_at'),
+    decidedBy: text('decided_by'),
+    /** The affiliate who introduced this customer, folded email, TEXT no FK
+     *  (spec D10). Both-or-neither by CHECK: a binding with no moment is a claim
+     *  about a relationship nobody recorded. */
+    boundByEmail: text('bound_by_email'),
+    boundAt: epochMs('bound_at'),
+    revision: integer('revision').notNull().default(1),
+    createdAt: epochMs('created_at').notNull(),
+    updatedAt: epochMs('updated_at').notNull(),
+  },
+  (t) => [
+    primaryKey({
+      name: 'marketing_promotion_grants_pkey',
+      columns: [t.promotionId, t.customerEmail],
+    }),
+    index('marketing_promotion_grants_email_idx').on(t.customerEmail),
+    index('marketing_promotion_grants_status_idx').on(t.promotionId, t.status),
+    check(
+      'marketing_promotion_grants_email_ck',
+      sql`${t.customerEmail} <> '' AND ${t.customerEmail} = lower(${t.customerEmail})`,
+    ),
+    check(
+      'marketing_promotion_grants_bound_email_ck',
+      sql`${t.boundByEmail} IS NULL OR (${t.boundByEmail} <> '' AND ${t.boundByEmail} = lower(${t.boundByEmail}))`,
+    ),
+    check(
+      'marketing_promotion_grants_bound_pair_ck',
+      sql`(${t.boundByEmail} IS NOT NULL) = (${t.boundAt} IS NOT NULL)`,
+    ),
+    check(
+      'marketing_promotion_grants_self_bind_ck',
+      sql`${t.boundByEmail} IS NULL OR ${t.boundByEmail} <> ${t.customerEmail}`,
+    ),
+    check(
+      'marketing_promotion_grants_status_ck',
+      sql`${t.status} IN ('pending','approved','rejected','suspended')`,
+    ),
+    check('marketing_promotion_grants_source_ck', sql`${t.source} IN ('customer','admin')`),
+    /* A decided row names who decided and when; an undecided one must not. This
+     * is what stops "approved" being written by a route that skipped the audit. */
+    check(
+      'marketing_promotion_grants_decision_ck',
+      sql`(${t.status} IN ('approved','rejected')) = (${t.decidedAt} IS NOT NULL AND ${t.decidedBy} IS NOT NULL)`,
+    ),
+    check(
+      'marketing_promotion_grants_evidence_shape_ck',
+      sql`jsonb_typeof(${t.evidence}) = 'object'`,
+    ),
+    check('marketing_promotion_grants_revision_ck', sql`${t.revision} > 0`),
+  ],
+);
+
+export const PROMOTION_EVENT_TYPES = [
+  'applied',
+  'approved',
+  'rejected',
+  'revoked',
+  'note',
+  'reward_paid',
+] as const;
+export type PromotionEventType = (typeof PROMOTION_EVENT_TYPES)[number];
+
+/**
+ * The customer-visible history, copied from `marketing_return_events` rather than
+ * invented: append-only, actor-typed, with a JSONB payload for the few events
+ * that carry a number.
+ *
+ * IT EXISTS SO D11 COSTS NOTHING. "A rejected applicant may reapply and the
+ * history keeps both decisions" is one INSERT per transition against a grant row
+ * that gets overwritten, which is the same trade the returns lifecycle made and
+ * for the same reason — a status column answers "what is it now" and only an event
+ * stream answers "what was it in April".
+ */
+export const marketingPromotionEvents = pgTable(
+  'marketing_promotion_events',
+  {
+    id: text('id').primaryKey(),
+    promotionId: text('promotion_id').notNull(),
+    customerEmail: text('customer_email'),
+    type: text('type').$type<PromotionEventType>().notNull(),
+    actorType: text('actor_type').$type<'admin' | 'customer' | 'system'>().notNull(),
+    actorId: text('actor_id'),
+    note: text('note'),
+    data: jsonb('data').$type<Record<string, unknown>>().notNull().default(sql`'{}'::jsonb`),
+    occurredAt: epochMs('occurred_at').notNull(),
+  },
+  (t) => [
+    index('marketing_promotion_events_subject_idx').on(
+      t.promotionId,
+      t.customerEmail,
+      t.occurredAt.desc(),
+      t.id.desc(),
+    ),
+    check(
+      'marketing_promotion_events_type_ck',
+      sql`${t.type} IN ('applied','approved','rejected','revoked','note','reward_paid')`,
+    ),
+    check('marketing_promotion_events_actor_ck', sql`${t.actorType} IN ('admin','customer','system')`),
+    check(
+      'marketing_promotion_events_email_ck',
+      sql`${t.customerEmail} IS NULL OR (${t.customerEmail} <> '' AND ${t.customerEmail} = lower(${t.customerEmail}))`,
+    ),
+  ],
+);
+
+// ------------------------------------------------------------ attribution
+
+export const PROMOTION_ATTRIBUTION_BASES = ['code', 'binding'] as const;
+export type PromotionAttributionBase = (typeof PROMOTION_ATTRIBUTION_BASES)[number];
+
+/**
+ * WHO GETS CREDIT FOR AN ORDER — one row per order, and the reason it is not
+ * `marketing_discount_redemptions` wearing a second hat.
+ *
+ * A redemption records that a code was used. An attribution records that a person
+ * introduced a buyer, and those two facts come apart in exactly the case this
+ * programme is for: binding mode credits an affiliate on a full-price order where
+ * nobody typed anything, and a coded order placed by the affiliate themselves
+ * records a redemption that earns nothing (spec D16).
+ *
+ * PRIMARY KEY ON `order_id` IS THE WHOLE RULE — one credited affiliate per order,
+ * enforced by an index rather than by a read-then-write that two concurrent
+ * webhooks could both pass. The precedence that chooses BETWEEN candidates is
+ * `promotions/attribute.ts`, and it is decided at write time so the answer is a
+ * fact in a row rather than a function of query order.
+ *
+ * `net_goods_minor` is the money the reward is computed FROM, read off the placed
+ * order (`grand_total - shipping_total - tax_total`) rather than off the cart, so
+ * an order that was amended between freeze and capture cannot pay a commission on
+ * money that was never charged.
+ */
+export const marketingPromotionAttributions = pgTable(
+  'marketing_promotion_attributions',
+  {
+    orderId: text('order_id').primaryKey(),
+    promotionId: text('promotion_id').notNull(),
+    affiliateEmail: text('affiliate_email').notNull(),
+    buyerEmail: text('buyer_email').notNull(),
+    basis: text('basis').$type<PromotionAttributionBase>().notNull(),
+    /** The literal that earned it, snapshotted — a code can be renamed by a
+     *  campaign and the attribution still has to say what was typed. */
+    code: text('code').notNull(),
+    orderNumber: text('order_number').notNull(),
+    netGoodsMinor: integer('net_goods_minor').notNull(),
+    currency: text('currency').notNull(),
+    placedAt: epochMs('placed_at').notNull(),
+  },
+  (t) => [
+    index('marketing_promotion_attributions_affiliate_idx').on(t.affiliateEmail, t.placedAt.desc()),
+    index('marketing_promotion_attributions_promotion_idx').on(t.promotionId),
+    check(
+      'marketing_promotion_attributions_email_ck',
+      sql`${t.affiliateEmail} = lower(${t.affiliateEmail}) AND ${t.buyerEmail} = lower(${t.buyerEmail}) AND ${t.affiliateEmail} <> ''`,
+    ),
+    /* Spec D16, in the database as well as in the writer: an affiliate who buys
+     * their own code with their own account cannot be credited, and a CHECK is the
+     * version of that rule that survives a second writer being added later. */
+    check(
+      'marketing_promotion_attributions_self_ck',
+      sql`${t.affiliateEmail} <> ${t.buyerEmail}`,
+    ),
+    check('marketing_promotion_attributions_basis_ck', sql`${t.basis} IN ('code','binding')`),
+    check('marketing_promotion_attributions_net_ck', sql`${t.netGoodsMinor} >= 0`),
+    check('marketing_promotion_attributions_currency_ck', sql`${t.currency} ~ '^[A-Z]{3}$'`),
+  ],
+);
+
+// ------------------------------------------------------------------ rewards
+
+export const PROMOTION_REWARD_STATUSES = ['pending', 'available', 'reversed', 'paid'] as const;
+export type PromotionRewardStatus = (typeof PROMOTION_REWARD_STATUSES)[number];
+
+export const PROMOTION_REWARD_KINDS = ['points', 'cash'] as const;
+export type PromotionRewardKind = (typeof PROMOTION_REWARD_KINDS)[number];
+
+/**
+ * WHAT IS OWED, and the one object in this subsystem whose number MOVES.
+ *
+ * Append-only with a status rather than mutable, because the three things a
+ * report has to distinguish — not yet earned, earned, and cancelled by a refund —
+ * are three facts about the same order, and an UPDATE that turns `pending` into
+ * `reversed` loses the fact that it was ever pending unless the row is kept.
+ * Deleting is not available at all: this is a debt.
+ *
+ * THE RATE IS SNAPSHOTTED ONTO THE ROW (`rate_bps`, `base_minor`, `valuation`)
+ * for the reason `marketing_return_requests.points_per_unit_snapshot` exists:
+ * an offer made in March is paid on March's terms even after the template is
+ * repriced in June. `valuation` carries the conversion inputs the settings table
+ * owns at the moment of computation, so a reward can be re-derived exactly without
+ * the settings row being time-travelled.
+ *
+ * UNIQUE ON `order_id`, so a replayed `payment.captured` and a double fulfilment
+ * tick both land on the row the first pass wrote. The partial-unique idempotency
+ * indexes on `marketing_ledger` are the precedent for doing this with an index
+ * rather than a query, and it is not decoration: the Neon HTTP driver cannot
+ * transact, so a read-then-insert guard has a window in it and an index does not.
+ */
+export const marketingPromotionRewards = pgTable(
+  'marketing_promotion_rewards',
+  {
+    id: text('id').primaryKey(),
+    orderId: text('order_id').notNull(),
+    promotionId: text('promotion_id').notNull(),
+    affiliateEmail: text('affiliate_email').notNull(),
+    kind: text('kind').$type<PromotionRewardKind>().notNull(),
+    status: text('status').$type<PromotionRewardStatus>().notNull().default('pending'),
+    /** The D12 base this was computed from, so a reviewer can redo the arithmetic.
+     *  NOT NULL even on a `fixed_per_order` reward: what the affiliate looked at
+     *  when they were promised something is part of the record either way. */
+    baseMinor: integer('base_minor').notNull(),
+    /** NULL means the reward is a flat per-order amount rather than a rate. */
+    rateBps: integer('rate_bps'),
+    amountPoints: integer('amount_points'),
+    amountMinor: integer('amount_minor'),
+    currency: text('currency'),
+    valuation: jsonb('valuation').notNull().default(sql`'{}'::jsonb`),
+    accruedAt: epochMs('accrued_at').notNull(),
+    availableAt: epochMs('available_at'),
+    settledAt: epochMs('settled_at'),
+    settleNote: text('settle_note'),
+    /** The `marketing_ledger` row this credit became, so a reversal can name the
+     *  line it cancels. NULL while pending and NULL on a cash reward, which never
+     *  touches the points wallet. */
+    ledgerEntryId: text('ledger_entry_id'),
+  },
+  (t) => [
+    uniqueIndex('marketing_promotion_rewards_order_uq').on(t.orderId),
+    index('marketing_promotion_rewards_affiliate_idx').on(t.affiliateEmail, t.status),
+    index('marketing_promotion_rewards_promotion_idx').on(t.promotionId, t.status),
+    check(
+      'marketing_promotion_rewards_email_ck',
+      sql`${t.affiliateEmail} <> '' AND ${t.affiliateEmail} = lower(${t.affiliateEmail})`,
+    ),
+    check('marketing_promotion_rewards_kind_ck', sql`${t.kind} IN ('points','cash')`),
+    check(
+      'marketing_promotion_rewards_status_ck',
+      sql`${t.status} IN ('pending','available','reversed','paid')`,
+    ),
+    check('marketing_promotion_rewards_base_ck', sql`${t.baseMinor} >= 0`),
+    check('marketing_promotion_rewards_rate_ck', sql`${t.rateBps} IS NULL OR ${t.rateBps} BETWEEN 1 AND 10000`),
+    /* One amount column per kind, both-or-neither is not a state. A points reward
+     * carrying a naira amount is the same bug the discount table's
+     * `kind_fields_ck` refuses for `percent` vs `fixed_amount`. */
+    check(
+      'marketing_promotion_rewards_amount_ck',
+      sql`((${t.kind} = 'points') = (${t.amountPoints} IS NOT NULL AND ${t.amountMinor} IS NULL AND ${t.currency} IS NULL))
+      AND ((${t.kind} = 'cash') = (${t.amountMinor} IS NOT NULL AND ${t.currency} IS NOT NULL AND ${t.amountPoints} IS NULL))`,
+    ),
+    check('marketing_promotion_rewards_amount_sign_ck', sql`${t.amountPoints} IS NULL OR ${t.amountPoints} >= 0`),
+    check('marketing_promotion_rewards_minor_sign_ck', sql`${t.amountMinor} IS NULL OR ${t.amountMinor} >= 0`),
+    check('marketing_promotion_rewards_currency_ck', sql`${t.currency} IS NULL OR ${t.currency} ~ '^[A-Z]{3}$'`),
+    /* `paid` is a settlement of a CASH debt. Points are credited on availability,
+     * so a paid points row would be a second credit that no wallet saw. */
+    check('marketing_promotion_rewards_paid_kind_ck', sql`${t.status} <> 'paid' OR ${t.kind} = 'cash'`),
+    check(
+      'marketing_promotion_rewards_available_ck',
+      sql`${t.status} <> 'available' OR ${t.availableAt} IS NOT NULL`,
+    ),
+    check(
+      'marketing_promotion_rewards_settled_ck',
+      sql`${t.status} <> 'paid' OR ${t.settledAt} IS NOT NULL`,
+    ),
+    /* A points reward that became available was credited, and the line that says
+     * so has to exist. Cash rewards never carry one. */
+    check(
+      'marketing_promotion_rewards_ledger_ck',
+      sql`${t.kind} = 'cash' OR ${t.ledgerEntryId} IS NULL OR ${t.availableAt} IS NOT NULL`,
+    ),
+    check('marketing_promotion_rewards_valuation_ck', sql`jsonb_typeof(${t.valuation}) = 'object'`),
   ],
 );
 
@@ -941,5 +1530,10 @@ export type DbMarketingBalance = typeof marketingBalances.$inferSelect;
 export type DbMarketingEmailIntent = typeof marketingEmailIntents.$inferSelect;
 export type DbMarketingBanner = typeof marketingBanners.$inferSelect;
 export type DbMarketingDiscountCode = typeof marketingDiscountCodes.$inferSelect;
+export type DbMarketingPromotion = typeof marketingPromotions.$inferSelect;
+export type DbMarketingPromotionGrant = typeof marketingPromotionGrants.$inferSelect;
+export type DbMarketingPromotionEvent = typeof marketingPromotionEvents.$inferSelect;
+export type DbMarketingPromotionAttribution = typeof marketingPromotionAttributions.$inferSelect;
+export type DbMarketingPromotionReward = typeof marketingPromotionRewards.$inferSelect;
 export type DbMarketingAudience = typeof marketingAudiences.$inferSelect;
 export type DbMarketingAudienceMember = typeof marketingAudienceMembers.$inferSelect;

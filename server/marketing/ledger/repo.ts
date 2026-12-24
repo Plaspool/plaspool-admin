@@ -79,6 +79,13 @@ export interface LedgerEntry {
    * rename-rewrites-the-past bug wearing a join.
    */
   programName: string | null;
+  /**
+   * The promotion a reward or reversal row came from, and its CURRENT name —
+   * `NULL` on every other kind. Added with 1420 so an affiliate dispute can name
+   * the offer that promised the money instead of quoting a bare number.
+   */
+  promotionId: string | null;
+  promotionName: string | null;
   returnRequestId: string | null;
   orderId: string | null;
   actorType: ActorType;
@@ -174,6 +181,10 @@ export interface BalanceMoveInput {
    *  row — see `balanceUpsertFragment`. */
   customerId?: string | null;
   programId?: string | null;
+  /** Set on the two promotion kinds, absent on every other. Required by
+   *  `marketing_ledger_promotion_link_ck` for those two, which is a CHECK rather
+   *  than something this type can say — see `LedgerEntryDraft.promotionId`. */
+  promotionId?: string | null;
   returnRequestId?: string | null;
   orderId?: string | null;
   actorType: ActorType;
@@ -281,6 +292,7 @@ async function move(
          * still belongs on the ledger row that records the spend. */
         customerId: orNull(input.customerId),
         programId: orNull(input.programId),
+        promotionId: orNull(input.promotionId),
         kind: input.kind,
         delta: direction === 'credit' ? amount : sql`${-input.amount}`,
         balanceAfter: sql`bal.balance`,
@@ -454,9 +466,27 @@ export async function adjust(db: Db, input: AdjustmentInput): Promise<Adjustment
 // ------------------------------------------------------------------ reading
 
 const LEDGER_COLUMNS = sql.raw(
-  `l.id, l.kind, l.delta, l.balance_after, l.reason, l.program_id,
+  `l.id, l.kind, l.delta, l.balance_after, l.reason, l.program_id, l.promotion_id,
    l.return_request_id, l.order_id, l.actor_type, l.actor_id, l.created_at`,
 );
+
+/**
+ * The projection every ledger read shares, ONE COPY.
+ *
+ * Both readers used to spell the program join out themselves, and a promotion
+ * column added to one and not the other is a ledger row that renders its program
+ * on the detail screen and nothing on the list — the quiet half of the
+ * `LEDGER_COLUMNS` duplication this closes rather than extends.
+ *
+ * THE PROMOTION JOIN IS LIVE, not a snapshot, for the same reason `program_name`
+ * is: it answers "which offer is that today" so an admin can click through to it.
+ * What the row SAID is `reason`, frozen at write time (spec D2d).
+ */
+const LEDGER_READ = sql`
+  SELECT ${LEDGER_COLUMNS}, p.name AS program_name, pm.name AS promotion_name
+    FROM marketing_ledger l
+    LEFT JOIN marketing_programs p ON p.id = l.program_id
+    LEFT JOIN marketing_promotions pm ON pm.id = l.promotion_id`;
 
 function rowToEntry(row: Record<string, unknown>): LedgerEntry {
   return {
@@ -469,6 +499,8 @@ function rowToEntry(row: Record<string, unknown>): LedgerEntry {
     reason: row.reason == null ? null : String(row.reason),
     programId: row.program_id == null ? null : String(row.program_id),
     programName: row.program_name == null ? null : String(row.program_name),
+    promotionId: row.promotion_id == null ? null : String(row.promotion_id),
+    promotionName: row.promotion_name == null ? null : String(row.promotion_name),
     returnRequestId: row.return_request_id == null ? null : String(row.return_request_id),
     orderId: row.order_id == null ? null : String(row.order_id),
     actorType: row.actor_type as ActorType,
@@ -481,11 +513,7 @@ function rowToEntry(row: Record<string, unknown>): LedgerEntry {
  *  there — this is a lookup, and the callers all have their own answer for a
  *  miss. */
 export async function getEntry(db: Db, id: string): Promise<LedgerEntry | null> {
-  const res = await db.execute(sql`
-    SELECT ${LEDGER_COLUMNS}, p.name AS program_name
-      FROM marketing_ledger l
-      LEFT JOIN marketing_programs p ON p.id = l.program_id
-     WHERE l.id = ${id}`);
+  const res = await db.execute(sql`${LEDGER_READ} WHERE l.id = ${id}`);
   return res.rows[0] ? rowToEntry(res.rows[0]) : null;
 }
 
@@ -497,13 +525,18 @@ export async function getEntry(db: Db, id: string): Promise<LedgerEntry | null> 
  * showed one without the other would make a customer's spend look permanent
  * when it had been refunded. `all` adds no predicate rather than listing every
  * kind, which would be a tautology to keep in step with the CHECK forever.
+ *
+ * `promotions` IS BOTH SIDES OF A REWARD, for the same reason `redemptions` is
+ * both sides of a redemption: an affiliate paid and then partially clawed back by
+ * a refund reads as a bigger earning than it was unless the reversal rides along.
  */
-export type LedgerFilter = 'awards' | 'manual' | 'redemptions' | 'all';
+export type LedgerFilter = 'awards' | 'manual' | 'redemptions' | 'promotions' | 'all';
 
 const FILTER_KINDS: Record<LedgerFilter, readonly LedgerKind[] | null> = {
   awards: ['return_award'],
   manual: ['manual'],
   redemptions: ['redemption', 'redemption_release'],
+  promotions: ['promotion_reward', 'promotion_reversal'],
   all: null,
 };
 
@@ -572,10 +605,8 @@ export async function listLedger(
   }
 
   const res = await db.execute(sql`
-    SELECT ${LEDGER_COLUMNS}, p.name AS program_name
-      FROM marketing_ledger l
-      LEFT JOIN marketing_programs p ON p.id = l.program_id
-     WHERE ${sql.join(where, sql` AND `)}
+    ${LEDGER_READ}
+   WHERE ${sql.join(where, sql` AND `)}
      ORDER BY l.created_at DESC, l.id DESC
      LIMIT ${size + 1}`);
 

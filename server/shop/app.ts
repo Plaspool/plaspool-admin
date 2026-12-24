@@ -4,6 +4,7 @@ import type { AppEnv } from '../app-env';
 import type { Db } from '../db/client';
 import type { PointsRedemptionPort } from '../../shared/marketing/redemption';
 import type { DiscountCodePort } from '../../shared/marketing/discounts';
+import type { PromotionPort } from '../../shared/marketing/promotions';
 import { toResponse } from '../middleware/errors';
 import {
   NotSellableError,
@@ -22,6 +23,7 @@ import { addOnPort } from './catalog/add-ons/port';
 import { checkoutPaymentsPort } from './payments/port';
 import { orders } from './orders/routes';
 import { CourierConflictError } from './orders/repo/courier';
+import { ShippingGroupError } from './orders/repo/shipment-groups';
 import { BoxRefusedError } from './boxes/errors';
 import { mysteryBoxRoutes } from './boxes/routes';
 import { drainCommerceEvents } from './orders/repo/consumer';
@@ -73,11 +75,16 @@ export interface ShopAppOptions {
    * a code; `applyDiscount` and `priceCart` do.
    */
   discounts?: (db: Db) => DiscountCodePort;
+  /**
+   * Automatic promotions, injected at `server/index.ts` (spec 2026-12-24). Passed
+   * straight down like `discounts`; absent means nothing is resolved.
+   */
+  promotions?: (db: Db) => PromotionPort;
 }
 
 export function shopApp(opts: ShopAppOptions = {}): Hono<AppEnv> {
   const shop = new Hono<AppEnv>();
-  const { redemption, discounts } = opts;
+  const { redemption, discounts, promotions } = opts;
 
   /**
    * Catalog's two conflict errors, rendered with the payload they carry.
@@ -212,10 +219,15 @@ export function shopApp(opts: ShopAppOptions = {}): Hono<AppEnv> {
                  */
                 err instanceof CourierConflictError
                 ? { error: err.reason }
-                : /* Migration 1220: a box fill the database refused as a whole. */
-                  err instanceof BoxRefusedError
-                  ? { error: 'box_refused', reason: err.reason, short: err.short }
-                  : null;
+                : /* Shipping matching: a set of orders is still combinable, or a
+                   * grouped parcel is already booked/shipped. Same 409 family as
+                   * the courier conflict above, with the actionable reason named. */
+                  err instanceof ShippingGroupError
+                  ? { error: err.code }
+                  : /* Migration 1220: a box fill the database refused as a whole. */
+                    err instanceof BoxRefusedError
+                    ? { error: 'box_refused', reason: err.reason, short: err.short }
+                    : null;
 
     if (!body) return toResponse(err, requestId);
 
@@ -301,6 +313,9 @@ export function shopApp(opts: ShopAppOptions = {}): Hono<AppEnv> {
          Undefined turns the feature off end to end: the cart view reports
          `discountCodesEnabled: false` and the apply route answers 501. */
       discounts,
+      /* Automatic promotions (spec 2026-12-24), on the same terms — undefined
+         turns the feature off and the cart is priced at full. */
+      promotions,
       /* Checkout add-ons (spec 2026-09-06): Catalog's port, handed to Cart here
          and nowhere else. The one seam that decides whether the shop offers any. */
       addOns: addOnPort,
