@@ -1508,6 +1508,29 @@ export interface InventoryRow {
   updatedAt: number;
 }
 
+/**
+ * One category's stock, summed over the WHOLE catalogue rather than the loaded
+ * page — see `inventoryByCategory` in `server/shop/admin/inventory.ts` for why
+ * summing the page and calling it a total is the number that gets someone to
+ * order the wrong amount of filament.
+ *
+ * `key` is the folded name and doubles as the filter value, EXCEPT for the empty
+ * string: `url()` drops `''`, so selecting the uncategorised row has to send
+ * `UNCATEGORISED` (`'-'`) instead. `listInventoryCategories` returns the rows as
+ * the server wrote them; the screens do that conversion, because it is a property
+ * of the transport and not of the data.
+ */
+export interface InventoryCategoryRow {
+  key: string;
+  name: string;
+  variants: number;
+  onHand: number;
+  reserved: number;
+  available: number;
+  oversold: number;
+  lowStock: number;
+}
+
 /** The dashboard strip. Deliberately NOT a whole `ShopOrder` — no lines. */
 export interface LatestOrderRow {
   id: string;
@@ -1943,8 +1966,15 @@ export const shopApi = {
    * `threshold` is what counts as low stock and defaults server-side. It is
    * exposed because the route takes it and a client that cannot reach a
    * parameter is a parameter that does not exist; the overview leaves it alone.
+   *
+   * `category` scopes the LOW-STOCK rows only. The order-derived tiles stay
+   * whole-store whatever is passed here, and the overview says so on the tiles
+   * rather than letting a PLA filter quietly relabel a store-wide sum.
    */
-  async stats(query: { threshold?: number } = {}, signal?: AbortSignal): Promise<ShopStats> {
+  async stats(
+    query: { threshold?: number; category?: string } = {},
+    signal?: AbortSignal,
+  ): Promise<ShopStats> {
     return shopFetch<ShopStats>(`${BASE}/stats`, { query: { ...query }, signal });
   },
 
@@ -2110,6 +2140,23 @@ export const shopApi = {
       },
       signal,
     });
+  },
+
+  /**
+   * Stock summed per category, store-wide, one row each. `GET /admin/inventory/categories`.
+   *
+   * NOT PAGINATED and no `limit`: the row count is how many distinct categories a
+   * shop has typed, which is tens. `threshold` only moves the `lowStock` column.
+   */
+  async listInventoryCategories(
+    query: { threshold?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<InventoryCategoryRow[]> {
+    const res = await shopFetch<{ items: InventoryCategoryRow[] }>(
+      `${BASE}/inventory/categories`,
+      { query: { ...query }, signal },
+    );
+    return res.items;
   },
 
   // --------------------------------------------------------------- products
