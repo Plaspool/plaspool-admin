@@ -337,7 +337,7 @@ export async function combineShipping(
     ), locked_fulfillments AS (
       SELECT f.* FROM shop_fulfillments f
         JOIN input i ON i.fulfillment_id = f.id AND i.mode = 'attach_fulfillment'
-       WHERE ${existingGroupId} IS NULL OR EXISTS (SELECT 1 FROM group_lock)
+       WHERE ${existingGroupId}::text IS NULL OR EXISTS (SELECT 1 FROM group_lock)
        ORDER BY f.id FOR UPDATE OF f
     ), group_members AS (
       SELECT f.* FROM shop_fulfillments f
@@ -396,7 +396,7 @@ export async function combineShipping(
              )
         )
         AND (
-          ${existingGroupId} IS NULL
+          ${existingGroupId}::text IS NULL
           OR (
             (SELECT count(*) FROM group_lock) = 1
             AND (SELECT match_key FROM group_lock) = (SELECT match_key FROM input LIMIT 1)
@@ -432,12 +432,12 @@ export async function combineShipping(
       INSERT INTO shop_shipment_groups
         (id, match_key, created_by, created_at, provider_cost_minor, revision)
       SELECT ${groupId}, (SELECT match_key FROM input LIMIT 1), ${actorId}::uuid, ${now}, NULL, 1
-        FROM validated v WHERE v.ok AND ${existingGroupId} IS NULL
+        FROM validated v WHERE v.ok AND ${existingGroupId}::text IS NULL
       RETURNING id
     ), group_bumped AS (
       UPDATE shop_shipment_groups g SET revision = g.revision + 1, provider_cost_minor = NULL
         FROM group_lock gl, validated v
-       WHERE g.id = gl.id AND v.ok AND ${existingGroupId} IS NOT NULL
+       WHERE g.id = gl.id AND v.ok AND ${existingGroupId}::text IS NOT NULL
       RETURNING g.id
     ), group_invalidated AS (
       /* Membership changed, so every earlier draft/cancel/failure reference is
@@ -453,7 +453,7 @@ export async function combineShipping(
              provider_cost_minor = NULL, provider_synced_at = NULL,
              provider_last_error = NULL, revision = f.revision + 1
         FROM group_lock gl, validated v
-       WHERE f.shipment_group_id = gl.id AND v.ok AND ${existingGroupId} IS NOT NULL
+       WHERE f.shipment_group_id = gl.id AND v.ok AND ${existingGroupId}::text IS NOT NULL
       RETURNING 1
     ), group_ready AS (
       SELECT * FROM grp UNION ALL SELECT * FROM group_bumped
@@ -487,7 +487,7 @@ export async function combineShipping(
       UPDATE shop_box_fills bf SET fulfillment_id = c.id
         FROM created c
         JOIN input i ON i.new_fulfillment_id = c.id
-        JOIN LATERAL (
+        CROSS JOIN LATERAL (
           SELECT f2.id, r.qty,
                  row_number() OVER (PARTITION BY f2.order_line_id ORDER BY f2.box_no) AS rn
             FROM shop_box_fills f2
@@ -495,8 +495,9 @@ export async function combineShipping(
             JOIN jsonb_to_recordset(i.lines) AS r(order_line_id text, qty integer)
               ON r.order_line_id = f2.order_line_id
            WHERE f2.fulfillment_id IS NULL OR pf.status = 'cancelled'
-        ) pick ON pick.id = bf.id
-       WHERE pick.rn <= pick.qty
+        ) pick
+       WHERE pick.id = bf.id
+         AND pick.rn <= pick.qty
     ), member_orders AS (
       SELECT o.id, o.order_number FROM shop_orders o
        WHERE o.id IN (SELECT order_id FROM input UNION SELECT order_id FROM group_members)
