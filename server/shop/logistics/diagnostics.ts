@@ -2,7 +2,8 @@ import { createHmac } from 'node:crypto';
 import { z } from 'zod';
 import { str } from '../../middleware/errors';
 import type { Db } from '../../db/client';
-import { shipFromMissing } from './address';
+import { supportEmail } from '../orders/mailer';
+import { companyShipFrom, shipFromMissing } from './address';
 import { logisticsEnv } from './config';
 import type { ResolvedLogisticsDeps } from './deps';
 import { newLogisticsId } from './ids';
@@ -270,7 +271,7 @@ async function quoteCheck(
        * for. Real bookings get the shopper's own pick (migration 1020). */
       routingCity: null,
     },
-    from: settings.shipFrom,
+    from: companyShipFrom(settings.shipFrom, supportEmail()),
     items,
     valueMinor: DEFAULT_DIAGNOSTIC_VALUE_MINOR,
     packaging: settings.packaging,

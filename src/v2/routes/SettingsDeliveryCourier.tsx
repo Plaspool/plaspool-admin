@@ -231,20 +231,21 @@ function SimulateDetail({ result }: { result: DiagnosticOutcome }) {
 }
 
 type ShipFromDraft = Record<keyof Omit<ShopShipFrom, 'countryCode'>, string>;
-const EMPTY_SHIP_FROM: ShipFromDraft = { name: '', phone: '', email: '', line1: '', line2: '', city: '', region: '', postalCode: '' };
+const EMPTY_SHIP_FROM: ShipFromDraft = { name: 'PlaSpool', phone: '', email: '', line1: '', line2: '', city: '', region: '', postalCode: '' };
 const REQUIRED_SHIP_FROM: (keyof ShipFromDraft)[] = ['name', 'phone', 'line1', 'city', 'region', 'postalCode'];
 
 function toDraft(from: ShopShipFrom | null): ShipFromDraft {
   if (!from) return EMPTY_SHIP_FROM;
   return {
-    name: from.name, phone: from.phone, email: from.email ?? '', line1: from.line1, line2: from.line2 ?? '',
+    /* The sender is the company, never the person who last saved this form. */
+    name: 'PlaSpool', phone: from.phone, email: from.email ?? '', line1: from.line1, line2: from.line2 ?? '',
     city: from.city, region: from.region, postalCode: from.postalCode,
   };
 }
 
 /** `null` when every field is blank (nothing to send); the address when complete; a list of missing keys otherwise. */
 function fromDraft(d: ShipFromDraft): { value: ShopShipFrom | null } | { missing: (keyof ShipFromDraft)[] } {
-  const blank = Object.values(d).every((v) => v.trim() === '');
+  const blank = Object.entries(d).every(([key, value]) => key === 'name' || value.trim() === '');
   if (blank) return { value: null };
   const missing = REQUIRED_SHIP_FROM.filter((k) => d[k].trim() === '');
   if (missing.length > 0) return { missing };
@@ -252,7 +253,6 @@ function fromDraft(d: ShipFromDraft): { value: ShopShipFrom | null } | { missing
     value: {
       name: d.name.trim(), phone: d.phone.trim(), line1: d.line1.trim(), city: d.city.trim(),
       region: d.region.trim(), postalCode: d.postalCode.trim(), countryCode: 'NG',
-      ...(d.email.trim() ? { email: d.email.trim() } : {}),
       ...(d.line2.trim() ? { line2: d.line2.trim() } : {}),
     },
   };
@@ -659,10 +659,14 @@ export default function SettingsDeliveryCourier() {
           <Card title={C.shipFromTitle}>
             <p className="muted" style={{ fontSize: 'var(--t-sm)', margin: 0 }}>{C.shipFromHint}</p>
             <div className="row" style={{ gap: 'var(--s3)', alignItems: 'flex-start' }}>
-              <div style={{ flex: 1 }}>{field('name', 'Name')}</div>
-              <div style={{ flex: 1 }}>{field('phone', 'Phone', { inputMode: 'tel', placeholder: '+234…' })}</div>
+              <div style={{ flex: 1 }}>
+                <span className="field__label">Sender</span>
+                <div style={{ fontSize: 'var(--t-md)', fontWeight: 'var(--w-medium)' }}>PlaSpool</div>
+                <span className="field__hint">Company name printed on labels and packing slips.</span>
+              </div>
+              <div style={{ flex: 1 }}>{field('phone', 'Company phone', { inputMode: 'tel', placeholder: '+234…' })}</div>
             </div>
-            {field('email', 'Email', { type: 'email' })}
+            <span className="field__hint">The sender email is PlaSpool’s configured support address.</span>
             {field('line1', 'Address line 1')}
             {field('line2', 'Address line 2')}
             <div className="row" style={{ gap: 'var(--s3)', alignItems: 'flex-start' }}>

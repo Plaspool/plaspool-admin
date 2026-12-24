@@ -694,7 +694,52 @@ export interface ShopFulfillment {
   providerCostMinor?: number | null;
   providerSyncedAt?: number | null;
   providerLastError?: string | null;
+  /** Migration 1440. Null/absent means this parcel ships alone. */
+  shipmentGroupId?: string | null;
+  shipmentGroup?: ShopShipmentGroupSummary | null;
 }
+
+/** The combined parcel hydrated onto every grouped fulfillment in OrderDetail. */
+export interface ShopShipmentGroupSummary {
+  id: string;
+  orderNumbers: string[];
+  siblings: { orderId: string; orderNumber: string; fulfillmentId: string }[];
+  providerCostMinor: number | null;
+}
+
+/** The persisted shipment-group row returned by the combine endpoint. */
+export interface ShopShipmentGroup {
+  id: string;
+  matchKey: string;
+  createdBy: string | null;
+  createdAt: number;
+  providerCostMinor: number | null;
+  revision: number;
+}
+
+/** One actionable partner order: attach its pending parcel or create one for the
+ *  remaining goods. An unfilled mystery box is shown but cannot be selected. */
+export interface ShopShippingMatch {
+  orderId: string;
+  orderNumber: string;
+  email: string;
+  placedAt: number;
+  itemCount: number;
+  remainingQty: number;
+  fulfillmentId: string | null;
+  shipmentGroupId: string | null;
+  canCreateFulfillment: boolean;
+  unfilledBox: boolean;
+}
+
+export interface ShopShippingCluster {
+  matchKey: string;
+  orders: ShopShippingMatch[];
+}
+
+export type ShopCombineOrderInput =
+  | { orderId: string; mode: 'create_fulfillment' }
+  | { orderId: string; mode: 'attach_fulfillment'; fulfillmentId: string };
 
 /**
  * The delivery-courier surface (`server/shop/logistics/*`, migration 0980).
@@ -1245,6 +1290,9 @@ export interface ShopOrderDetail {
   boxFills?: ShopBoxFill[];
   /** Migration 1240. When the shop couldn't fill this order's box by itself. */
   boxShortAt?: number | null;
+  /** Migration 1440. Other paid online orders that can still share this delivery. */
+  shippingMatches?: ShopShippingMatch[];
+  existingUnbookedGroupId?: string | null;
 }
 
 // ------------------------------------------------------------ manual orders
@@ -2762,6 +2810,36 @@ export const shopApi = {
       id,
       subject: 'Order',
       signal,
+    });
+  },
+
+  /** Active clusters of unbooked orders that share a customer and destination. */
+  async listShippingMatches(limit = 20, signal?: AbortSignal): Promise<ShopShippingCluster[]> {
+    const res = await shopFetch<{ groups: ShopShippingCluster[] }>(
+      `${BASE}/shipping-matches`,
+      { query: { limit }, signal },
+    );
+    return Array.isArray(res?.groups) ? res.groups : [];
+  },
+
+  /** Combine under one physical parcel while every order keeps its own finances. */
+  async combineShippingMatches(body: {
+    orders: ShopCombineOrderInput[];
+    existingGroupId?: string | null;
+  }): Promise<{ group: ShopShipmentGroup; fulfillments: ShopFulfillment[] }> {
+    return shopFetch(`${BASE}/shipping-matches/combine`, {
+      method: 'POST',
+      body,
+      subject: 'Order',
+    });
+  },
+
+  /** Detach an unbooked group and keep each member as a standalone parcel. */
+  async ungroupShipment(groupId: string): Promise<{ ok: true }> {
+    return shopFetch(`${BASE}/shipment-groups/${seg(groupId)}`, {
+      method: 'DELETE',
+      id: groupId,
+      subject: 'Order',
     });
   },
 

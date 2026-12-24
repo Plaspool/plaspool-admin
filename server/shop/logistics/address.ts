@@ -25,6 +25,12 @@ export function shipFromMissing(from: ShipFrom | null): string[] {
   return SHIP_FROM_REQUIRED.filter((key) => !from[key] || String(from[key]).trim() === '');
 }
 
+/** The only sender identity that may leave the shop: PlaSpool and its support
+ *  mailbox. The warehouse address and company phone remain operational fields. */
+export function companyShipFrom(from: ShipFrom | null, support: string): ShipFrom | null {
+  return from ? { ...from, name: 'PlaSpool', email: support } : null;
+}
+
 export interface RecipientAddress {
   name: string; phone: string | null; email: string | null; line1: string; line2: string | null;
   city: string; region: string; postalCode: string | null; countryCode: string;

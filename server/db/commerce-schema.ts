@@ -323,6 +323,49 @@ export const shopOrderAddOns = pgTable(
 );
 export type DbShopOrderAddOn = typeof shopOrderAddOns.$inferSelect;
 
+/**
+ * A combined physical shipment (migration 1440). One row per shared parcel; every
+ * member `shop_fulfillments` row points here via `shipment_group_id`.
+ *
+ * WHY IT EXISTS AND WHY IT IS NOT JUST A FULFILMENT: `shop_fulfillments` is 1:N
+ * from `shop_orders` and the ORD04 trigger refuses a fulfilment that reaches
+ * across orders, because per-order fulfilled_qty accounting, per-order email
+ * dedupe keys, per-order mystery-box reveal and the storefront's per-order
+ * tracking all depend on that cardinality. A group lets one physical box carry N
+ * orders WITHOUT touching any of those invariants.
+ *
+ * WHY THE BOOKING IS NOT HERE: the courier columns stay on each member fulfilment
+ * and are fanned out across the group by the existing booking/snapshot/cancel
+ * paths. That keeps the webhook, sweep and lifecycle machinery reading the rows
+ * it already knows, while the one figure that must not be duplicated — the
+ * courier's fee — lives here once for reporting.
+ *
+ * `created_by` has an ON DELETE SET NULL foreign key to `users` in the migration;
+ * the mirror deliberately omits the reference, as `shop_order_events.actor_id`
+ * does, so this file keeps its existing boundary around the users schema.
+ */
+export const shopShipmentGroups = pgTable(
+  'shop_shipment_groups',
+  {
+    id: text('id').primaryKey(),
+    /** Normalised email + shipping address (`server/shop/orders/matching.ts`),
+     *  kept so a re-read can prove the members still match. */
+    matchKey: text('match_key').notNull(),
+    createdBy: uuid('created_by'),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+    /** The single courier fee for the combined box; NULL until booked. */
+    providerCostMinor: bigint('provider_cost_minor', { mode: 'number' }),
+    revision: integer('revision').notNull().default(1),
+  },
+  (t) => [
+    check(
+      'shop_shipment_groups_provider_cost_ck',
+      sql`${t.providerCostMinor} IS NULL OR ${t.providerCostMinor} >= 0`,
+    ),
+    check('shop_shipment_groups_revision_ck', sql`${t.revision} > 0`),
+  ],
+);
+
 /** Partial fulfilment is real (brief §2): an order can have several. */
 export const shopFulfillments = pgTable(
   'shop_fulfillments',
@@ -356,6 +399,12 @@ export const shopFulfillments = pgTable(
     providerCostMinor: bigint('provider_cost_minor', { mode: 'number' }),
     providerSyncedAt: bigint('provider_synced_at', { mode: 'number' }),
     providerLastError: text('provider_last_error'),
+    /* ── shipping matching (migration 1440): NULL = a parcel that ships alone.
+     *  When set, this fulfilment shares one physical box / one courier booking
+     *  with every other member of `shop_shipment_groups` under this id. ── */
+    shipmentGroupId: text('shipment_group_id').references(() => shopShipmentGroups.id, {
+      onDelete: 'set null',
+    }),
   },
   (t) => [
     check(
@@ -384,16 +433,32 @@ export const shopFulfillments = pgTable(
     ),
     index('shop_fulfillments_order_idx').on(t.orderId, t.createdAt),
     /**
-     * PARTIAL UNIQUE, the same shape as `shop_refunds.provider_refund_id` and
-     * for the same reason: a plain UNIQUE cannot hold the many rows sharing
-     * "shipped by hand", and Postgres permits many NULLs. What it buys is that
-     * an inbound webhook naming a waybill resolves to EXACTLY ONE parcel —
-     * `server/shop/orders/repo/courier.ts` classifies its 23505 into a 409
-     * rather than letting a retried booking answer 500.
+     * PARTIAL UNIQUE per booking owner: grouped members may repeat their shared
+     * waybill, but no other group or standalone parcel may claim it. The typed
+     * owner key keeps a webhook's deterministic primary bound to one booking.
      */
     uniqueIndex('shop_fulfillments_provider_ref_uq')
+      .on(
+        t.provider,
+        t.providerRef,
+        sql`CASE
+          WHEN ${t.shipmentGroupId} IS NULL THEN 'fulfillment:' || ${t.id}
+          ELSE 'group:' || ${t.shipmentGroupId}
+        END`,
+      )
+      .where(sql`${t.providerRef} IS NOT NULL`),
+    /**
+     * NON-UNIQUE companion to the owner-scoped `..._uq` (migration 1440). A grouped
+     * parcel deliberately shares its group's single waybill across every member
+     * row; this index keeps the webhook / poll lookup by `(provider, provider_ref)`
+     * resolving all of them, with the repo choosing one deterministic primary.
+     */
+    index('shop_fulfillments_provider_ref_idx')
       .on(t.provider, t.providerRef)
       .where(sql`${t.providerRef} IS NOT NULL`),
+    index('shop_fulfillments_shipment_group_idx')
+      .on(t.shipmentGroupId)
+      .where(sql`${t.shipmentGroupId} IS NOT NULL`),
     /**
      * The sweep's queue, and partial so it stays the size of the live bookings
      * rather than of the whole shipping history. `NULLS FIRST` is not the ASC
@@ -452,7 +517,9 @@ export const shopOrderEvents = pgTable(
       sql`${t.type} IN ('placed', 'payment_authorized', 'payment_failed', 'paid',
                         'fulfillment_created', 'shipped', 'delivered',
                         'fulfillment_cancelled', 'cancelled', 'refunded',
-                        'refund_failed')`,
+                        'refund_failed', 'courier_booked', 'courier_update',
+                        'courier_cancelled', 'edited', 'shipment_grouped',
+                        'shipment_ungrouped')`,
     ),
     index('shop_order_events_order_idx').on(t.orderId, t.occurredAt, t.id),
   ],

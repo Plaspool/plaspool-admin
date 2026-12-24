@@ -3,10 +3,18 @@ import type { TemplateSet } from '../../email/system-templates';
 import { storefrontOrigin } from '../storefront-url';
 import { mintGuestToken } from '../orders/tokens';
 import type { AccessLink } from '../orders/mailer';
+import { supportEmail } from '../orders/mailer';
 import { readOrder, settleOrderFulfilled } from '../orders/repo/orders';
 import type { OrderRead } from '../orders/repo/orders';
 import { deliverFulfillment, readFulfillment, shipFulfillment } from '../orders/repo/fulfillments';
 import type { Fulfillment } from '../orders/repo/fulfillments';
+import {
+  deliverShipmentGroup,
+  listShipmentGroupMembers,
+  readShipmentGroup,
+  shipShipmentGroup,
+} from '../orders/repo/shipment-groups';
+import type { ShipmentGroupMember } from '../orders/repo/shipment-groups';
 import {
   CourierConflictError,
   recordCourierBooking,
@@ -14,8 +22,9 @@ import {
   recordCourierDraft,
   recordCourierSnapshot,
   recordCourierSyncError,
+  type CourierWriteSnapshot,
 } from '../orders/repo/courier';
-import { readShippingAddress } from './address';
+import { companyShipFrom, readShippingAddress } from './address';
 import type { ResolvedLogisticsDeps } from './deps';
 import { LogisticsError, PROVIDER_LABEL } from './port';
 import type {
@@ -227,7 +236,75 @@ export async function buildParcelInput(
     /* The order's address is the fallback for the one field a courier needs to
        notify anybody — plenty of checkouts carry no address-level email. */
     to: { ...to, email: to.email ?? order.order.email, routingCity: zone ?? to.routingCity },
-    from: settings.shipFrom,
+    from: companyShipFrom(settings.shipFrom, supportEmail()),
+    items,
+    valueMinor: items.reduce((sum, item) => sum + item.unitMinor * item.qty, 0),
+    packaging: settings.packaging,
+    packagingRef: settings.terminalPackagingId,
+  };
+  return { input, missing: missingWeights(items) };
+}
+
+/**
+ * One courier request for every pending member of a combined parcel. The provider
+ * sees the group id as `uniqueID` (Fez echoes it in `orderNos`), the joined order
+ * numbers as its reference, and the concatenated lines/weight/value of the whole
+ * box. Each order's frozen totals and fulfillment rows remain untouched.
+ */
+export async function buildGroupParcelInput(
+  db: Db,
+  deps: ResolvedLogisticsDeps,
+  members: ShipmentGroupMember[],
+  settings: LogisticsSettings,
+  routingCity?: string | null,
+): Promise<{ input: ParcelInput; missing: ParcelLine[] }> {
+  const orders = await Promise.all(members.map((member) => readOrder(db, member.orderId)));
+  const present = orders.filter((order): order is OrderRead => order !== null);
+  if (present.length === 0) throw new LogisticsError('bad_response', 'Combined parcel has no orders');
+  if (present.some((order) => order.order.currency !== present[0]!.order.currency)) {
+    throw new LogisticsError('bad_response', 'Combined parcel orders have different currencies');
+  }
+
+  const byLine = new Map<string, ParcelLine>();
+  for (let i = 0; i < members.length; i += 1) {
+    const order = orders[i];
+    const fulfillment = members[i]!.fulfillment;
+    if (!order) continue;
+    for (const line of order.lines) {
+      const covered = fulfillment.lines.find((fl) => fl.orderLineId === line.id);
+      if (!covered) continue;
+      const existing = byLine.get(line.id);
+      if (existing) {
+        existing.qty += covered.qty;
+      } else {
+        byLine.set(line.id, {
+          orderLineId: line.id,
+          variantId: line.variantId,
+          title: line.title,
+          sku: line.sku,
+          qty: covered.qty,
+          unitMinor: line.unitAmount,
+          weightGrams: null,
+        });
+      }
+    }
+  }
+  const items = [...byLine.values()];
+  const weights = await deps.catalog.weightsFor(db, [...new Set(items.map((item) => item.variantId))]);
+  for (const item of items) item.weightGrams = weights.get(item.variantId) ?? null;
+
+  const first = present[0]!;
+  const to = readShippingAddress(first.order.shippingAddress);
+  const zone = routingCity != null && routingCity.trim() !== '' ? routingCity.trim() : null;
+  const orderNumber = [...new Set(present.map((order) => order.order.orderNumber))].join('+');
+  const groupId = members[0]?.fulfillment.shipmentGroupId;
+  if (!groupId) throw new LogisticsError('bad_response', 'Combined parcel has no group');
+
+  const input: ParcelInput = {
+    fulfillmentId: groupId,
+    orderNumber: orderNumber.length <= 60 ? orderNumber : `${orderNumber.slice(0, 57)}...`,
+    to: { ...to, email: to.email ?? first.order.email, routingCity: zone ?? to.routingCity },
+    from: companyShipFrom(settings.shipFrom, supportEmail()),
     items,
     valueMinor: items.reduce((sum, item) => sum + item.unitMinor * item.qty, 0),
     packaging: settings.packaging,
@@ -263,6 +340,10 @@ interface Preflight {
   provider: LogisticsProvider;
   f: Fulfillment;
   order: OrderRead;
+  /** Non-null when this fulfillment is one member of a combined parcel. */
+  members: ShipmentGroupMember[] | null;
+  /** Exact membership/revisions the provider request was built from. */
+  snapshot: CourierWriteSnapshot;
 }
 
 /**
@@ -287,7 +368,25 @@ async function preflight(
   if (ctx.f.status !== 'pending' || !REBOOKABLE.has(ctx.f.courierState)) {
     return { refused: 'already_booked' };
   }
-  return { settings, providerId, provider, f: ctx.f, order: ctx.order };
+  const members = ctx.f.shipmentGroupId
+    ? await listShipmentGroupMembers(db, ctx.f.shipmentGroupId)
+    : null;
+  if (members && (members.length === 0 || members.some((member) =>
+    member.fulfillment.status !== 'pending' || !REBOOKABLE.has(member.fulfillment.courierState),
+  ))) {
+    return { refused: 'already_booked' };
+  }
+  const group = ctx.f.shipmentGroupId ? await readShipmentGroup(db, ctx.f.shipmentGroupId) : null;
+  if (ctx.f.shipmentGroupId && !group) return { refused: 'already_booked' };
+  const snapshot: CourierWriteSnapshot = {
+    groupId: ctx.f.shipmentGroupId ?? null,
+    groupRevision: group?.revision ?? null,
+    members: (members ?? [{ fulfillment: ctx.f }]).map((member) => ({
+      id: member.fulfillment.id,
+      revision: member.fulfillment.revision,
+    })),
+  };
+  return { settings, providerId, provider, f: ctx.f, order: ctx.order, members, snapshot };
 }
 
 /**
@@ -313,9 +412,10 @@ export async function quoteParcel(
 ): Promise<QuoteResponse | Refusal | null> {
   const pre = await preflight(db, deps, fulfillmentId);
   if (pre === null || 'refused' in pre) return pre;
-  const { settings, providerId, provider, f, order } = pre;
-
-  const { input, missing } = await buildParcelInput(db, deps, order, f, settings, routingCity);
+  const { settings, providerId, provider, f, members } = pre;
+  const { input, missing } = members
+    ? await buildGroupParcelInput(db, deps, members, settings, routingCity)
+    : await buildParcelInput(db, deps, pre.order, f, settings, routingCity);
   /*
    * THE OWNER'S RULE, AND IT IS CHECKED BEFORE THE COURIER IS CALLED AT ALL.
    * Terminal prices per item by weight, so a line with none is a shipment
@@ -353,7 +453,7 @@ export async function quoteParcel(
         provider: providerId,
         providerRef: quote.providerRef,
         now,
-      });
+      }, pre.snapshot);
     } catch (err) {
       /*
        * SOMEBODY BOOKED IT WHILE WE WERE ASKING THE PRICE — the same race
@@ -406,9 +506,10 @@ export async function bookParcel(
 ): Promise<Fulfillment | Refusal | null> {
   const pre = await preflight(db, deps, fulfillmentId);
   if (pre === null || 'refused' in pre) return pre;
-  const { settings, providerId, provider, f, order } = pre;
-
-  const { input, missing } = await buildParcelInput(db, deps, order, f, settings, a.routingCity);
+  const { settings, providerId, provider, f, members } = pre;
+  const { input, missing } = members
+    ? await buildGroupParcelInput(db, deps, members, settings, a.routingCity)
+    : await buildParcelInput(db, deps, pre.order, f, settings, a.routingCity);
   if (providerId === 'terminal' && missing.length > 0) {
     return { refused: 'weights_missing', lines: missing.map(asMissing) };
   }
@@ -461,8 +562,8 @@ export async function bookParcel(
       state: booked.state,
       now: a.now,
       actorId: a.actorId,
-      message: `Booked with ${booked.carrier}${cost == null ? '' : ` · ${naira(cost)}`} · ${booked.trackingNumber}`,
-    });
+      message: `Booked with ${booked.carrier}${cost == null ? '' : ` · ${naira(cost)}`} · ${booked.trackingNumber} · ${input.orderNumber}`,
+    }, pre.snapshot);
   } catch (err) {
     /*
      * SOMEBODY GOT THERE FIRST, and the courier has already been asked — which
@@ -510,6 +611,14 @@ export async function applyCourierUpdate(
 
   /* The snapshot decides "did anything change" inside its own UPDATE, so a
      replayed webhook and an idle poll add nothing to the timeline. */
+  /* Pin the group before the snapshot write. A combine that lands between the
+   * snapshot and the lifecycle fan-out clears the old waybill and bumps this
+   * revision; the post-check below must compare against the membership the
+   * courier update actually started against. */
+  const groupId = f.shipmentGroupId;
+  const before = groupId ? await readShipmentGroup(db, groupId) : null;
+  if (groupId && !before) throw new LogisticsError('provider_rejected', 'This combined shipment no longer exists');
+
   const snap = await recordCourierSnapshot(db, f.id, {
     rawStatus: u.rawStatus,
     state: u.state,
@@ -526,6 +635,38 @@ export async function applyCourierUpdate(
 
   const wantsShipped =
     u.state === 'picked_up' || u.state === 'in_transit' || u.state === 'delivered';
+
+  /* A combined parcel is one courier story but N customer stories. The snapshot
+   * above fanned out once; the grouped transitions keep every dedupe key, access
+   * link and fulfilled settlement per-order while moving the whole box atomically. */
+  if (groupId) {
+    if (!before) throw new LogisticsError('provider_rejected', 'This combined shipment no longer exists');
+    const members = await listShipmentGroupMembers(db, groupId);
+    const hadPending = members.some((member) => member.fulfillment.status === 'pending');
+    const hadShipped = members.some((member) => member.fulfillment.status === 'shipped');
+    if (wantsShipped && hadPending) {
+      const shipped = await shipShipmentGroup(
+        db, f.id, a.now, null, a.templates, undefined, (order) => accessLinkFor(order, a.now), before.revision,
+      );
+      if (shipped.id === f.id) current = shipped;
+      if (transitioned !== 'delivered') transitioned = 'shipped';
+    }
+    if (u.state === 'delivered' && (hadShipped || hadPending)) {
+      const delivered = await deliverShipmentGroup(
+        db, f.id, a.now, null, a.templates, (order) => accessLinkFor(order, a.now), before.revision,
+      );
+      if (delivered.id === f.id) current = delivered;
+      transitioned = 'delivered';
+    }
+    const after = await readShipmentGroup(db, groupId);
+    if (!after || after.revision !== before.revision) {
+      /* Each grouped transition is atomic and idempotent, so a retry resumes a
+       * stable member set without leaving half the box in the next state. */
+      throw new LogisticsError('provider_rejected', 'The combined shipment changed while the courier update was being applied');
+    }
+    return { fulfillment: current, changed: snap.changed, transitioned };
+  }
+
   if (wantsShipped && current.status === 'pending') {
     /* `actorId` is null: a courier is not a teammate, and the timeline should
        not name one for something nobody here pressed. */
@@ -628,6 +769,12 @@ export async function cancelParcelCourier(
 
   /* Asked from a FRESH read (`load` above), and asked before the courier is. */
   if (ctx.f.status !== 'pending') return { refused: 'already_shipped' };
+  if (ctx.f.shipmentGroupId) {
+    const members = await listShipmentGroupMembers(db, ctx.f.shipmentGroupId);
+    if (members.some((member) => member.fulfillment.status !== 'pending')) {
+      return { refused: 'already_shipped' };
+    }
+  }
 
   const provider = deps.providerFor(ctx.f.provider);
   if (!provider) {

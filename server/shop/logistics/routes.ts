@@ -9,7 +9,7 @@ import { adminOrigin } from '../../admin-url';
 import { NotFoundError } from '../../repo/errors';
 import { loadTemplates } from '../../email/system-templates';
 import { ADDRESS_MAX_LENGTHS } from '../settings/config';
-import { shipFromMissing } from './address';
+import { companyShipFrom, shipFromMissing } from './address';
 import { FEZ_LIVE_URL, TERMINAL_LIVE_URL, environmentOf, logisticsEnv } from './config';
 import { resolveLogisticsDeps } from './deps';
 import { DiagnosticsBody, acceptedNames, runDiagnostic } from './diagnostics';
@@ -21,6 +21,7 @@ import type { ProviderId } from './port';
 import { activeCourier, getLogisticsSettings, listRecentWebhooks, patchLogisticsSettings } from './repo';
 import type { LogisticsSettings } from './repo';
 import { bookParcel, cancelParcelCourier, quoteParcel, refreshParcel } from './service';
+import { supportEmail } from '../orders/mailer';
 import type { Refusal } from './service';
 
 /**
@@ -57,7 +58,7 @@ const auth = requireAuth();
  */
 const ShipFromBody = z
   .object({
-    name: str().min(1).max(200),
+    name: str().max(200),
     phone: str().min(3).max(40),
     email: str().email().max(200).optional(),
     line1: str().min(1).max(300),
@@ -183,7 +184,7 @@ async function settingsView(
 
   return {
     provider: settings.provider,
-    shipFrom: settings.shipFrom,
+    shipFrom: companyShipFrom(settings.shipFrom, supportEmail()),
     packaging: settings.packaging,
     revision: settings.revision,
     updatedAt: settings.updatedAt,
@@ -236,6 +237,14 @@ logisticsRoutes.get('/admin/logistics/settings', auth, async (c) =>
 logisticsRoutes.patch('/admin/logistics/settings', requireAdmin(), async (c) => {
   const db = currentDb(c);
   const { expectedRevision, ...patch } = await readJson(c, SettingsBody);
+  /* Packaging is company-only. A blank company name is not a reason to reject an
+   *  otherwise valid dispatch address, and it must never become a staff member's
+   *  name by habit. The support mailbox is derived from server configuration so
+   *  a personal address cannot be persisted or sent to a courier. */
+  if (patch.shipFrom) {
+    patch.shipFrom.name = 'PlaSpool';
+    patch.shipFrom.email = supportEmail();
+  }
   const deps = resolveLogisticsDeps();
 
   const current = await getLogisticsSettings(db);

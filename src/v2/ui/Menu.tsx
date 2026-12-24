@@ -101,6 +101,34 @@ export function MenuItem({
   );
 }
 
+/** A menu item that opens a document or courier page in a new tab. It stays a
+ *  real link so middle-click and “open in new tab” keep working. */
+export function MenuItemLink({
+  icon,
+  href,
+  onSelect,
+  children,
+}: {
+  icon?: ReactNode;
+  href: string;
+  onSelect?: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <a
+      role="menuitem"
+      className="menu__item"
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      onClick={onSelect}
+    >
+      {icon}
+      {children}
+    </a>
+  );
+}
+
 export function MenuSeparator() {
   return <div className="menu__sep" role="separator" />;
 }

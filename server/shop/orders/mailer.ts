@@ -390,7 +390,7 @@ function greeting(email: string): string {
  * address, because the reader cannot tell it is broken — they conclude the shop
  * has no support and do not write.
  */
-function supportEmail(): string {
+export function supportEmail(): string {
   const explicit = process.env.SHOP_SUPPORT_EMAIL?.trim();
   if (explicit) return explicit;
   const from = process.env.MAIL_FROM?.trim();

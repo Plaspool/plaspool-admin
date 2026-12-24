@@ -2,7 +2,6 @@ import { sql, type SQL } from 'drizzle-orm';
 import { DbError } from '../../../db/client';
 import type { Db } from '../../../db/client';
 import { NotFoundError } from '../../../repo/errors';
-import { ID, newId } from '../ids';
 import {
   readFulfillment,
   returning,
@@ -35,9 +34,9 @@ export class CourierConflictError extends Error {
 
   /**
    * `already_booked` (the default): this PARCEL already has a live booking.
-   * `ref_in_use`: the (provider, provider_ref) pair belongs to ANOTHER parcel —
-   * `shop_fulfillments_provider_ref_uq` fired, which means two parcels are
-   * racing to claim the same waybill rather than one parcel being rebooked.
+   * `ref_in_use`: the (provider, provider_ref) pair belongs to ANOTHER shipment
+   * owner — another standalone parcel or another combined group — so the unique
+   * index fired rather than one parcel being rebooked.
    */
   readonly reason: 'already_booked' | 'ref_in_use';
 
@@ -66,13 +65,39 @@ export async function readFulfillmentByProviderRef(
 ): Promise<Fulfillment | null> {
   const res = await db.execute(sql`
     SELECT ${sql.raw(returning('ful'))}, ${LINES}
-      FROM shop_fulfillments ful WHERE ful.provider = ${provider} AND ful.provider_ref = ${providerRef}`);
+      FROM shop_fulfillments ful
+     WHERE ful.provider = ${provider} AND ful.provider_ref = ${providerRef}
+     ORDER BY ful.created_at ASC, ful.id ASC LIMIT 1`);
   const row = res.rows[0];
   return row ? rowToFulfillment(row) : null;
 }
 
-/** The partial unique index a booking/draft can collide with — see `guardedUpdate`. */
+/** Every member sharing a waybill. A webhook/poll still applies once through the
+ *  deterministic primary above; this read is for diagnostics and group hydration. */
+export async function readFulfillmentsByProviderRef(
+  db: Db,
+  provider: CourierProvider,
+  providerRef: string,
+): Promise<Fulfillment[]> {
+  const res = await db.execute(sql`
+    SELECT ${sql.raw(returning('ful'))}, ${LINES}
+      FROM shop_fulfillments ful
+     WHERE ful.provider = ${provider} AND ful.provider_ref = ${providerRef}
+     ORDER BY ful.created_at ASC, ful.id ASC`);
+  return res.rows.map(rowToFulfillment);
+}
+
+/** The owner-scoped unique index a booking/draft can collide with. */
 const PROVIDER_REF_UNIQUE_CONSTRAINT = 'shop_fulfillments_provider_ref_uq';
+
+/** The exact parcel membership a courier request was priced against. The final
+ *  write refuses if a combine/ungroup or details edit changed it while the
+ *  provider call was in flight. */
+export interface CourierWriteSnapshot {
+  groupId: string | null;
+  groupRevision: number | null;
+  members: { id: string; revision: number }[];
+}
 
 async function guardedUpdate(
   db: Db,
@@ -80,16 +105,97 @@ async function guardedUpdate(
   set: SQL,
   guard: SQL,
   timeline: SQL | null,
+  groupGuard?: SQL,
+  groupCostMinor?: number | null,
+  snapshot?: CourierWriteSnapshot,
 ): Promise<Fulfillment | null> {
+  /* A grouped write widens to every sibling, but only when EVERY sibling passes
+   * the same guard. Without the NOT EXISTS, one shipped sibling would be skipped
+   * while its pending brothers updated — a half-booked or half-cancelled box. */
+  const groupId = sql`(SELECT shipment_group_id FROM shop_fulfillments WHERE id = ${id} AND shipment_group_id IS NOT NULL)`;
+  const wholeGroup = groupGuard
+    ? sql`(NOT EXISTS (SELECT 1 FROM shop_fulfillments target WHERE target.id = ${id} AND target.shipment_group_id IS NOT NULL)
+           OR NOT EXISTS (SELECT 1 FROM shop_fulfillments sibling
+                           WHERE sibling.shipment_group_id = ${groupId} AND NOT (${groupGuard})))`
+    : sql`true`;
+  const snapshotGuard = snapshot
+    ? snapshot.groupId === null
+      ? sql`((SELECT shipment_group_id FROM shop_fulfillments WHERE id = ${id}) IS NULL
+             AND (SELECT revision FROM shop_fulfillments WHERE id = ${id}) = ${snapshot.members[0]?.revision ?? -1})`
+      : (() => {
+          const members = JSON.stringify(snapshot.members);
+          return sql`((SELECT shipment_group_id FROM shop_fulfillments WHERE id = ${id}) = ${snapshot.groupId}
+             AND (SELECT revision FROM shop_shipment_groups WHERE id = ${snapshot.groupId}) = ${snapshot.groupRevision}
+             AND NOT EXISTS (
+               SELECT 1 FROM shop_fulfillments existing
+                WHERE existing.shipment_group_id = ${snapshot.groupId}
+                  AND NOT EXISTS (
+                    SELECT 1 FROM jsonb_to_recordset(${members}::jsonb) AS expected(id text, revision integer)
+                     WHERE expected.id = existing.id AND expected.revision = existing.revision
+                  )
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM jsonb_to_recordset(${members}::jsonb) AS expected(id text, revision integer)
+                WHERE NOT EXISTS (
+                  SELECT 1 FROM shop_fulfillments existing
+                   WHERE existing.id = expected.id AND existing.shipment_group_id = ${snapshot.groupId}
+                     AND existing.revision = expected.revision
+                )
+             ))`;
+        })()
+    : sql`true`;
   const ctes: SQL[] = [
+    /* Every grouped writer takes the group lock before any member lock. The
+     * one-row LEFT JOIN keeps standalone parcels on the same statement shape. */
+    sql`group_target AS (
+      SELECT shipment_group_id FROM shop_fulfillments WHERE id = ${id}
+    )`,
+    sql`group_lock AS (
+      SELECT g.id
+        FROM group_target t
+        LEFT JOIN shop_shipment_groups g ON g.id = t.shipment_group_id
+       FOR UPDATE OF g
+    )`,
+    sql`member_lock AS (
+      SELECT f.* FROM shop_fulfillments f
+       WHERE ((SELECT id FROM group_lock) IS NOT NULL
+              AND f.shipment_group_id = (SELECT id FROM group_lock))
+          OR ((SELECT id FROM group_lock) IS NULL AND f.id = ${id})
+       ORDER BY f.id FOR UPDATE OF f
+    )`,
+    sql`primary_valid AS (
+      SELECT EXISTS (
+        SELECT 1 FROM member_lock f
+         WHERE f.id = ${id}
+           AND (
+             f.shipment_group_id = (SELECT id FROM group_lock)
+             OR ((SELECT id FROM group_lock) IS NULL AND f.shipment_group_id IS NULL)
+           )
+      ) AS ok
+    )`,
     sql`ful AS (
-      UPDATE shop_fulfillments SET ${set}, revision = revision + 1
-       WHERE id = ${id} AND ${guard}
-      RETURNING ${sql.raw(returning())})`,
+      UPDATE shop_fulfillments f
+         SET ${set}, revision = revision + 1
+        FROM group_lock gl, member_lock m, primary_valid pv
+       WHERE pv.ok
+         AND ((gl.id IS NOT NULL AND m.shipment_group_id = gl.id)
+              OR (gl.id IS NULL AND m.id = ${id}))
+         AND f.id = m.id
+         AND ${guard} AND ${wholeGroup} AND ${snapshotGuard}
+      RETURNING ${sql.raw(returning('f'))})`,
   ];
+  if (groupCostMinor !== undefined) {
+    ctes.push(sql`group_cost AS (
+      UPDATE shop_shipment_groups g
+         SET provider_cost_minor = ${groupCostMinor}::bigint, revision = g.revision + 1
+        FROM ful WHERE g.id = ful.shipment_group_id
+      RETURNING 1)`);
+  }
   if (timeline) ctes.push(timeline);
   try {
-    const res = await db.execute(sql`WITH ${sql.join(ctes, sql`, `)} SELECT ${sql.raw(returning())}, ${LINES} FROM ful`);
+    const res = await db.execute(sql`WITH ${sql.join(ctes, sql`, `)}
+      SELECT ${sql.raw(returning())}, ${LINES} FROM ful
+       ORDER BY (id = ${id}) DESC, created_at ASC, id ASC LIMIT 1`);
     const row = res.rows[0];
     return row ? rowToFulfillment(row) : null;
   } catch (err) {
@@ -112,7 +218,7 @@ async function guardedUpdate(
 
 const timelineRow = (type: string, message: string, now: number, actorId: string | null): SQL => sql`timeline AS (
   INSERT INTO shop_order_events (id, order_id, type, message, occurred_at, actor_id)
-  SELECT ${newId(ID.timeline)}, ful.order_id, ${type}, ${message}, ${now}, ${actorId}::text FROM ful RETURNING 1)`;
+  SELECT 'oev_' || replace(gen_random_uuid()::text, '-', ''), ful.order_id, ${type}, ${message}, ${now}, ${actorId}::text FROM ful RETURNING 1)`;
 
 /**
  * Classify a CAS that matched nothing: the parcel is either gone or already
@@ -130,6 +236,7 @@ export async function recordCourierDraft(
   db: Db,
   id: string,
   a: { provider: CourierProvider; providerRef: string; now: number },
+  snapshot?: CourierWriteSnapshot,
 ): Promise<Fulfillment> {
   const row = await guardedUpdate(
     db,
@@ -138,6 +245,9 @@ export async function recordCourierDraft(
         tracking_url = NULL, label_url = NULL, provider_cost_minor = NULL, provider_last_error = NULL, provider_synced_at = ${a.now}`,
     sql`status = 'pending' AND ${REBOOKABLE}`,
     null,
+    sql`status = 'pending' AND ${REBOOKABLE}`,
+    null,
+    snapshot,
   );
   return row ?? conflictOrMissing(db, id);
 }
@@ -159,15 +269,20 @@ export async function recordCourierBooking(
     actorId: string | null;
     message: string;
   },
+  snapshot?: CourierWriteSnapshot,
 ): Promise<Fulfillment> {
   const row = await guardedUpdate(
     db,
     id,
     sql`provider = ${a.provider}, provider_ref = ${a.providerRef}, carrier = ${a.carrier}, tracking_number = ${a.trackingNumber},
-        tracking_url = ${a.trackingUrl}::text, label_url = ${a.labelUrl}::text, provider_cost_minor = ${a.costMinor}::bigint,
+        tracking_url = ${a.trackingUrl}::text, label_url = ${a.labelUrl}::text,
+        provider_cost_minor = CASE WHEN shipment_group_id IS NULL THEN ${a.costMinor}::bigint ELSE NULL END,
         provider_status = ${a.rawStatus}, courier_state = ${a.state}, provider_synced_at = ${a.now}, provider_last_error = NULL`,
     sql`status = 'pending' AND ${REBOOKABLE}`,
     timelineRow('courier_booked', a.message, a.now, a.actorId),
+    sql`status = 'pending' AND ${REBOOKABLE}`,
+    a.costMinor,
+    snapshot,
   );
   return row ?? conflictOrMissing(db, id);
 }
@@ -281,34 +396,48 @@ export async function recordCourierSnapshot(
         tracking_url = ${learn(a.trackingUrl, sql`f.tracking_url`)},
         label_url = ${learn(a.labelUrl, sql`f.label_url`)},
         carrier = ${learn(a.carrier, sql`f.carrier`)}`;
+  const sameBooking = sql`f.provider = (SELECT provider FROM shop_fulfillments WHERE id = ${id})
+        AND f.provider_ref = (SELECT provider_ref FROM shop_fulfillments WHERE id = ${id})`;
   const res = await db.execute(sql`
     WITH changed AS (
       UPDATE shop_fulfillments f SET
         provider_status = ${a.rawStatus}, courier_state = ${a.state}, provider_synced_at = ${a.now}, provider_last_error = NULL,
         ${links}, revision = f.revision + 1
-       WHERE f.id = ${id} AND f.provider_ref IS NOT NULL
+       WHERE (f.id = ${id} OR f.shipment_group_id = (SELECT shipment_group_id FROM shop_fulfillments WHERE id = ${id} AND shipment_group_id IS NOT NULL))
+         AND f.provider_ref IS NOT NULL
+         AND ${sameBooking}
          AND f.provider_status IS DISTINCT FROM ${a.rawStatus}::text
       RETURNING ${sql.raw(returning('f'))}),
     same AS (
       UPDATE shop_fulfillments f SET
         courier_state = ${a.state}, provider_synced_at = ${a.now}, provider_last_error = NULL,
         ${links}
-       WHERE f.id = ${id} AND f.provider_ref IS NOT NULL
-         AND NOT EXISTS (SELECT 1 FROM changed)
+       WHERE (f.id = ${id} OR f.shipment_group_id = (SELECT shipment_group_id FROM shop_fulfillments WHERE id = ${id} AND shipment_group_id IS NOT NULL))
+         AND f.provider_ref IS NOT NULL
+         AND ${sameBooking}
+         AND NOT EXISTS (SELECT 1 FROM changed c WHERE c.id = f.id)
       RETURNING ${sql.raw(returning('f'))}),
     timeline AS (
       INSERT INTO shop_order_events (id, order_id, type, message, occurred_at, actor_id)
-      SELECT ${newId(ID.timeline)}, changed.order_id, 'courier_update', ${a.message}, ${a.now}, NULL::text
+      SELECT 'oev_' || replace(gen_random_uuid()::text, '-', ''), changed.order_id, 'courier_update', ${a.message}, ${a.now}, NULL::text
         FROM changed RETURNING 1)
-    SELECT ${sql.raw(returning('ful'))}, true AS changed, ${LINES} FROM changed ful
-    UNION ALL
-    SELECT ${sql.raw(returning('ful'))}, false AS changed, ${LINES} FROM same ful`);
+    SELECT * FROM (
+      SELECT ${sql.raw(returning('ful'))}, true AS changed, ${LINES},
+             EXISTS (SELECT 1 FROM changed) AS any_changed
+        FROM changed ful
+      UNION ALL
+      SELECT ${sql.raw(returning('ful'))}, false AS changed, ${LINES},
+             EXISTS (SELECT 1 FROM changed) AS any_changed
+        FROM same ful
+    ) result
+    ORDER BY (result.id = ${id}) DESC, result.created_at ASC, result.id ASC
+    LIMIT 1`);
   const row = res.rows[0];
   /* Neither branch matched, which is only ever "no such parcel" or "that parcel
      has no courier on it" — the two WHEREs differ solely in the status test,
      and the second has none. */
   if (!row) throw new NotFoundError(id);
-  return { fulfillment: rowToFulfillment(row), changed: row.changed === true };
+  return { fulfillment: rowToFulfillment(row), changed: row.any_changed === true };
 }
 
 /**
@@ -351,6 +480,7 @@ export async function recordCourierCancelled(
         provider_status = NULL, provider_synced_at = ${a.now}, provider_last_error = NULL`,
     sql`status = 'pending' AND provider_ref IS NOT NULL`,
     timelineRow('courier_cancelled', a.message, a.now, a.actorId),
+    sql`status = 'pending' AND provider_ref IS NOT NULL`,
   );
   return row ?? conflictOrMissing(db, id);
 }
@@ -363,16 +493,26 @@ export async function recordCourierSyncError(
   await db.execute(sql`
     UPDATE shop_fulfillments
        SET provider_last_error = left(${a.message}::text, 500), provider_synced_at = ${a.now}, revision = revision + 1
-     WHERE id = ${id}`);
+     WHERE (id = ${id}
+        OR shipment_group_id = (SELECT shipment_group_id FROM shop_fulfillments WHERE id = ${id} AND shipment_group_id IS NOT NULL))
+       AND provider = (SELECT provider FROM shop_fulfillments WHERE id = ${id})
+       AND provider_ref = (SELECT provider_ref FROM shop_fulfillments WHERE id = ${id})`);
 }
 
-/** Parcels with a live courier booking whose story is not over, oldest sync first. */
+/** Parcels with a live courier booking whose story is not over, oldest sync first.
+ *  Grouped members share one waybill, so `DISTINCT ON` keeps one deterministic
+ *  primary per booking and the cron calls the courier once per combined box. */
 export async function listCourierParcelsToSync(db: Db, limit: number): Promise<Fulfillment[]> {
   const res = await db.execute(sql`
     SELECT ${sql.raw(returning('ful'))}, ${LINES}
-      FROM shop_fulfillments ful
-     WHERE ful.provider_ref IS NOT NULL AND ful.status IN ('pending', 'shipped')
-       AND ful.courier_state NOT IN ('draft', 'delivered', 'returned', 'cancelled', 'failed')
+      FROM (
+        SELECT DISTINCT ON (f.provider, f.provider_ref)
+               ${sql.raw(returning('f'))}
+          FROM shop_fulfillments f
+         WHERE f.provider_ref IS NOT NULL AND f.status IN ('pending', 'shipped')
+           AND f.courier_state NOT IN ('draft', 'delivered', 'returned', 'cancelled', 'failed')
+         ORDER BY f.provider, f.provider_ref, f.created_at ASC, f.id ASC
+      ) ful
      ORDER BY ful.provider_synced_at ASC NULLS FIRST, ful.id ASC
      LIMIT ${limit}`);
   return res.rows.map(rowToFulfillment);

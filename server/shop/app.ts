@@ -23,6 +23,7 @@ import { addOnPort } from './catalog/add-ons/port';
 import { checkoutPaymentsPort } from './payments/port';
 import { orders } from './orders/routes';
 import { CourierConflictError } from './orders/repo/courier';
+import { ShippingGroupError } from './orders/repo/shipment-groups';
 import { BoxRefusedError } from './boxes/errors';
 import { mysteryBoxRoutes } from './boxes/routes';
 import { drainCommerceEvents } from './orders/repo/consumer';
@@ -218,10 +219,15 @@ export function shopApp(opts: ShopAppOptions = {}): Hono<AppEnv> {
                  */
                 err instanceof CourierConflictError
                 ? { error: err.reason }
-                : /* Migration 1220: a box fill the database refused as a whole. */
-                  err instanceof BoxRefusedError
-                  ? { error: 'box_refused', reason: err.reason, short: err.short }
-                  : null;
+                : /* Shipping matching: a set of orders is still combinable, or a
+                   * grouped parcel is already booked/shipped. Same 409 family as
+                   * the courier conflict above, with the actionable reason named. */
+                  err instanceof ShippingGroupError
+                  ? { error: err.code }
+                  : /* Migration 1220: a box fill the database refused as a whole. */
+                    err instanceof BoxRefusedError
+                    ? { error: 'box_refused', reason: err.reason, short: err.short }
+                    : null;
 
     if (!body) return toResponse(err, requestId);
 

@@ -365,6 +365,7 @@
   color: var(--ink);
   font-size: var(--t-md);
   text-align: left;
+  text-decoration: none;
   cursor: pointer;
 }
 
