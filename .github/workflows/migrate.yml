@@ -1,0 +1,225 @@
+name: Apply database migrations
+
+# Nothing applies migrations on deploy: `deploy.yml` only runs `db:preflight`,
+# which is `BEGIN READ ONLY` and therefore verifies without ever fixing. The
+# schema has to land before the code that reads it, so this workflow exists to do
+# that deliberately, by hand, with a backup and a re-verify on both sides.
+#
+# It triggers on `workflow_dispatch` alone — never on push — so adding it to a
+# branch cannot run it, and it contains no `wrangler` step of any kind: applying
+# a migration must not be able to ship code.
+#
+# `mode: plan` changes nothing. It runs the same read-only probe and preflight
+# that gate a deploy and reports what is missing, which is the only safe way to
+# ask "what is this database behind on" when the credentials for it are not on a
+# laptop. `mode: apply` then runs `db:migrate`.
+#
+# WHY THE EXIT CODE OF `db:migrate` IS NOT THE GATE: `assertJournalApplied` throws
+# whenever a ledger hash disagrees with the journal, and both of this project's
+# ledgers carry hand-applied rows whose hashes were computed from bytes that no
+# longer match the file. So the command fails after a perfectly good apply. The
+# gate is the second `db:preflight` (step "Verify nothing is pending"), and the
+# only thing that may be trusted beyond it is a direct catalog read.
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Which database
+        required: true
+        type: choice
+        options:
+          - staging
+          - production
+      migrations_ref:
+        description: Ref whose server/db/migrations and journal to apply
+        required: true
+        type: string
+        default: develop
+      mode:
+        description: plan = read-only report, apply = run db:migrate
+        required: true
+        type: choice
+        options:
+          - plan
+          - apply
+        default: plan
+      confirm:
+        description: For apply on production, type the Supabase project ref being written to
+        required: false
+        type: string
+        default: ''
+
+concurrency:
+  group: db-migrate-${{ inputs.environment }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  migrate:
+    name: ${{ inputs.mode }} migrations -> ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ inputs.environment }}
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
+      APP_ORIGINS: ${{ inputs.environment == 'production' && 'https://admin.plaspool.com,https://plaspool.com' || 'https://admin.dev.plaspool.com,https://dev.plaspool.com' }}
+      NODE_EXTRA_CA_CERTS: server/db/supabase-root-ca.pem
+      EXPECTED_REF: ${{ inputs.environment == 'production' && 'icjlxnaatfnpqpdmwbyv' || 'vvitbxzmyudojcklkwhl' }}
+    steps:
+      - name: Enforce the inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.migrations_ref }}" != "develop" ] && [ "${{ inputs.migrations_ref }}" != "master" ]; then
+            echo "Migrations may only be applied from develop or master, so the journal being" >&2
+            echo "believed is the journal that the next deploy will check against. Got: ${{ inputs.migrations_ref }}" >&2
+            exit 1
+          fi
+          if [ "${{ inputs.mode }}" = "apply" ] && [ "${{ inputs.environment }}" = "production" ]; then
+            if [ "${{ inputs.confirm }}" != "${EXPECTED_REF}" ]; then
+              echo "Refusing to write to production without confirm=${EXPECTED_REF}." >&2
+              exit 1
+            fi
+          fi
+          echo "target=${{ inputs.environment }} ref=${{ inputs.migrations_ref }} mode=${{ inputs.mode }}"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.migrations_ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - run: npm ci
+
+      - name: Guard the destination before touching it
+        shell: bash
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          TARGET_ENV: ${{ inputs.environment }}
+          MIGRATE_MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const raw = process.env.DATABASE_URL || "";
+            const want = process.env.EXPECTED_REF;
+            const mode = process.env.MIGRATE_MODE;
+            const tier = process.env.TARGET_ENV;
+            if (!raw) {
+              console.error("DATABASE_URL is not set for this environment.");
+              process.exit(1);
+            }
+            let url;
+            try {
+              url = new URL(raw);
+            } catch {
+              console.error("DATABASE_URL is not a parseable URL.");
+              process.exit(1);
+            }
+            // The password never goes near a log line. Host plus role is the
+            // identity here: the pooler user carries the project ref, and it is
+            // the only reliable one, because the pooler normalises current_user
+            // to `postgres` on the server side as well.
+            const user = decodeURIComponent(url.username || "");
+            console.error(`host=${url.host} user=${user} database=${url.pathname.replace(/^\//, "")}`);
+            if (!url.host.includes("pooler.supabase.com")) {
+              console.error(`Refusing: ${url.host} is not the Supabase pooler, so this is not the database that serves ${tier}.`);
+              console.error(" plaspool-admin/.env.admin-prod points at a Neon URL that no request path uses;");
+              console.error(" a migration applied there would leave the live database unmigrated and look like it worked.");
+              process.exit(1);
+            }
+            if (!user.endsWith(`.${want}`)) {
+              console.error(`Refusing: connection is not to project ${want}, which is what ${tier} is.`);
+              process.exit(1);
+            }
+            if (mode === "apply" && tier === "production" && process.env.CONFIRM !== want) {
+              console.error(`Refusing: apply on production requires confirm=${want}.`);
+              process.exit(1);
+            }
+            console.error(`destination confirmed: project ${want} (${tier}), mode ${mode}.`);
+          '
+
+      - name: Back up the ledger
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx tsx scripts/backup-ledger.ts ledger-before.json
+          head -c 400 ledger-before.json
+          echo
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ledger-before-${{ github.run_number }}-${{ inputs.environment }}
+          path: ledger-before.json
+          if-no-files-found: error
+
+      - name: Show the journal tail this ref carries
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e '
+            const j = require("./server/db/migrations/meta/_journal.json");
+            console.error(`journal entries: ${j.entries.length}`);
+            for (const e of j.entries.slice(-6)) console.error(`  idx=${e.idx} when=${e.when} tag=${e.tag}`);
+          '
+
+      # probe-ledger.ts does the same job but imports @neondatabase/serverless,
+      # which is not a dependency since the Supabase cutover, so it throws on
+      # import. preflight.ts reports ledger/journal/high_water and separates
+      # "would apply" from "would be SKIPPED", which is the whole point.
+      - name: Check for pending migrations (before)
+        shell: bash
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          npm run db:preflight
+
+      - name: Apply migrations
+        if: ${{ inputs.mode == 'apply' }}
+        shell: bash
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          npm run db:migrate 2>&1 | tee db-migrate.log
+          echo "db:migrate exited ${PIPESTATUS[0]} — expected to be non-zero on a ledger with hand-applied rows; see the verify step for the real verdict"
+
+      - name: Verify nothing is pending
+        if: ${{ inputs.mode == 'apply' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run db:preflight
+          echo "preflight is clean: the journal this ref carries is now recorded on ${{ inputs.environment }}."
+
+      - name: Back up the ledger again
+        if: ${{ inputs.mode == 'apply' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx tsx scripts/backup-ledger.ts ledger-after.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: db-migrate-${{ github.run_number }}-${{ inputs.environment }}
+          path: |
+            ledger-before.json
+            ledger-after.json
+            db-migrate.log
+          if-no-files-found: ignore
+
+      - name: Plan mode changed nothing
+        if: ${{ inputs.mode == 'plan' }}
+        shell: bash
+        run: |
+          echo "mode=plan: no DDL was applied. Re-run with mode=apply to write."
+          echo "Anything listed as 'would be SKIPPED' has to be applied by hand --"
+          echo "db:migrate passes over a journal entry at or below the ledger's high-water mark without saying so,"
+          echo "and this workflow cannot fix that from a pooled connection."
+          echo "Once a tag is PENDING and cleared, the next push to that branch deploys without touching schema."
