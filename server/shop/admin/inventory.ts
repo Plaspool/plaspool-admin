@@ -3,6 +3,7 @@ import { toEpochMs } from '../../db/client';
 import type { Db } from '../../db/client';
 import { encodeCursor, pageLimit, requireCursor } from '../../repo/cursor';
 import { BadRequestError } from '../../repo/errors';
+import { categoryFilter } from '../catalog/fold';
 
 /**
  * The stock list an operator restocks from (HANDOFF §2 A4).
@@ -67,6 +68,16 @@ export interface InventoryRow {
   productId: string;
   productTitle: string;
   productStatus: string;
+  /**
+   * `shop_products.category`, carried so the screen can group and filter by it
+   * without a second read. `''` means uncategorised — the column is `NOT NULL`
+   * and the empty string is what "no category" has always meant here.
+   *
+   * OPTIONAL ON THE WIRE, and read defensively for it: a deployment serving a
+   * bundle older than this field answers without it, and a strict read would
+   * turn an ordinary response into a broken screen.
+   */
+  category?: string;
   onHand: number;
   reserved: number;
   /** `onHand - reserved`. Negative for an oversold backorderable variant. */
@@ -80,6 +91,12 @@ export interface InventoryQuery {
   belowOnly?: boolean;
   /** Defaults to `DEFAULT_LOW_STOCK_THRESHOLD`. Ignored unless `belowOnly`. */
   threshold?: number;
+  /**
+   * Only variants whose product carries this category, folded on both sides by
+   * the same `categoryFilter` the product list uses. `-` asks for the
+   * uncategorised ones; absent, empty and whitespace all mean "no filter".
+   */
+  category?: string;
   cursor?: string;
   limit?: number;
 }
@@ -100,6 +117,7 @@ function rowToInventory(row: Record<string, unknown>): InventoryRow {
     productId: String(row.product_id),
     productTitle: String(row.product_title),
     productStatus: String(row.product_status),
+    category: row.category == null ? '' : String(row.category),
     onHand,
     reserved,
     available: onHand - reserved,
@@ -125,6 +143,16 @@ function rowToInventory(row: Record<string, unknown>): InventoryRow {
 export async function listInventory(db: Db, q: InventoryQuery): Promise<InventoryPage> {
   const size = pageLimit(q.limit);
   const where: SQL[] = [sql`p.deleted_at IS NULL`];
+
+  /*
+   * The same folded predicate the product list builds, from the same function.
+   * It cannot be a `lower(p.category) = lower(q.category)` written out again
+   * here: two copies of a fold are two chances to disagree about which spools are
+   * PLA, and the screen an operator restocks from is the one where that
+   * disagreement is expensive. Served by `shop_products_category_fold_idx`.
+   */
+  const categoryWhere = categoryFilter(sql`p.category`, q.category);
+  if (categoryWhere) where.push(categoryWhere);
 
   if (q.belowOnly) {
     const threshold = q.threshold ?? DEFAULT_LOW_STOCK_THRESHOLD;
@@ -155,6 +183,7 @@ export async function listInventory(db: Db, q: InventoryQuery): Promise<Inventor
            p.id            AS product_id,
            p.title         AS product_title,
            p.status        AS product_status,
+           p.category      AS category,
            i.on_hand       AS on_hand,
            i.reserved      AS reserved,
            i.backorderable AS backorderable,

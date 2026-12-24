@@ -95,6 +95,13 @@ const InventoryQueryParams = PageQueryParams.extend({
    */
   belowOnly: z.enum(['0', '1']).optional(),
   threshold,
+  /**
+   * The category an inventory row's product carries, or `-` for the
+   * uncategorised ones. Ceiling is `MAX_CATEGORY_BYTES` from
+   * `shared/validate.ts`, the same `str().max(400)` the catalog's own list
+   * accepts, so one over-long spelling cannot be a filter here and a 400 there.
+   */
+  category: str().max(400).optional(),
 }).strict();
 
 /**
@@ -219,6 +226,7 @@ shopAdminRoutes.get('/admin/inventory', auth, async (c) => {
     await listInventory(currentDb(c), {
       belowOnly: q.belowOnly === '1',
       threshold: q.threshold,
+      category: q.category,
       cursor: q.cursor,
       limit: q.limit,
     }),

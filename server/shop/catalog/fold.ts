@@ -1,4 +1,5 @@
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
+import { rejectNul } from '../../repo/cursor';
 import type { Db } from '../../db/client';
 
 /**
@@ -29,6 +30,44 @@ import type { Db } from '../../db/client';
 
 /** One folded spelling, for map keys. */
 export const fold = (value: string): string => value.toLowerCase();
+
+/**
+ * `-` MEANS UNCATEGORISED. It is the marker `server/routes/categories.ts`
+ * established for the blog and `server/shop/catalog/routes.ts` adopted for the
+ * reassignment target, restated here for the FILTER because the reason is the
+ * same on both sides of a `?category=`: `URLSearchParams` and the client's own
+ * `url()` helper (`src/data/api.ts`, which skips `undefined`, `null` and `''`)
+ * both drop an empty value entirely, so "only the ones with no category" has no
+ * spelling that survives the round trip without a marker.
+ *
+ * The cost is the one already paid twice in this repository: a category
+ * literally named `-` cannot be selected by name. `shop_categories_name_ck`
+ * permits such a row, and the filter will read it as the marker rather than as
+ * itself — cheaper than inventing a third sentinel for the same fact.
+ */
+export const UNCATEGORISED_MARKER = '-';
+
+/**
+ * The WHERE fragment a `?category=` asks for, or `null` for "do not filter".
+ *
+ * ONE FUNCTION FOR BOTH LISTS ON PURPOSE. `server/shop/catalog/query.ts` states
+ * the rule this serves — the admin category list and the filter "move together
+ * or not at all" — and an inventory filter that folded differently from the
+ * product one would show a restocking screen whose categories disagree with the
+ * catalogue's. Absent, empty and whitespace are all "no filter", which is
+ * `listProducts`' existing behaviour and is kept rather than narrowed.
+ *
+ * NUL-CHECKED BEFORE BINDING, where `query.ts` already did it by hand: a U+0000
+ * from a query string reaching the driver is SQLSTATE 22021, a 500 the client
+ * retries for input that was never acceptable.
+ */
+export function categoryFilter(column: SQL, raw: string | undefined): SQL | null {
+  if (raw === undefined) return null;
+  const value = rejectNul(raw, 'category').trim();
+  if (value === '') return null;
+  if (value === UNCATEGORISED_MARKER) return sql`coalesce(${column}, '') = ''`;
+  return sql`lower(${column}) = lower(${value})`;
+}
 
 interface Spelling {
   value: string;

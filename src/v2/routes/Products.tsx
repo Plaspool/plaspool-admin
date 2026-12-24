@@ -9,7 +9,14 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { shopApi, type ProductStatus, type ShopProduct, type ShopTag } from '../../data/api-shop';
+import {
+  shopApi,
+  UNCATEGORISED,
+  type ProductStatus,
+  type ShopCategory,
+  type ShopProduct,
+  type ShopTag,
+} from '../../data/api-shop';
 import {
   shopCsvApi,
   type CsvImportPreview,
@@ -69,6 +76,13 @@ const TABS: { value: ProductStatus | 'all'; label: string }[] = [
   { value: 'trash', label: 'Trash' },
 ];
 
+/**
+ * The category select's "no filter" entry, spelled the way `src/routes/ShopProducts.tsx`
+ * spells it. A bare `all` would collide with a category actually called "all",
+ * since every other option in this select is a category name.
+ */
+const ALL_CATEGORIES = '__all__';
+
 export default function Products() {
   const [shown, toggle] = useAnalyticsBar('products');
   const toast = useToast();
@@ -80,19 +94,35 @@ export default function Products() {
   const [tagAction, setTagAction] = useState<{ mode: 'add' | 'remove'; keys: string[] } | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  /** `''` is every category; `UNCATEGORISED` is the products that have none. */
+  const [category, setCategory] = useState('');
+
+  /*
+   * `?category=` has been accepted by `/admin/products` since the managed list
+   * existed — `AdminListQueryParams` inherits it from `ListQueryParams` — and this
+   * screen had simply stopped sending it, leaving v1's filter without a v2
+   * equivalent. The options come from the admin category route, which is the UNION
+   * of the managed table and the values actually in use, so an unmanaged spelling
+   * typed after migration 0200 is still selectable.
+   */
+  const { data: categories } = useAsync(
+    (signal) => shopApi.listCategories(signal).catch(() => [] as ShopCategory[]),
+    [],
+  );
 
   const { data, error, loading, reload } = useAsync(
     (signal) =>
       shopApi.listProducts(
         {
           ...(tab === 'all' ? {} : { status: tab }),
+          ...(category ? { category } : {}),
           sort,
           ...(cursor ? { cursor } : {}),
           limit: 25,
         },
         signal,
       ),
-    [tab, sort, cursor],
+    [tab, category, sort, cursor],
   );
 
   /**
@@ -159,6 +189,23 @@ export default function Products() {
       (p) => p.title.toLowerCase().includes(q) || (p.category ?? '').toLowerCase().includes(q),
     );
   }, [all, search]);
+
+  const categoryOptions = useMemo(() => {
+    const list = categories ?? [];
+    const options = [
+      { value: ALL_CATEGORIES, label: 'Every category' },
+      ...list.map((c) => ({
+        value: c.name,
+        label: c.count > 0 ? `${c.name} (${c.count})` : c.name,
+      })),
+      { value: UNCATEGORISED, label: 'No category' },
+    ];
+    // Pinned so a filter carried in from elsewhere never renders a blank trigger.
+    if (category && category !== UNCATEGORISED && !list.some((c) => c.name === category)) {
+      options.splice(1, 0, { value: category, label: category });
+    }
+    return options;
+  }, [categories, category]);
 
   const metrics: Metric[] = useMemo(
     () => [
@@ -353,6 +400,15 @@ export default function Products() {
             setTab(next);
           },
         }}
+        filter={{
+          label: 'Category',
+          value: category || ALL_CATEGORIES,
+          options: categoryOptions,
+          onChange: (next) => {
+            setCursors([null]);
+            setCategory(next === ALL_CATEGORIES ? '' : next);
+          },
+        }}
         search={{
           value: search,
           placeholder: 'Filter the products on this page',
@@ -372,7 +428,27 @@ export default function Products() {
           },
         }}
         empty={
-          search ? (
+          category && !search ? (
+            <EmptyState
+              icon={<Package />}
+              title={
+                category === UNCATEGORISED
+                  ? 'Nothing is without a category'
+                  : `No products filed under “${category}”`
+              }
+              body="Nothing matches this category along with the tab. Clearing the category shows the rest of the catalogue."
+              actions={
+                <Button
+                  onClick={() => {
+                    setCursors([null]);
+                    setCategory('');
+                  }}
+                >
+                  Show every category
+                </Button>
+              }
+            />
+          ) : search ? (
             <EmptyState
               icon={<Package />}
               title="No products match that filter"
