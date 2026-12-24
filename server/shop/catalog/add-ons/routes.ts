@@ -13,6 +13,7 @@ import type { AddOnRule, AddOnStatus } from '../../../../shared/commerce/add-ons
 import { createAddOn, getAddOn, listAddOns, updateAddOn } from './repo';
 import type { AddOnPatch } from './repo';
 import { RulesSchema } from './rules-schema';
+import { revalidateAddOns } from '../revalidate';
 import type { Db } from '../../../db/client';
 
 /**
@@ -78,6 +79,7 @@ addOnRoutes.post('/admin/add-ons', auth, async (c) => {
     },
     Date.now(),
   );
+  revalidateAddOns();
   return c.json({ addOn }, 201);
 });
 
@@ -98,5 +100,7 @@ addOnRoutes.patch('/admin/add-ons/:id', auth, async (c) => {
     description: blankToNull(body.patch.description),
     rules: body.patch.rules as AddOnRule[] | undefined,
   };
-  return c.json({ addOn: await updateAddOn(db, id, body.baseRevision, patch, Date.now()) });
+  const addOn = await updateAddOn(db, id, body.baseRevision, patch, Date.now());
+  revalidateAddOns();
+  return c.json({ addOn });
 });

@@ -1,6 +1,7 @@
 import { createApp } from '../server/index';
 import { createDb } from '../server/db/client';
 import { registerCsvMailer } from '../server/shop/catalog/csv';
+import { runWithWaitUntil } from '../server/shop/catalog/revalidate';
 import {
   handleEmailQueueBatch,
   queuedMailer,
@@ -14,12 +15,17 @@ interface Hyperdrive {
   connectionString: string;
 }
 
+interface WorkerExecutionContext {
+  waitUntil(promise: Promise<unknown>): void;
+}
+
 export interface WorkerEnv {
   HYPERDRIVE: Hyperdrive;
   ASSETS: { fetch: (request: Request) => Promise<Response> };
   EMAIL_QUEUE?: EmailQueueBinding;
   APP_ORIGINS?: string;
   CRON_SECRET?: string;
+  REVALIDATE_SECRET?: string;
 }
 
 interface ScheduledEvent {
@@ -66,29 +72,46 @@ function cronHeaders(env: WorkerEnv): Record<string, string> {
 }
 
 export default {
-  async fetch(request: Request, env: WorkerEnv): Promise<Response> {
+  async fetch(
+    request: Request,
+    env: WorkerEnv,
+    ctx?: WorkerExecutionContext,
+  ): Promise<Response> {
     prepareEnv(env);
-    return getApp(env).fetch(request, env);
+    const run = () => getApp(env).fetch(request, env, ctx as never);
+    return ctx ? runWithWaitUntil((promise) => ctx.waitUntil(promise), run) : run();
   },
 
-  async scheduled(event: ScheduledEvent, env: WorkerEnv): Promise<void> {
+  async scheduled(
+    event: ScheduledEvent,
+    env: WorkerEnv,
+    ctx?: WorkerExecutionContext,
+  ): Promise<void> {
     prepareEnv(env);
     const app = getApp(env);
     const headers = cronHeaders(env);
-    for (const path of CRON_PATHS) {
-      const response = await app.fetch(
-        new Request(`https://cron.internal${path}`, { headers }),
-        env,
-      );
-      await response.body?.cancel().catch(() => {});
-      console.log(
-        JSON.stringify({
-          cron: path,
-          expression: event.cron,
-          scheduledTime: event.scheduledTime,
-          status: response.status,
-        }),
-      );
+    const dispatch = async () => {
+      for (const path of CRON_PATHS) {
+        const response = await app.fetch(
+          new Request(`https://cron.internal${path}`, { headers }),
+          env,
+          ctx as never,
+        );
+        await response.body?.cancel().catch(() => {});
+        console.log(
+          JSON.stringify({
+            cron: path,
+            expression: event.cron,
+            scheduledTime: event.scheduledTime,
+            status: response.status,
+          }),
+        );
+      }
+    };
+    if (ctx) {
+      await runWithWaitUntil((promise) => ctx.waitUntil(promise), dispatch);
+    } else {
+      await dispatch();
     }
   },
 

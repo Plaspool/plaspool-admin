@@ -5,6 +5,7 @@ import { requireAuth } from '../../middleware/session';
 import { currentDb, currentUser } from '../../app-env';
 import { NotFoundError } from '../../repo/errors';
 import { getSettings, patchSettings } from './repo';
+import { revalidateMarketing } from '../../shop/catalog/revalidate';
 import type { AppEnv } from '../../app-env';
 
 /**
@@ -87,5 +88,6 @@ routes.patch('/settings', staff, async (c) => {
     actorId: currentUser(c).id,
     now: Date.now(),
   });
+  revalidateMarketing();
   return c.json({ settings });
 });

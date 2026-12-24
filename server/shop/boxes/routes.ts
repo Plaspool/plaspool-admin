@@ -100,7 +100,9 @@ mysteryBoxRoutes.post('/admin/mystery-box/built', auth, async (c) => {
   const body = await readJson(c, BuildBody);
   const db = currentDb(c);
   const id = await buildBox(db, { ...body, actorId: currentUser(c).id, now: Date.now() });
-  return c.json({ id, mysteryBox: await getMysteryBox(db) }, 201);
+  const mysteryBox = await getMysteryBox(db);
+  if (mysteryBox.box) revalidateProductById(db, mysteryBox.box.productId);
+  return c.json({ id, mysteryBox }, 201);
 });
 
 /** `POST /admin/mystery-box/built/:id/break-up` — unpack a built box; its items go back on the shelf. */
@@ -108,5 +110,7 @@ mysteryBoxRoutes.post('/admin/mystery-box/built/:id/break-up', auth, async (c) =
   const db = currentDb(c);
   const id = pathParam(c, 'id');
   if (!(await breakUpBox(db, id, Date.now()))) throw new NotFoundError(id);
-  return c.json({ mysteryBox: await getMysteryBox(db) });
+  const mysteryBox = await getMysteryBox(db);
+  if (mysteryBox.box) revalidateProductById(db, mysteryBox.box.productId);
+  return c.json({ mysteryBox });
 });

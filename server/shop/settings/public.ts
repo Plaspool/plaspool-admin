@@ -9,7 +9,7 @@ import { publicCurrencyConfig, readFxState } from '../currency/state';
 import type { AppEnv } from '../../app-env';
 
 /** The currency config's cache: a minute, and nothing served beyond it. */
-const CURRENCY_CACHE = 'public, s-maxage=60';
+const CURRENCY_CACHE = 'no-store';
 
 /** What a database that cannot answer publishes: the shop as it always was. */
 const NAIRA_ONLY_CONFIG = {
@@ -58,7 +58,7 @@ const NAIRA_ONLY_CONFIG = {
  * deliberate act somebody is standing at a screen waiting to see.
  */
 
-const CACHE = 'public, s-maxage=60, stale-while-revalidate=300';
+const CACHE = 'public, s-maxage=15';
 const CORS_HEADER = 'access-control-allow-origin';
 const CORS_VALUE = '*';
 

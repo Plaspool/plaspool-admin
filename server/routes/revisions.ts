@@ -6,6 +6,7 @@ import { assertAuthorized } from '../authorize';
 import { getPost } from '../repo/posts';
 import { getRevision, listRevisions, restoreRevision } from '../repo/revisions';
 import { NotFoundError } from '../repo/errors';
+import { revalidateBlog } from '../shop/catalog/revalidate';
 import { currentDb, currentUser } from '../app-env';
 import type { AppEnv } from '../app-env';
 import type { Db } from '../db/client';
@@ -90,7 +91,9 @@ routes.post('/posts/:id/revisions/:revId/restore', auth, async (c) => {
   const user = currentUser(c);
   const post = await requirePost(db, pathParam(c, 'id'));
   assertAuthorized(post, user, 'write');
-  return c.json({
-    post: await restoreRevision(db, post.id, pathParam(c, 'revId'), user),
-  });
+  const restored = await restoreRevision(db, post.id, pathParam(c, 'revId'), user);
+  if (restored.status === 'published' || post.status === 'published') {
+    revalidateBlog(post.slug, restored.slug);
+  }
+  return c.json({ post: restored });
 });

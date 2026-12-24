@@ -1,6 +1,9 @@
 import { sql } from 'drizzle-orm';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Db } from '../../db/client';
 import { storefrontRevalidateUrl } from './utils/revalidate-url';
+
+export type RevalidateScope = 'catalog' | 'reviews' | 'marketing' | 'add-ons' | 'blog' | 'all';
 
 /**
  * Pushing cache invalidations to the storefront after a catalogue write.
@@ -94,22 +97,11 @@ const BATCH_THRESHOLD = 8;
  * inventory route in `routes.ts`).
  */
 function info(event: string, detail: Record<string, unknown>): void {
-  // eslint-disable-next-line no-console -- the evidence that a purge happened
-  console.info(`[shop/catalog/revalidate] ${event}`, JSON.stringify(detail));
+  console.info('[cache:admin]', JSON.stringify({ event, ...detail }));
 }
 
 function warn(event: string, detail: Record<string, unknown>): void {
-  /*
-   * NAMES AND STATUSES ONLY, never a response body — the same discipline
-   * `server/shop/payments/webhook.ts` follows. Nothing here is secret today (the
-   * endpoint is unauthenticated and a slug is public), but the rule is cheaper
-   * to keep than to reinstate.
-   *
-   * eslint-disable-next-line no-console -- swallowing a failed purge silently
-   * would make a permanently stale storefront invisible; this line is the only
-   * evidence it produces.
-   */
-  console.warn(`[shop/catalog/revalidate] ${event}`, JSON.stringify(detail));
+  console.warn('[cache:admin]', JSON.stringify({ event, ...detail }));
 }
 
 // ------------------------------------------------------------------ endpoint
@@ -179,37 +171,17 @@ const inFlight = new Set<Promise<void>>();
 
 type WaitUntil = (promise: Promise<unknown>) => void;
 
-/** Whether the platform was asked to keep the instance alive for this work. */
 type BackgroundMode = 'waitUntil' | 'floating';
 
-/**
- * The platform's "do not freeze me yet" hook, if there is one.
- *
- * ═══════════════════════════════════════════════════════════════════════════
- * THIS IS THE PART THAT IS EASY TO GET WRONG HERE, AND CLAUDE.md §2 RECORDS
- * WHAT IT COSTS. Vercel freezes the function once the response is sent, so a
- * promise merely left floating does NOT reliably run — that is exactly how
- * `shop_payment_events.processed_at` stayed `null` in production while every
- * test passed, and why the sweep cron exists at all.
- *
- * `waitUntil` is the platform's answer to precisely that: it keeps the instance
- * alive until the promise settles. It is read off the request context Vercel
- * publishes on `globalThis` — the same value `@vercel/functions` reads — rather
- * than by adding that package, because this repository does not take a
- * dependency for something the runtime already exposes (`server/mail/resend.ts`
- * and `server/shop/payments/provider/paystack.ts` both say so at length).
- *
- * THE TRADE IS DELIBERATE AND IT IS NOT FREE: this is a symbol Vercel documents
- * for tracing rather than a package export, so a rename upstream would take the
- * hook away silently. Two things make that acceptable. The fallback below is a
- * floating promise, which on a warm Fluid instance usually still completes; and
- * a purge that never lands costs staleness until the storefront's own 3600s
- * floor, never money and never a broken admin. If that trade stops being worth
- * it, `npm i @vercel/functions` and replace this function's body with
- * `return waitUntil` — nothing else in this file changes.
- * ═══════════════════════════════════════════════════════════════════════════
- */
+const waitUntilStorage = new AsyncLocalStorage<WaitUntil>();
+
+export function runWithWaitUntil<T>(waitUntil: WaitUntil, fn: () => T): T {
+  return waitUntilStorage.run(waitUntil, fn);
+}
+
 function platformWaitUntil(): WaitUntil | null {
+  const scoped = waitUntilStorage.getStore();
+  if (typeof scoped === 'function') return scoped;
   const store = (globalThis as Record<symbol, unknown>)[
     Symbol.for('@vercel/request-context')
   ] as { get?: () => { waitUntil?: unknown } | undefined } | undefined;
@@ -283,122 +255,162 @@ function isPurgeableSlug(slug: string | null | undefined): slug is string {
  * shape is a list anyway so that the day slug editing is added, the caller
  * passes `[before, after]` and this needs no change.
  */
-function bodiesFor(slugs: readonly (string | null | undefined)[]): string[] {
+interface PurgePayload {
+  scope: RevalidateScope;
+  slug: string | null;
+  body: string;
+}
+
+function makePayload(scope: RevalidateScope, slug: string | null): PurgePayload {
+  if (scope === 'catalog') {
+    return { scope, slug, body: JSON.stringify(slug ? { slug } : {}) };
+  }
+  return { scope, slug, body: JSON.stringify(slug ? { scope, slug } : { scope }) };
+}
+
+function payloadsFor(
+  scope: RevalidateScope,
+  slugs: readonly (string | null | undefined)[],
+): PurgePayload[] {
+  if (scope === 'marketing' || scope === 'all') {
+    return [makePayload(scope, null)];
+  }
   const distinct = [...new Set(slugs.filter(isPurgeableSlug))];
-  if (distinct.length === 0) return [JSON.stringify({})];
+  if (distinct.length === 0) return [makePayload(scope, null)];
   if (distinct.length > BATCH_THRESHOLD) {
-    warn('too many products for one write; purging the lists only', {
+    warn('purge_batch_collapsed', {
+      scope,
       slugs: distinct.length,
       threshold: BATCH_THRESHOLD,
     });
-    return [JSON.stringify({})];
+    return [makePayload(scope, null)];
   }
-  return distinct.map((slug) => JSON.stringify({ slug }));
+  return distinct.map((slug) => makePayload(scope, slug));
 }
-
-// -------------------------------------------------------------------- sending
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-type Attempt = { ok: true } | { ok: false; retryable: boolean; detail: Record<string, unknown> };
+type Attempt =
+  | { ok: true; status: number }
+  | { ok: false; retryable: boolean; detail: Record<string, unknown> };
+
+function requestHeaders(): Record<string, string> {
+  const secret = process.env.REVALIDATE_SECRET?.trim();
+  return secret
+    ? { 'content-type': 'application/json', authorization: `Bearer ${secret}` }
+    : { 'content-type': 'application/json' };
+}
 
 async function attempt(url: string, body: string): Promise<Attempt> {
   let res: Response;
   try {
     res = await (transport ?? fetch)(url, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: requestHeaders(),
       body,
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
   } catch (err: unknown) {
-    // A name, never a message: `err.message` on a fetch failure quotes the URL.
     const name = err instanceof Error ? err.name : typeof err;
     return { ok: false, retryable: true, detail: { error: name } };
   }
-  if (res.ok) return { ok: true };
-  /*
-   * 4xx IS NOT RETRYABLE. The only 4xx this endpoint documents is a 400 for a
-   * malformed slug, and re-sending the same malformed slug produces the same
-   * 400 — a retry there is the storm the brief rules out, not resilience.
-   */
+  if (res.ok) return { ok: true, status: res.status };
   return { ok: false, retryable: res.status >= 500, detail: { status: res.status } };
 }
 
-/**
- * One purge: one attempt, and at most one retry. Never a loop.
- *
- * The retry exists for the transient cases only — a dropped socket, a timeout, a
- * Worker cold-start 5xx — and there is exactly one of them because the cost of
- * giving up is bounded and small: the storefront's own timer revalidates
- * regardless.
- */
-async function send(url: string, body: string, mode: BackgroundMode): Promise<void> {
-  const first = await attempt(url, body);
-  if (first.ok) return info('purged', { body, mode });
+async function send(url: string, payload: PurgePayload, mode: BackgroundMode): Promise<void> {
+  const startedAt = Date.now();
+  const base = {
+    mode,
+    target: url,
+    scope: payload.scope,
+    slug: payload.slug,
+  };
+  const first = await attempt(url, payload.body);
+  if (first.ok) {
+    info('purge_ok', {
+      ...base,
+      status: first.status,
+      attempts: 1,
+      durationMs: Date.now() - startedAt,
+    });
+    return;
+  }
   if (!first.retryable) {
-    warn('the storefront refused a purge', { ...first.detail, body });
+    warn('purge_rejected', {
+      ...base,
+      ...first.detail,
+      attempts: 1,
+      durationMs: Date.now() - startedAt,
+    });
     return;
   }
   await delay(RETRY_DELAY_MS);
-  const second = await attempt(url, body);
-  if (second.ok) return info('purged', { body, mode, attempts: 2 });
-  warn('a purge did not reach the storefront', { ...second.detail, body });
+  const second = await attempt(url, payload.body);
+  if (second.ok) {
+    info('purge_ok', {
+      ...base,
+      status: second.status,
+      attempts: 2,
+      durationMs: Date.now() - startedAt,
+    });
+    return;
+  }
+  warn('purge_failed', {
+    ...base,
+    ...second.detail,
+    attempts: 2,
+    durationMs: Date.now() - startedAt,
+  });
 }
 
 async function purge(
+  scope: RevalidateScope,
   slugs: readonly (string | null | undefined)[],
   mode: BackgroundMode,
 ): Promise<void> {
   const url = endpoint();
   if (!url) return;
-  for (const body of bodiesFor(slugs)) await send(url, body, mode);
+  for (const payload of payloadsFor(scope, slugs)) await send(url, payload, mode);
 }
 
-// ----------------------------------------------------------------- call sites
+export function revalidateScope(
+  scope: RevalidateScope,
+  ...slugs: (string | null | undefined)[]
+): void {
+  background((mode) => purge(scope, slugs, mode));
+}
 
-/**
- * Purge one product's page and the catalogue lists. Returns immediately.
- *
- * Pass every slug the write touched. `null` is fine and means "no page to purge"
- * — the lists are still refreshed.
- */
 export function revalidateProducts(...slugs: (string | null | undefined)[]): void {
-  background((mode) => purge(slugs, mode));
+  background((mode) => purge('catalog', slugs, mode));
 }
 
-/**
- * Purge the catalogue lists only. Returns immediately.
- *
- * For a write that is not scoped to one product: a category created, renamed or
- * deleted, or any batch that touched many rows. ONE call at the end of a batch,
- * never one per row.
- */
 export function revalidateCatalog(): void {
-  background((mode) => purge([], mode));
+  background((mode) => purge('catalog', [], mode));
 }
 
-/**
- * Purge the product with this id, resolving its slug first. Returns immediately.
- *
- * THE READ HAPPENS IN THE BACKGROUND TASK, not on the request path, which is why
- * this takes a `Db` rather than a slug: the variant, price and inventory routes
- * do not have the parent product's slug in hand, and buying it would cost the
- * save an extra Neon round trip for a cache somewhere else's benefit.
- *
- * Safe after the response: the Neon HTTP driver holds no per-request connection
- * state, so the handle is still usable once the route has returned.
- *
- * A read that finds nothing, or fails, still purges the lists — something
- * changed, and the unscoped purge is the correct fallback.
- */
+export function revalidateReviews(...slugs: (string | null | undefined)[]): void {
+  background((mode) => purge('reviews', slugs, mode));
+}
+
+export function revalidateMarketing(): void {
+  background((mode) => purge('marketing', [], mode));
+}
+
+export function revalidateAddOns(...slugs: (string | null | undefined)[]): void {
+  background((mode) => purge('add-ons', slugs, mode));
+}
+
+export function revalidateBlog(...slugs: (string | null | undefined)[]): void {
+  background((mode) => purge('blog', slugs, mode));
+}
+
 export function revalidateProductById(db: Db, productId: string): void {
-  background(async (mode) => purge([await slugOf(db, productId)], mode));
+  background(async (mode) => purge('catalog', [await slugOf(db, productId)], mode));
 }
 
-/** As `revalidateProductById`, for a route that only knows the variant. */
 export function revalidateVariantProduct(db: Db, variantId: string): void {
-  background(async (mode) => purge([await slugOfVariantProduct(db, variantId)], mode));
+  background(async (mode) => purge('catalog', [await slugOfVariantProduct(db, variantId)], mode));
 }
 
 // ------------------------------------------------------------------- lookups
