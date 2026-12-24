@@ -125,6 +125,18 @@ export interface StatsQuery {
   now: number;
   threshold?: number;
   /**
+   * Scopes the LOW-STOCK READ ONLY, and is handed straight to `listInventory` so
+   * it goes through the same `categoryFilter` as the restocking screen — one PLA
+   * tile and one PLA table cannot disagree about which spools are PLA.
+   *
+   * IT DELIBERATELY DOES NOT SCOPE THE ORDER READS. `ordersByStatus`, `revenue`
+   * and `latestOrders` stay whole-store, because an order spans categories and
+   * splitting its delivery, VAT and refunds across them is the pro-rata allocation
+   * `analytics.ts` owns — not something to improvise inside a dashboard tile. The
+   * client labels these tiles as store-wide instead of pretending.
+   */
+  category?: string;
+  /**
    * Which era the tiles count. REQUIRED, for the reason `listAllOrders` gives:
    * the Home tiles are the numbers an operator quotes, and a default that quietly
    * chose the archive would put a year of pre-launch orders behind a tile labelled
@@ -351,6 +363,7 @@ export async function shopStats(db: Db, q: StatsQuery): Promise<ShopStats> {
     listInventory(db, {
       belowOnly: true,
       threshold: lowStockThreshold,
+      category: q.category,
       limit: LOW_STOCK_PREVIEW,
     }),
     emailBacklog(db),

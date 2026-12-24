@@ -205,3 +205,85 @@ export async function listInventory(db: Db, q: InventoryQuery): Promise<Inventor
     nextCursor: more && last ? encodeCursor(SORT_KEY, [last.available], last.variantId) : null,
   };
 }
+
+/**
+ * Stock summed by category, over the WHOLE catalogue.
+ *
+ * THIS ANSWERS A DIFFERENT QUESTION FROM `listInventory`, and confusing the two
+ * is how an operator orders restock against a number that was never a total.
+ * Summing the loaded page and labelling it per category reports the first 25
+ * variants as though they were the shop — a category with forty units on page
+ * three reads as having none. So the grouping happens in the statement, under the
+ * same `p.deleted_at IS NULL` rule the list uses, and every row is a whole
+ * category rather than whatever was in hand.
+ *
+ * THE FOLD AND THE SPELLING COME FROM THE SAME PLACES AS THE LIST. Categories are
+ * grouped on `lower()`, exactly as `categoryFilter` matches them, so "PLA" and
+ * "pla" are one row here and one row on the product list; the name shown is the
+ * managed `shop_categories` spelling where one exists, which is the only thing
+ * that list is for. `shop_categories_name_lower_uq` makes that join at-most-one
+ * per folded name, so the grouping cannot fan out.
+ *
+ * UNCATEGORISED IS A ROW, NOT AN ABSENCE. `''` is what the column has always
+ * held for it, and it sorts last on purpose: it is the bucket an operator is
+ * trying to empty, not the one they read first.
+ */
+export interface InventoryCategoryRow {
+  /** `lower(category)`. `''` is the uncategorised bucket. */
+  key: string;
+  /** The managed name, or the spelling the products carry when unmanaged. */
+  name: string;
+  variants: number;
+  onHand: number;
+  reserved: number;
+  /** `onHand - reserved`, summed across the category. */
+  available: number;
+  /** Variants below zero — sold past stock because backorder allows it. */
+  oversold: number;
+  /** Variants at or under the low-stock threshold. */
+  lowStock: number;
+}
+
+export async function inventoryByCategory(
+  db: Db,
+  q: { threshold?: number } = {},
+): Promise<InventoryCategoryRow[]> {
+  const threshold = q.threshold ?? DEFAULT_LOW_STOCK_THRESHOLD;
+  /* Validated here and not only at the route, for the reason `listInventory`
+   * gives: a NaN reaching the driver becomes `available <= NULL`, which matches
+   * nothing and is reported as a shop with no low stock at all. */
+  if (!Number.isInteger(threshold)) throw new BadRequestError('threshold');
+
+  const res = await db.execute(sql`
+    SELECT lower(p.category)                                        AS key,
+           coalesce(max(sc.name), max(nullif(p.category, '')), '') AS name,
+           count(*)::int                                            AS variants,
+           sum(i.on_hand)::bigint                                   AS on_hand,
+           sum(i.reserved)::bigint                                  AS reserved,
+           count(*) FILTER (WHERE ${AVAILABLE} < 0)::int            AS oversold,
+           count(*) FILTER (WHERE ${AVAILABLE} <= ${threshold})::int AS low_stock
+      FROM shop_inventory i
+      JOIN shop_variants v ON v.id = i.variant_id
+      JOIN shop_products p ON p.id = v.product_id
+      LEFT JOIN shop_categories sc ON lower(sc.name) = lower(p.category)
+     WHERE p.deleted_at IS NULL
+     GROUP BY lower(p.category)
+     ORDER BY (lower(p.category) = '') ASC, lower(p.category) ASC`);
+
+  return res.rows.map((row) => {
+    const onHand = Number(row.on_hand);
+    const reserved = Number(row.reserved);
+    return {
+      key: String(row.key ?? ''),
+      name: String(row.name ?? ''),
+      variants: Number(row.variants),
+      onHand,
+      reserved,
+      /* Derived here rather than summed in the SELECT, because `available` is not
+       * a column and this file's whole rule is that it never becomes one. */
+      available: onHand - reserved,
+      oversold: Number(row.oversold),
+      lowStock: Number(row.low_stock),
+    };
+  });
+}
