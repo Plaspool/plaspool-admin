@@ -44,6 +44,8 @@ const RULES: readonly Rule[] = [
   // ── the shop admin surface, specific slices first ─────────────────────────
   { prefix: '/api/shop/admin/orders', domain: 'orders' },
   { prefix: '/api/shop/admin/fulfillments', domain: 'orders' },
+  { prefix: '/api/shop/admin/shipping-matches', domain: 'orders' },
+  { prefix: '/api/shop/admin/shipment-groups', domain: 'orders' },
   { prefix: '/api/shop/admin/emails', domain: 'orders' },
   { prefix: '/api/shop/admin/customers', domain: 'customers' },
   { prefix: '/api/shop/admin/stats', domain: 'analytics' },

@@ -622,15 +622,17 @@ export function Checkbox({
   hint,
   checked,
   onChange,
+  disabled = false,
 }: {
   label: ReactNode;
   hint?: ReactNode;
   checked: boolean;
   onChange: (next: boolean) => void;
+  disabled?: boolean;
 }) {
   return (
-    <label className="check">
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+    <label className="check" style={disabled ? { cursor: 'not-allowed', opacity: 0.55 } : undefined}>
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
       <span>
         <span>{label}</span>
         {hint ? <span className="field__hint" style={{ display: 'block' }}>{hint}</span> : null}

@@ -48,7 +48,7 @@ export const COURIER_COPY = {
     webhookNotReady: (p: 'fez' | 'terminal') =>
       `Bookings will work, but ${p === 'fez' ? 'Fez' : 'Terminal'} cannot send status updates until ${PROVIDER_WEBHOOK_ENV[p]} is set on this server.`,
     shipFromTitle: 'Ship-from address',
-    shipFromHint: "Where the courier collects parcels. Terminal Africa needs it. Fez can price without it, using your Fez account address — but until you fill in the state, Fez won't tell shoppers how long delivery takes.",
+    shipFromHint: "PlaSpool is the sender on every label and packing slip. Enter the warehouse address and company contact details the courier should use — never a staff member’s personal details.",
     packagingTitle: 'Packaging',
     packagingHint: 'The box Terminal quotes against. Change it if your parcels are usually a different size.',
     webhooksTitle: 'Courier updates',
@@ -176,6 +176,9 @@ export const COURIER_COPY = {
        difference spelled out. */
     labelPdf: 'Label',
     slipPdf: 'Packing slip',
+    combinedLabelPdf: 'Combined label',
+    combinedSlipPdf: 'Combined packing slip',
+    ungroup: 'Ungroup shipment',
     refresh: 'Refresh status',
     cancelCourier: 'Cancel courier',
     /* The two toasts the parcel row raises, in the same shape as its existing
@@ -206,6 +209,9 @@ export const COURIER_COPY = {
   },
   dialog: {
     title: (label: string, index: number) => `Book Parcel ${index} with ${label}`,
+    combinedTitle: (label: string, index: number) => `Book combined Parcel ${index} with ${label}`,
+    combinedNotice: (orders: string[]) =>
+      `One booking covers ${orders.join(', ')}. Each order keeps its own payment, emails and tracking.`,
     quoting: 'Asking the courier for a price…',
     weightsTitle: 'Weights first',
     weightsBlocking: 'Terminal Africa needs a weight for every item in this parcel. Set them here — they are saved on the product.',

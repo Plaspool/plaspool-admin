@@ -90,6 +90,12 @@ export function describeCourierError(cause: unknown, providerLabel: string): str
          not then record. */
       case 'already_shipped':
         return D.alreadyShipped;
+      case 'courier_booked_cancel_first':
+        return 'Cancel the live courier booking before ungrouping this shipment.';
+      case 'ungroup_refused':
+        return 'This shipment can no longer be ungrouped. Reload to see its current status.';
+      case 'group_conflict':
+        return 'This parcel belongs to a different combined shipment.';
       case 'provider_manual':
         return D.manual;
       /* A 403 from the variants PATCH behind the weights step: this dialog is
@@ -473,8 +479,17 @@ export function CourierDialog({
   })();
 
   return (
-    <Modal title={D.title(providerLabel, index)} onClose={onClose} footer={footer}>
+    <Modal
+      title={parcel.shipmentGroup ? D.combinedTitle(providerLabel, index) : D.title(providerLabel, index)}
+      onClose={onClose}
+      footer={footer}
+    >
       <div className="stack">
+        {parcel.shipmentGroup ? (
+          <Banner tone="info" title="Combined shipment">
+            {D.combinedNotice(parcel.shipmentGroup.orderNumbers)}
+          </Banner>
+        ) : null}
         <p className="muted" style={{ fontSize: 'var(--t-sm)', margin: 0 }}>
           {D.recipient}: {String((order.shippingAddress as { name?: unknown }).name ?? order.email)}{' '}
           · {shortAddress(order.shippingAddress)}

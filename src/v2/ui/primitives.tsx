@@ -1,4 +1,4 @@
-import type { ReactNode, ButtonHTMLAttributes } from 'react';
+import type { ReactNode, AnchorHTMLAttributes, ButtonHTMLAttributes } from 'react';
 import { Link } from 'react-router-dom';
 import { CircleAlert, Info, Star } from 'lucide-react';
 
@@ -81,6 +81,30 @@ export function ButtonLink({
     <Link to={to} className={classes(tone, size, iconOnly, false)} {...rest}>
       {children}
     </Link>
+  );
+}
+
+/** The same button surface for a document or courier URL that must open in a
+ *  new tab. A real anchor keeps middle-click and “open in new tab” working. */
+export function ExternalButtonLink({
+  href,
+  tone = 'default',
+  size = 'md',
+  iconOnly = false,
+  children,
+  className,
+  ...rest
+}: Omit<ButtonBase, 'busy'> & AnchorHTMLAttributes<HTMLAnchorElement>) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      className={[classes(tone, size, iconOnly, false), className].filter(Boolean).join(' ')}
+      {...rest}
+    >
+      {children}
+    </a>
   );
 }
 

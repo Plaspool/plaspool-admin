@@ -70,7 +70,9 @@ export type OrderTimelineType =
   | 'cancelled' | 'refunded' | 'refund_failed'
   | 'courier_booked' | 'courier_update' | 'courier_cancelled'
   /** A manual order was edited (migration 1110). */
-  | 'edited';
+  | 'edited'
+  /** Orders were combined into, or removed from, one physical shipment (1440). */
+  | 'shipment_grouped' | 'shipment_ungrouped';
 
 /**
  * Where an order came from (migration 1110): the online checkout, or recorded
@@ -1036,6 +1038,10 @@ interface Transition<A> {
   guard: SQL;
   set(read: OrderRead, arg: A, now: number): SQL;
   effects(read: OrderRead, arg: A, now: number): Effects;
+  /** CTEs that must lock/validate rows before the order CAS runs. */
+  prepare?: (read: OrderRead, arg: A, now: number) => SQL[];
+  /** CTEs that may write only after the order CAS produced `upd`. */
+  cleanup?: (read: OrderRead, arg: A, now: number) => SQL[];
 }
 
 /** Optional: the outbox row whose consumption this transition records atomically. */
@@ -1090,10 +1096,11 @@ async function transition<A>(
      * does not do, which is the opposite of what a statement should say. A
      * transition with no email simply has no `mail` CTE.
      *
-     * What does NOT change is that every arm present selects `FROM upd`, so a CAS
-     * that matches nothing writes none of them.
+     * `prepare` CTEs only lock and validate; every writing arm selects `FROM upd`,
+     * so a CAS that matches nothing writes none of them.
      */
     const ctes: SQL[] = [
+      ...(t.prepare?.(read, arg, now) ?? []),
       sql`upd AS (
         UPDATE shop_orders
            SET ${t.set(read, arg, now)}, revision = revision + 1
@@ -1103,6 +1110,7 @@ async function transition<A>(
            AND ${t.guard}
         RETURNING ${sql.raw(ORDER_COLUMNS.join(', '))}
       )`,
+      ...(t.cleanup?.(read, arg, now) ?? []),
       sql`timeline AS (
         INSERT INTO shop_order_events (id, order_id, type, message, occurred_at, actor_id)
         SELECT ${newId(ID.timeline)}, upd.id, ${effects.timeline.type},
@@ -1344,9 +1352,124 @@ const CANCEL: Transition<{
    * and `paid` (money taken, nothing shipped) are the two real cases.
    */
   holds: (o) => o.status === 'pending' || o.status === 'paid',
-  guard: sql`status IN ('pending', 'paid')`,
+  guard: sql`status IN ('pending', 'paid') AND (SELECT ok FROM cancel_guard)`,
   set: (_read, arg, now) =>
     sql`status = 'cancelled', cancelled_at = ${now}${rememberIntent(arg.intentId)}${withRefundedAmount(arg.refundedAmount)}`,
+  prepare: (read) => [
+    /* Lock the order first, then every affected group and member. The guard is
+     * re-evaluated against these locked rows, so a booking/ship/combine that
+     * commits after the route's friendly precheck still cannot be cancelled
+     * underneath. */
+    sql`cancel_order_lock AS (
+      SELECT id FROM shop_orders WHERE id = ${read.order.id} FOR UPDATE
+    )`,
+    sql`cancel_order_groups AS (
+      SELECT DISTINCT f.shipment_group_id
+        FROM shop_fulfillments f
+        JOIN cancel_order_lock o ON o.id = f.order_id
+       WHERE f.shipment_group_id IS NOT NULL
+    )`,
+    sql`cancel_group_lock AS (
+      SELECT g.* FROM shop_shipment_groups g
+        JOIN cancel_order_groups og ON og.shipment_group_id = g.id
+       ORDER BY g.id FOR UPDATE OF g
+    )`,
+    sql`cancel_members AS (
+      SELECT f.* FROM shop_fulfillments f
+        JOIN cancel_group_lock g ON g.id = f.shipment_group_id
+       ORDER BY f.id FOR UPDATE OF f
+    )`,
+    sql`cancel_guard AS (
+      SELECT NOT EXISTS (SELECT 1 FROM cancel_group_lock)
+          OR NOT EXISTS (
+            SELECT 1 FROM cancel_members m
+             WHERE m.status <> 'pending'
+                OR (m.provider_ref IS NOT NULL
+                    AND m.courier_state NOT IN ('draft', 'cancelled', 'failed', 'returned'))
+          ) AS ok
+    )`,
+  ],
+  cleanup: (read, arg, now) => [
+    /* Cancelling the order also cancels its still-pending grouped parcels. The
+     * release trigger gives each order line's fulfilled_qty back in this same
+     * statement; detached rows cannot be picked up by later group fan-out. */
+    sql`cancelled_grouped AS (
+      UPDATE shop_fulfillments f
+         SET status = 'cancelled', shipment_group_id = NULL,
+             provider = NULL, provider_ref = NULL, provider_status = NULL,
+             courier_state = NULL,
+             carrier = CASE WHEN f.provider_ref IS NULL THEN f.carrier ELSE NULL END,
+             tracking_number = CASE WHEN f.provider_ref IS NULL THEN f.tracking_number ELSE NULL END,
+             tracking_url = CASE WHEN f.provider_ref IS NULL THEN f.tracking_url ELSE NULL END,
+             label_url = CASE WHEN f.provider_ref IS NULL THEN f.label_url ELSE NULL END,
+             provider_cost_minor = NULL, provider_synced_at = NULL,
+             provider_last_error = NULL, revision = f.revision + 1
+        FROM cancel_members m, cancel_guard v, upd u
+       WHERE f.id = m.id AND m.order_id = ${read.order.id} AND v.ok
+      RETURNING f.id, f.order_id
+    )`,
+    sql`cancelled_grouped_timeline AS (
+      INSERT INTO shop_order_events (id, order_id, type, message, occurred_at, actor_id)
+      SELECT 'oev_' || replace(gen_random_uuid()::text, '-', ''), c.order_id,
+             'fulfillment_cancelled', 'Fulfillment cancelled', ${now}, ${arg.actorId}::text
+        FROM cancelled_grouped c
+      RETURNING 1
+    )`,
+    sql`cancel_standing AS (
+      SELECT m.shipment_group_id,
+             count(*) FILTER (WHERE m.order_id <> ${read.order.id} AND m.status <> 'cancelled') AS n
+        FROM cancel_members m
+       GROUP BY m.shipment_group_id
+      HAVING EXISTS (
+        SELECT 1 FROM cancelled_grouped c
+        JOIN cancel_members cm ON cm.id = c.id
+         WHERE cm.shipment_group_id = m.shipment_group_id
+      )
+    )`,
+    /* Every surviving sibling loses the old provider draft/booking because the
+     * physical box changed. A sole survivor is also detached; groups with two or
+     * more survivors stay combined and get a revision bump. */
+    sql`cancel_remaining AS (
+      UPDATE shop_fulfillments f
+         SET shipment_group_id = CASE WHEN s.n <= 1 THEN NULL ELSE f.shipment_group_id END,
+             provider = NULL, provider_ref = NULL, provider_status = NULL,
+             courier_state = NULL,
+             carrier = CASE WHEN f.provider_ref IS NULL THEN f.carrier ELSE NULL END,
+             tracking_number = CASE WHEN f.provider_ref IS NULL THEN f.tracking_number ELSE NULL END,
+             tracking_url = CASE WHEN f.provider_ref IS NULL THEN f.tracking_url ELSE NULL END,
+             label_url = CASE WHEN f.provider_ref IS NULL THEN f.label_url ELSE NULL END,
+             provider_cost_minor = NULL, provider_synced_at = NULL,
+             provider_last_error = NULL, revision = f.revision + 1
+        FROM cancel_members m, cancel_standing s
+       WHERE f.id = m.id AND m.order_id <> ${read.order.id}
+         AND s.shipment_group_id = m.shipment_group_id
+      RETURNING f.id, f.order_id, f.shipment_group_id
+    )`,
+    sql`cancel_remaining_done AS (
+      SELECT count(*) AS done FROM cancel_remaining
+    )`,
+    sql`cancel_group_bumped AS (
+      UPDATE shop_shipment_groups g
+         SET revision = g.revision + 1, provider_cost_minor = NULL
+        FROM cancel_standing s
+       WHERE g.id = s.shipment_group_id AND s.n >= 2
+      RETURNING g.id
+    )`,
+    sql`cancel_dissolved AS (
+      DELETE FROM shop_shipment_groups g
+        USING cancel_standing s, cancel_remaining_done d
+       WHERE g.id = s.shipment_group_id AND s.n <= 1 AND d.done >= 0
+      RETURNING g.id
+    )`,
+    sql`cancel_ungroup_timeline AS (
+      INSERT INTO shop_order_events (id, order_id, type, message, occurred_at, actor_id)
+      SELECT 'oev_' || replace(gen_random_uuid()::text, '-', ''), r.order_id,
+             'shipment_ungrouped', 'Removed from combined shipment', ${now}, ${arg.actorId}::text
+        FROM cancel_remaining r
+       WHERE r.shipment_group_id IS NULL
+      RETURNING 1
+    )`,
+  ],
   effects: (read, arg, now) => ({
     timeline: {
       type: arg.reason === 'payment_failed' ? 'payment_failed' : 'cancelled',

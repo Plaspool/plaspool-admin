@@ -35,6 +35,7 @@ import * as qrModule from 'qrcode-generator'
 import type { Db } from '../../db/client'
 import { BRAND } from '../../mail/brand'
 import { listFulfillments, readFulfillment } from '../orders/repo/fulfillments'
+import { listShipmentGroupMembers } from '../orders/repo/shipment-groups'
 import { readOrder } from '../orders/repo/orders'
 import { orderUrl, storefrontOrigin } from '../storefront-url'
 import type { Fulfillment } from '../orders/repo/fulfillments'
@@ -43,7 +44,8 @@ import type { ResolvedLogisticsDeps } from './deps'
 import { PROVIDER_LABEL } from './port'
 import type { ParcelInput } from './port'
 import { getLogisticsSettings } from './repo'
-import { accessLinkFor, buildParcelInput } from './service'
+import { accessLinkFor, buildGroupParcelInput, buildParcelInput } from './service'
+import { supportEmail } from '../orders/mailer'
 import { code128, modules } from './barcode'
 import { totalGrams } from './weights'
 
@@ -399,6 +401,8 @@ interface ParcelContext {
   unweighed: boolean
   parcelNo: number
   parcelCount: number
+  /** Present only for a combined parcel; every order remains financially separate. */
+  groupOrders?: OrderRead[]
 }
 
 /**
@@ -427,6 +431,28 @@ async function parcelContext(
   if (!order) return null
 
   const settings = await getLogisticsSettings(db)
+  if (f.shipmentGroupId) {
+    const groupMembers = await listShipmentGroupMembers(db, f.shipmentGroupId)
+    const seenOrders = new Set<string>()
+    const groupOrders = (await Promise.all(groupMembers.map((member) => readOrder(db, member.orderId))))
+      .filter((order): order is OrderRead => order !== null)
+      .filter((order) => {
+        if (seenOrders.has(order.order.id)) return false
+        seenOrders.add(order.order.id)
+        return true
+      })
+    const { input, missing } = await buildGroupParcelInput(db, deps, groupMembers, settings)
+    return {
+      f,
+      order,
+      input,
+      unweighed: missing.length > 0,
+      parcelNo: 1,
+      parcelCount: 1,
+      groupOrders,
+    }
+  }
+
   const siblings = await listFulfillments(db, f.orderId)
   const { input, missing } = await buildParcelInput(db, deps, order, f, settings)
 
@@ -541,9 +567,13 @@ async function renderLabel(ctx: ParcelContext, logo: Uint8Array | null, now: num
   if (phone) s.text(phone, { top: top + BODY + address.length * mm(4.4), size: mm(3.4), x: L + mm(2.5) })
   top += TO_H + mm(3)
 
-  /* --- ship from --- */
+  /* --- ship from ---
+   * COMPANY ONLY. `ship_from` is operational address data, but its name/phone/email
+   * may have been a staff member's before migration 1440. The label never prints
+   * those personal fields: PlaSpool plus the warehouse and the public support
+   * address are the only sender details a parcel may carry. */
   const origin = from
-    ? `${from.name} · ${[from.line1, from.city].filter(Boolean).join(', ')}`
+    ? `${SHOP} · ${[from.line1, from.city].filter(Boolean).join(', ')}`
     : `${SHOP} · ${shopHost()}`
   const fromLines = wrap(s, origin, { size: mm(3), font: 'regular', width: R - L - mm(5) })
   const FROM_H = mm(4.4) + fromLines.length * mm(3.9) + mm(1.5)
@@ -577,19 +607,24 @@ async function renderLabel(ctx: ParcelContext, logo: Uint8Array | null, now: num
     s.text('TRACK', { top: top + QR + mm(0.6), size: mm(2), font: 'bold', colour: BRAND.ink4, x: L, spacing: mm(0.5) })
   }
   const grams = totalGrams(ctx.input.items)
+  const currency = ctx.groupOrders?.[0]?.order.currency ?? order.currency
+  const itemCount = ctx.input.items.reduce((sum, item) => sum + item.qty, 0)
   const rows: [string, string][] = [
-    ['ORDER', order.orderNumber],
-    ['PARCEL', `${ctx.parcelNo} OF ${ctx.parcelCount}`],
+    ['ORDER', ctx.input.orderNumber],
+    ['PARCEL', ctx.groupOrders ? `COMBINED · ${ctx.groupOrders.length} ORDERS` : `${ctx.parcelNo} OF ${ctx.parcelCount}`],
+    ['ITEMS', String(itemCount)],
     ['WEIGHT', ctx.unweighed ? 'Not weighed' : `${(grams / 1000).toFixed(2)} kg`],
     ['BOX', `${packaging.lengthCm} × ${packaging.widthCm} × ${packaging.heightCm} cm`],
-    ['VALUE', amount(ctx.input.valueMinor, order.currency)],
+    ['VALUE', amount(ctx.input.valueMinor, currency)],
   ]
   const gridL = L + (link ? QR + mm(4) : 0)
   const pitch = Math.min(mm(6), (LABEL_H - mm(9) - top) / rows.length)
   rows.forEach(([label, value], index) => {
     const rowTop = top + index * pitch
     s.text(label, { top: rowTop, size: mm(2.1), font: 'bold', colour: BRAND.ink4, x: gridL, spacing: mm(0.45) })
-    s.text(value, { top: rowTop + mm(2.6), size: mm(3.2), font: 'bold', x: gridL })
+    s.text(clip(s, value, { size: mm(3.2), font: 'bold', width: R - gridL }), {
+      top: rowTop + mm(2.6), size: mm(3.2), font: 'bold', x: gridL,
+    })
   })
 
   /* --- footer --- */
@@ -649,6 +684,11 @@ async function renderSlip(ctx: ParcelContext, logo: Uint8Array | null, now: numb
   const L = M
   const R = SLIP_W - M
   const order = ctx.order.order
+  const orders = ctx.groupOrders ?? [ctx.order]
+  const currency = orders[0]?.order.currency ?? order.currency
+  const orderLabel = ctx.groupOrders
+    ? `Orders ${orders.map((entry) => entry.order.orderNumber).join(', ')}`
+    : `Order ${order.orderNumber}`
   const { to, items, packaging } = ctx.input
 
   /* One sheet, with the furniture every page repeats. */
@@ -675,14 +715,21 @@ async function renderSlip(ctx: ParcelContext, logo: Uint8Array | null, now: numb
     const foot = (rightHand: string) => {
       s.rule(SLIP_H - mm(11), L, R, BRAND.rule, 0.5)
       s.text(`${shopHost()} · printed ${day(now)}`, { top: SLIP_H - mm(11) + mm(2), size: mm(2.6), colour: BRAND.ink4, x: L })
-      s.text(rightHand, { top: SLIP_H - mm(11) + mm(2), size: mm(2.6), colour: BRAND.ink4, align: 'right' })
+      s.text(clip(s, rightHand, { size: mm(2.6), font: 'regular', width: (R - L) * 0.55 }), {
+        top: SLIP_H - mm(11) + mm(2), size: mm(2.6), colour: BRAND.ink4, align: 'right',
+      })
     }
     return { s, top: BAND + mm(8), foot }
   }
 
   let { s, top, foot } = open(true)
-  s.text(`Order ${order.orderNumber}`, { top, size: mm(6), font: 'bold', x: L })
-  s.text(`${day(order.placedAt)} · ${carrierName(ctx)}`, { top: top + mm(6.5), size: mm(3.2), colour: BRAND.ink3, x: L })
+  s.text(ctx.groupOrders ? 'Combined Shipment' : `Order ${order.orderNumber}`, { top, size: mm(6), font: 'bold', x: L })
+  const subtitle = ctx.groupOrders
+    ? `${orderLabel} · ${day(order.placedAt)} · ${carrierName(ctx)}`
+    : `${day(order.placedAt)} · ${carrierName(ctx)}`
+  s.text(clip(s, subtitle, { size: mm(3.2), font: 'regular', width: R - L }), {
+    top: top + mm(6.5), size: mm(3.2), colour: BRAND.ink3, x: L,
+  })
   if (ctx.f.trackingNumber) {
     flush(s, `Tracking ${ctx.f.trackingNumber}`, { top: top + mm(1.5), size: mm(3.2), colour: BRAND.ink3, edge: R })
   }
@@ -701,7 +748,16 @@ async function renderSlip(ctx: ParcelContext, logo: Uint8Array | null, now: numb
     ].filter((line) => line !== '')
   const from = ctx.input.from
   const toLines = lines(to)
-  const fromLines = from ? lines(from) : [SHOP, shopHost()]
+  /* COMPANY ONLY, like the label: the warehouse address is operational data,
+     but a staff member's name, phone or mailbox must never reach a customer. */
+  const fromLines = from
+    ? [
+        SHOP,
+        parts(from.line1, from.line2).join(', '),
+        parts(from.postalCode, from.city, from.region, from.countryCode).join(', '),
+        `${supportEmail()} · ${shopHost()}`,
+      ].filter((line) => line !== '')
+    : [SHOP, `${supportEmail()} · ${shopHost()}`]
 
   const half = (R - L - mm(8)) / 2
   const column = (x: number, width: number, heading: string, body: string[], fill: string | null) => {
@@ -744,27 +800,29 @@ async function renderSlip(ctx: ParcelContext, logo: Uint8Array | null, now: numb
   const X = { title: L + COL.no, qty: L + COL.no + titleW + COL.qty, unit: L + COL.no + titleW + COL.qty + COL.unit, total: R }
 
   const byLine = new Map(items.map((item) => [item.orderLineId, item]))
-  const rows: SlipRow[] = ctx.order.lines
-    .filter((line) => byLine.has(line.id))
-    .sort((a, b) => a.lineNo - b.lineNo)
-    .map((line) => {
+  const rows: SlipRow[] = []
+  for (const source of orders) {
+    for (const line of source.lines.filter((entry) => byLine.has(entry.id)).sort((a, b) => a.lineNo - b.lineNo)) {
       const item = byLine.get(line.id)!
-      return {
+      rows.push({
         /* Storage keeps `lineNo` as the array index, so a slip that opens at 0 reads
-           as though a line went missing ahead of it. */
-        lineNo: line.lineNo + 1,
+           as though a line went missing ahead of it. Combined slips number the
+           whole box continuously instead of restarting for each order. */
+        lineNo: ctx.groupOrders ? rows.length + 1 : line.lineNo + 1,
         title: wrap(s, line.title, { size: mm(3.4), font: 'regular', width: titleW }),
         meta: parts(
           line.sku,
           Object.entries(line.optionValues ?? {})
             .map(([key, value]) => `${key}: ${value}`)
             .join(' · '),
+          ctx.groupOrders ? `Order ${source.order.orderNumber}` : '',
         ).join(' · '),
         qty: item.qty,
-        unit: amount(line.unitAmount, order.currency),
-        total: amount(item.unitMinor * item.qty, order.currency),
-      }
-    })
+        unit: amount(line.unitAmount, currency),
+        total: amount(item.unitMinor * item.qty, currency),
+      })
+    }
+  }
 
   const HEAD_H = mm(7)
   const heading = () => {
@@ -786,7 +844,7 @@ async function renderSlip(ctx: ParcelContext, logo: Uint8Array | null, now: numb
   for (const [index, row] of rows.entries()) {
     const rowH = Math.max(mm(8), row.title.length * mm(4.2) + (row.meta ? mm(3.6) : 0) + mm(3))
     if (top + rowH > BOTTOM) {
-      foot(`Lines continue overleaf · order ${order.orderNumber}`)
+      foot(`Lines continue overleaf · ${orderLabel}`)
       ;({ s, top, foot } = open(false))
       heading()
     }
@@ -812,38 +870,45 @@ async function renderSlip(ctx: ParcelContext, logo: Uint8Array | null, now: numb
   s.rule(top, L, R, BRAND.ink, 0.8)
   top += mm(4)
 
-  /* --- totals: the order's frozen figures, not this parcel's --- */
-  const totals: [string, number][] = [['Subtotal', order.subtotal], ['Shipping', order.shippingTotal]]
-  if (order.addOnTotal > 0) totals.push(['Add-ons', order.addOnTotal])
-  if (order.taxTotal > 0) totals.push(['Tax', order.taxTotal])
-  if (order.refundedTotal > 0) totals.push(['Refunded', -order.refundedTotal])
+  /* --- totals: each order's frozen figures, never this parcel's --- */
+  const totals: [string, number][] = ctx.groupOrders
+    ? orders.map((entry) => [`Order ${entry.order.orderNumber}`, entry.order.grandTotal])
+    : [['Subtotal', order.subtotal], ['Shipping', order.shippingTotal]]
+  if (!ctx.groupOrders) {
+    if (order.addOnTotal > 0) totals.push(['Add-ons', order.addOnTotal])
+    if (order.taxTotal > 0) totals.push(['Tax', order.taxTotal])
+    if (order.refundedTotal > 0) totals.push(['Refunded', -order.refundedTotal])
+  }
   const totalW = mm(74)
   for (const [label, minor] of totals) {
     if (top > BOTTOM) {
-      foot(`Order total continues overleaf · order ${order.orderNumber}`)
+      foot(`Order total continues overleaf · ${orderLabel}`)
       ;({ s, top, foot } = open(false))
     }
     s.text(label, { top, size: mm(3.2), colour: BRAND.ink3, x: R - totalW })
-    s.text(amount(minor, order.currency), { top, size: mm(3.2), colour: BRAND.ink2, align: 'right' })
+    s.text(amount(minor, currency), { top, size: mm(3.2), colour: BRAND.ink2, align: 'right' })
     top += mm(5)
   }
   s.rule(top, R - totalW, R, BRAND.ink, 0.8)
   top += mm(2.5)
-  s.text('Order total', { top, size: mm(4), font: 'bold', x: R - totalW })
-  s.text(amount(order.grandTotal, order.currency), { top, size: mm(4), font: 'bold', align: 'right' })
+  const grandTotal = ctx.groupOrders
+    ? orders.reduce((sum, entry) => sum + entry.order.grandTotal, 0)
+    : order.grandTotal
+  s.text(ctx.groupOrders ? 'Combined total' : 'Order total', { top, size: mm(4), font: 'bold', x: R - totalW })
+  s.text(amount(grandTotal, currency), { top, size: mm(4), font: 'bold', align: 'right' })
   top += mm(10)
 
   /* --- what is actually in this box --- */
   if (top > BOTTOM - mm(16)) {
-    foot(`Order ${order.orderNumber}`)
+    foot(orderLabel)
     ;({ s, top, foot } = open(false))
   }
   s.text('THIS PARCEL', { top, size: mm(2.4), font: 'bold', colour: BRAND.accent, x: L, spacing: mm(0.5) })
   const grams = totalGrams(items)
   const boxLines = [
     `${packaging.name} · ${packaging.lengthCm} × ${packaging.widthCm} × ${packaging.heightCm} cm`,
-    `Weight ${ctx.unweighed ? 'not weighed' : `${(grams / 1000).toFixed(2)} kg`} · declared value ${amount(ctx.input.valueMinor, order.currency)}`,
-    `Parcel ${ctx.parcelNo} of ${ctx.parcelCount} on this order`,
+    `Weight ${ctx.unweighed ? 'not weighed' : `${(grams / 1000).toFixed(2)} kg`} · declared value ${amount(ctx.input.valueMinor, currency)}`,
+    ctx.groupOrders ? `Combined parcel · ${orders.length} orders` : `Parcel ${ctx.parcelNo} of ${ctx.parcelCount} on this order`,
   ]
   boxLines.forEach((line, index) =>
     s.text(line, { top: top + mm(4.5) + index * mm(4.4), size: mm(3.2), colour: BRAND.ink2, x: L }),
@@ -853,7 +918,7 @@ async function renderSlip(ctx: ParcelContext, logo: Uint8Array | null, now: numb
   const link = traceLink(ctx, now)
   let blockTop = top + mm(4.5) + boxLines.length * mm(4.4) + mm(2)
   if (link && blockTop + mm(26) > SLIP_H - mm(14)) {
-    foot(`Order ${order.orderNumber}`)
+    foot(orderLabel)
     ;({ s, top, foot } = open(false))
     blockTop = top
   }
@@ -872,7 +937,7 @@ async function renderSlip(ctx: ParcelContext, logo: Uint8Array | null, now: numb
       x: L + mm(28),
     })
   }
-  foot(`Order ${order.orderNumber} · parcel ${ctx.parcelNo} of ${ctx.parcelCount}`)
+  foot(`${orderLabel}${ctx.groupOrders ? '' : ` · parcel ${ctx.parcelNo} of ${ctx.parcelCount}`}`)
 
   return await doc.save()
 }
@@ -930,9 +995,12 @@ export async function parcelLabel(
 ): Promise<LabelFile | null> {
   const ctx = await parcelContext(db, deps, fulfillmentId)
   if (!ctx) return null
+  const name = ctx.groupOrders
+    ? `combined-${ctx.input.orderNumber}`
+    : `${ctx.order.order.orderNumber}-p${ctx.parcelNo}`
   return {
     pdf: await renderLabel(ctx, logo, deps.now()),
-    filename: `plaspool-label-${ctx.order.order.orderNumber}-p${ctx.parcelNo}.pdf`,
+    filename: `plaspool-label-${name}.pdf`,
   }
 }
 
@@ -945,8 +1013,11 @@ export async function packingSlip(
 ): Promise<LabelFile | null> {
   const ctx = await parcelContext(db, deps, fulfillmentId)
   if (!ctx) return null
+  const name = ctx.groupOrders
+    ? `combined-${ctx.input.orderNumber}`
+    : `${ctx.order.order.orderNumber}-p${ctx.parcelNo}`
   return {
     pdf: await renderSlip(ctx, logo, deps.now()),
-    filename: `plaspool-slip-${ctx.order.order.orderNumber}-p${ctx.parcelNo}.pdf`,
+    filename: `plaspool-slip-${name}.pdf`,
   }
 }
