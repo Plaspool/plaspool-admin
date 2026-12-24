@@ -441,10 +441,10 @@ export const shopFulfillments = pgTable(
       .on(
         t.provider,
         t.providerRef,
-        sql`CASE
+        sql`(CASE
           WHEN ${t.shipmentGroupId} IS NULL THEN 'fulfillment:' || ${t.id}
           ELSE 'group:' || ${t.shipmentGroupId}
-        END`,
+        END)`,
       )
       .where(sql`${t.providerRef} IS NOT NULL`),
     /**

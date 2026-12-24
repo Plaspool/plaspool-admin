@@ -61,10 +61,10 @@ CREATE UNIQUE INDEX shop_fulfillments_provider_ref_uq
   ON shop_fulfillments (
     provider,
     provider_ref,
-    CASE
+    (CASE
       WHEN shipment_group_id IS NULL THEN 'fulfillment:' || id
       ELSE 'group:' || shipment_group_id
-    END
+    END)
   )
   WHERE provider_ref IS NOT NULL;
 --> statement-breakpoint
