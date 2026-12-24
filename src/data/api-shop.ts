@@ -1967,9 +1967,13 @@ export const shopApi = {
    * exposed because the route takes it and a client that cannot reach a
    * parameter is a parameter that does not exist; the overview leaves it alone.
    *
-   * `category` scopes the LOW-STOCK rows only. The order-derived tiles stay
-   * whole-store whatever is passed here, and the overview says so on the tiles
-   * rather than letting a PLA filter quietly relabel a store-wide sum.
+   * `category` scopes EVERY tile the overview reads — the stock ones and the
+   * order-derived ones alike. An order is in scope when it holds a line of the
+   * category, and its delivery, VAT, discounts and refunds are then split by line
+   * share, which is the allocation the analytics screen already ships rather than a
+   * second rule invented for a dashboard. The categories therefore OVERLAP: a mixed
+   * order is one order under each of them, so no client adds the per-category
+   * figures back into a store total.
    */
   async stats(
     query: { threshold?: number; category?: string } = {},
