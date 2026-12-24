@@ -3,7 +3,7 @@ import { COURIER_COPY, PROVIDER_LABEL, courierStateBadge } from './courier-copy'
 
 describe('courier copy', () => {
   it('names every provider in plain words', () => {
-    expect(PROVIDER_LABEL).toEqual({ manual: 'By hand', fez: 'Fez Delivery', terminal: 'Terminal Africa' });
+    expect(PROVIDER_LABEL).toEqual({ manual: 'By hand', fez: 'Fez Delivery', terminal: 'Terminal Africa', travella: 'Travella' });
   });
   it('maps every courier state to a badge with a plain label', () => {
     const states = ['draft', 'booked', 'picked_up', 'in_transit', 'delivered', 'returned', 'cancelled', 'failed', 'unknown'] as const;

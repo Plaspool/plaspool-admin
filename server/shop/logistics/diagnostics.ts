@@ -5,9 +5,10 @@ import type { Db } from '../../db/client';
 import { supportEmail } from '../orders/mailer';
 import { companyShipFrom, shipFromMissing } from './address';
 import { logisticsEnv } from './config';
+import type { LogisticsEnv } from './config';
 import type { ResolvedLogisticsDeps } from './deps';
 import { newLogisticsId } from './ids';
-import { LogisticsError } from './port';
+import { LogisticsError, NEEDS_SHIP_FROM, PROVIDER_IDS, QUOTE_IS_CHARGED } from './port';
 import type { ParcelInput, ParcelLine, ProviderId, QuoteResult } from './port';
 import { getLogisticsSettings, setTerminalPackagingId } from './repo';
 import { naira } from './service';
@@ -58,7 +59,13 @@ import { naira } from './service';
 
 // ------------------------------------------------------------------- request
 
-const ProviderName = z.enum(['fez', 'terminal']);
+/**
+ * `PROVIDER_IDS` and not a literal list, so the diagnostics bench cannot be
+ * offered a courier the rest of the subsystem has refused to learn about — and
+ * the reverse: a courier added to the union is testable the moment it exists,
+ * which is precisely when a test bench is worth having.
+ */
+const ProviderName = z.enum(PROVIDER_IDS);
 
 /**
  * A discriminated union on `check`, so an unknown check, a missing
@@ -227,14 +234,14 @@ async function quoteCheck(
   if (!adapter) return { refused: 'provider_not_configured', provider };
 
   const settings = await getLogisticsSettings(db);
-  /*
-   * TERMINAL ONLY, exactly as the settings patch refuses it: Fez collects from
-   * an address held in their own portal and prices a state and a weight, so a
-   * Fez quote with nothing saved here is an ordinary question. Terminal quotes
-   * FROM the address we send and refuses the shipment without one, so asking
-   * anyway would spend a round trip to be told what we already knew.
-   */
-  if (provider === 'terminal') {
+  /* WHICH COURIERS QUOTE FROM THE ADDRESS WE SEND, read off the port rather than
+     from a name. Fez collects from an address held in their own portal and prices
+     a state and a weight, so a Fez quote with nothing saved here is an ordinary
+     question. Terminal and Travella both price FROM the ship-from and Travella
+     cannot be told it any other way — its saved pickup profile is empty and
+     `PATCH /pickup-info` is bearer-only — so asking either one anyway would spend
+     a round trip, and a Travella one costs ₦100, to be told what we already knew. */
+  if (NEEDS_SHIP_FROM[provider]) {
     const missing = shipFromMissing(settings.shipFrom);
     if (missing.length > 0) return { refused: 'ship_from_incomplete', missing };
   }
@@ -313,9 +320,15 @@ async function quoteCheck(
     weightKg: quote.weightKg,
     weightGrams,
     note: quote.note,
-    /* Terminal's draft shipment id, which `provider_simulate` is asked for
-       next. Null for Fez, which holds nothing between a price and a booking. */
+    /* What the courier kept from this quote for `book` to convert: Terminal's
+       draft shipment id, or Travella's `QTE-…`. Null for Fez, which holds
+       nothing between a price and a booking. */
     shipmentId: quote.providerRef,
+    /* WHETHER ASKING COST ANYTHING, said in the answer rather than in the
+       button's tooltip. Travella debits ₦100 for a quote that succeeds, so a
+       diagnostic that reads like a free question is also an invoice — and the
+       operator is one click away from asking it again. */
+    charge: QUOTE_IS_CHARGED[provider] ? 'charged' : 'free',
     reference,
     options: quote.options,
   };
@@ -351,6 +364,23 @@ const SELF_TEST_TIMEOUT_MS = 8_000;
 const SECRET_ENV: Record<ProviderId, string> = {
   fez: 'FEZ_SECRET_KEY',
   terminal: 'TERMINAL_SECRET_KEY',
+  travella: 'TRAVELLA_WEBHOOK_SECRET',
+};
+
+/**
+ * ...and WHERE THAT VALUE LIVES once read, which is the half a name cannot cover.
+ *
+ * Travella's is NOT the key that signs its API calls: `GET /webhook` answers
+ * `{ url, configured }` and no secret (measured), so the signing secret only ever
+ * comes out of the bearer-only `PATCH` and has to be pasted from the dashboard.
+ * Folding the three into one ternary is what would have made a third courier read
+ * the second courier's credential — so it is a map over the union, and a new
+ * courier has to say where its secret is before this compiles.
+ */
+const SECRET_OF: Record<ProviderId, (env: LogisticsEnv) => string | null> = {
+  fez: (env) => env.fez?.secretKey ?? null,
+  terminal: (env) => env.terminal?.secretKey ?? null,
+  travella: (env) => env.travella?.webhookSecret ?? null,
 };
 
 /**
@@ -358,23 +388,24 @@ const SECRET_ENV: Record<ProviderId, string> = {
  * door.
  *
  * THE REFERENCE CANNOT MATCH A REAL PARCEL — `DIAG-…`, which is neither a Fez
- * waybill nor a Terminal shipment id — so the expected outcome is a 200
- * `{ok:true,unmatched:true}` and a `verified` row in the webhook log. A
- * reference that COULD match would make a diagnostic move a customer's parcel.
+ * waybill nor a Terminal shipment id nor a Travella `PKG-…` — so the expected
+ * outcome is a 200 `{ok:true,unmatched:true}` and a `verified` row in the webhook
+ * log. A reference that COULD match would make a diagnostic move a customer's
+ * parcel.
+ *
+ * ONE BUILDER PER COURIER IN A `Record<ProviderId, …>`, and the shape is the
+ * point. This used to be `if (provider === 'fez') … ` and then FALL THROUGH to
+ * Terminal's SHA-512 shape, so a third courier's self test would have signed
+ * Fez's concatenation into Terminal's header and reported a failure that meant
+ * nothing. A map cannot fall through.
  */
-function signedSelfTest(
-  provider: ProviderId,
-  secretKey: string,
-  now: number,
-): { reference: string; body: string; headers: Record<string, string> } {
-  const reference = newLogisticsId('DIAG-');
-  if (provider === 'fez') {
+const SELF_TEST_SIG: Record<ProviderId, (reference: string, secretKey: string, now: number) => { body: string; headers: Record<string, string> }> = {
+  fez: (reference, secretKey, now) => {
     /* HMAC-SHA256 over orderNumber + status + timestamp; the timestamp is in
        seconds and must sit inside `FEZ_REPLAY_WINDOW_MS` of the receiver's now. */
     const status = 'Pending Pick-Up';
     const timestamp = String(Math.floor(now / 1000));
     return {
-      reference,
       body: JSON.stringify({ orderNumber: reference, status }),
       headers: {
         'x-signature': createHmac('sha256', secretKey)
@@ -383,20 +414,63 @@ function signedSelfTest(
         'x-timestamp': timestamp,
       },
     };
-  }
-  /* HMAC-SHA512 over the body bytes exactly as sent — re-serialising would
-     change them, which is the failure the receiver's raw-bytes read exists for. */
-  const body = JSON.stringify({
-    event: 'shipment.updated',
-    data: { shipment_id: reference, status: 'in-transit' },
-  });
-  return {
-    reference,
-    body,
-    headers: {
-      'x-terminal-signature': createHmac('sha512', secretKey).update(body).digest('hex'),
-    },
-  };
+  },
+  terminal: (reference, secretKey) => {
+    /* HMAC-SHA512 over the body bytes exactly as sent — re-serialising would
+       change them, which is the failure the receiver's raw-bytes read exists for. */
+    const body = JSON.stringify({
+      event: 'shipment.updated',
+      data: { shipment_id: reference, status: 'in-transit' },
+    });
+    return {
+      body,
+      headers: { 'x-terminal-signature': createHmac('sha512', secretKey).update(body).digest('hex') },
+    };
+  },
+  travella: (reference, secretKey, now) => {
+    const body = JSON.stringify({
+      event: 'package.status_changed',
+      test: true,
+      timestamp: now,
+      data: {
+        packageId: 0,
+        packageCode: reference,
+        merchantReference: reference,
+        status: 'in_transit',
+        cost: 7100,
+        pickupCity: 'Ikeja',
+        deliveryCity: 'Ibadan',
+        updatedAt: new Date(now).toISOString(),
+      },
+    });
+    return {
+      body,
+      headers: {
+        'x-travella-event': 'package.status_changed',
+        /* The `sha256=` prefix is what their docs show on the header.
+
+           WHAT THIS DOES NOT PROVE, and it is worth saying on the check that is
+           meant to prove things: the self test signs in the encoding THIS file
+           picks, so a pass shows our receiver accepts a signature we made — not
+           that Travella makes signatures the same way. Which of the two secret
+           encodings they use is only answerable by a real delivery, which is why
+           `verifyTravellaWebhook` accepts both and the log says which matched. */
+        'x-travella-signature': `sha256=${createHmac('sha256', secretKey).update(body).digest('hex')}`,
+      },
+    };
+  },
+};
+
+function signedSelfTest(
+  provider: ProviderId,
+  secretKey: string,
+  now: number,
+): { reference: string; body: string; headers: Record<string, string> } {
+  const reference = newLogisticsId('DIAG-');
+  /* Each builder signs its own payload, because the ALGORITHM differs per courier
+     (SHA-256 over a concatenation, SHA-512 over bytes, SHA-256 over bytes with a
+     prefix). Shared code after this point could only paper over the difference. */
+  return { reference, ...SELF_TEST_SIG[provider](reference, secretKey, now) };
 }
 
 /**
@@ -423,7 +497,7 @@ async function webhookSelfTest(
   if (!adapter) return { refused: 'provider_not_configured', provider };
 
   const env = logisticsEnv();
-  const secretKey = provider === 'fez' ? (env.fez?.secretKey ?? null) : (env.terminal?.secretKey ?? null);
+  const secretKey = SECRET_OF[provider](env);
   const variable = SECRET_ENV[provider];
   if (!secretKey) {
     /* NAME THE VARIABLE AND CALL NOBODY. Signing with nothing would produce a
