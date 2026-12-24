@@ -1,19 +1,23 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
-import {
-  shopApi,
-  UNCATEGORISED,
-  type InventoryCategoryRow,
-} from '../../data/api-shop';
+import { shopApi, UNCATEGORISED } from '../../data/api-shop';
 import { ForbiddenError } from '../../data/errors';
 import { useAsync } from '../lib/useAsync';
 import { money } from '../lib/format';
-import { AnalyticsBar, AnalyticsMenuItem, PageHeader, useAnalyticsBar, type Metric } from '../ui/Page';
+import {
+  AnalyticsBar,
+  AnalyticsMenuItem,
+  PageHeader,
+  RevealMenuItem,
+  useAnalyticsBar,
+  useRevealPanel,
+  type Metric,
+} from '../ui/Page';
 import { Banner, Button, ButtonLink } from '../ui/primitives';
 import { Card } from '../ui/Card';
-import { Defs, type DefRow } from '../ui/Defs';
-import { SelectField } from '../ui/Field';
+import { CategoryBars, type CategoryBar } from '../ui/CategoryBars';
+import { SearchSelect } from '../ui/SearchSelect';
 import { BoxArt, CouponArt, PageArt, PeopleArt, ReceiptArt, ShelfArt } from '../ui/illustrations';
 
 /**
@@ -34,19 +38,28 @@ import { BoxArt, CouponArt, PageArt, PeopleArt, ReceiptArt, ShelfArt } from '../
  * lift + counter-rotating art + arrow-chip fill on hover. All transform and
  * opacity, all collapsed by prefers-reduced-motion.
  *
- * THE CATEGORY CHOICE SCOPES STOCK EXACTLY AND MONEY NOT AT ALL, AND THE TILES SAY
- * WHICH. `/admin/stats?category=` routes the low-stock read through the same
- * `categoryFilter` the restocking screen uses, so "4 low" under a category cannot
- * be counting a printer (owner, 2026-12-24). The order-derived tiles stay
- * whole-store because an order spans categories — splitting its delivery, VAT and
- * refunds across them is the pro-rata allocation only `Analytics` computes, and
- * relabelling an unallocated sum as a category figure is precisely the failure
- * being fixed. So those tiles are labelled `whole store` while a category is on,
- * and the category money lives one click away on Analytics rather than being
- * invented here.
+ * THE CATEGORY CHOICE SCOPES THE WHOLE PAGE: STOCK EXACTLY, ORDERS AND MONEY BY
+ * THE RULE THE ANALYTICS SCREEN ALREADY SHIPS. `/admin/stats?category=` routes the
+ * low-stock read through the same `categoryFilter` the restocking screen uses, so
+ * "4 low" under a category cannot be counting a printer, and routes the order reads
+ * through the same allocation `Analytics` uses: an order counts under a category
+ * when it holds a line of it, and its delivery, VAT and refunds are split by line
+ * share (owner, 2026-12-24).
+ *
+ * THE CATEGORIES THEREFORE OVERLAP on the order tiles — an order holding a printer
+ * and a spool is one order in each of the two — which is why no screen adds the
+ * per-category figures back into a store total. What this replaced was the honest
+ * dodge: whole-store money under a category label, with a footnote three tiles
+ * away saying so. That is how a printer ended up inside a filament count.
  */
 export default function Home() {
   const [shown, toggle] = useAnalyticsBar('home');
+  /* The breakdown starts CLOSED, the way the bar and Marketing's points history do
+     — Rule 1. It sat between the front door and the six places work happens on
+     every visit, and most visits to Home are to one of those six. Nothing is
+     hidden away: the header picker carries each bucket's available count on its own
+     rows, so the comparison is one tap even with the card shut. */
+  const [splitShown, toggleSplit] = useRevealPanel('home-categories', 'Category breakdown');
   /** `''` is the whole store; anything else is a folded category name. */
   const [category, setCategory] = useState('');
   /* THE 403 IS A SCOPED HOME, NOT A BROKEN ONE. Stats sit in the analytics
@@ -92,7 +105,7 @@ export default function Home() {
   const categoryLabel = !category
     ? ''
     : category === UNCATEGORISED
-      ? 'uncategorised'
+      ? 'Uncategorised'
       : category;
 
   const metrics = useMemo<Metric[]>(() => {
@@ -108,18 +121,16 @@ export default function Home() {
        grand total as "Revenue", so delivery and VAT read as sales (owner,
        2026-09-06). The extras get their own tile rather than vanishing.
 
-       The suffix appears ONLY while a category is chosen, and only on the tiles a
-       category does not narrow. A reader who asked for PLA and still sees an
-       unscoped sum needs the label to say so at the number, not in a footnote
-       three tiles away — that is how a printer ended up inside a spool count. */
-    const store = category ? ' · whole store' : '';
+       NO TILE CARRIES A SCOPE SUFFIX ANY MORE. `/admin/stats?category=` narrows
+       every read on the bar now, so the scope belongs once, on the bar's own line,
+       rather than repeated on six labels where a reader stops parsing them. */
     return [
       {
-        label: `Product sales · 24h${store}`,
+        label: 'Product sales · 24h',
         value: rev ? money(rev.last24h.sales, rev.currency) : '—',
       },
       {
-        label: `Product sales · 7d${store}`,
+        label: 'Product sales · 7d',
         value: rev ? money(rev.last7d.sales, rev.currency) : '—',
         /* Three real points, oldest first — the three windows the endpoint
            actually answers. Not a daily series; not invented. */
@@ -128,12 +139,12 @@ export default function Home() {
           : undefined,
       },
       {
-        label: `Delivery & VAT · 7d${store}`,
+        label: 'Delivery & VAT · 7d',
         value: rev ? money(rev.last7d.delivery + rev.last7d.tax, rev.currency) : '—',
       },
-      { label: `Orders all time${store}`, value: String(orderCount) },
-      { label: `Waiting for payment${store}`, value: String(pending) },
-      { label: `Paid${store}`, value: String(paid) },
+      { label: 'Orders all time', value: String(orderCount) },
+      { label: 'Waiting for payment', value: String(pending) },
+      { label: 'Paid', value: String(paid) },
       {
         label: category ? `Low stock · ${categoryLabel}` : 'Low stock',
         value: `${data.lowStock.length}${data.lowStockMore ? '+' : ''}`,
@@ -141,53 +152,55 @@ export default function Home() {
     ];
   }, [data, category, categoryLabel]);
 
-  /**
-   * Stock per category, store-wide, click to scope the page. The name doubles as
-   * the filter value and is sent as `row.name` — the spelling the catalogue uses —
-   * while `categoryFilter` folds both sides, so this list and the inventory screen
-   * agree on which spools are PLA.
-   */
-  const breakdown: DefRow[] = (byCategory ?? []).map((row) => ({
-    label: (
-      <Button
-        tone="plain"
-        onClick={() => setCategory(category === row.name ? '' : row.name || UNCATEGORISED)}
-        title={
-          category === row.name
-            ? 'Show the whole store again'
-            : `Show the dashboard for ${row.name || 'uncategorised'} stock`
-        }
-      >
-        {row.name || 'Uncategorised'}
-      </Button>
-    ),
-    value: (
-      <span className="num">
-        {row.available} available
-        <span className="muted">
-          {' · '}
-          {row.onHand} in stock · {row.variants} {row.variants === 1 ? 'variant' : 'variants'}
-          {row.lowStock > 0 ? ` · ${row.lowStock} low` : ''}
-        </span>
-      </span>
-    ),
-  }));
+  /** Every available unit in the shop — the denominator the bars are drawn against. */
+  const storeAvailable = useMemo(
+    () => (byCategory ?? []).reduce((n, r) => n + r.available, 0),
+    [byCategory],
+  );
 
-  /** The ruled sum, so the per-category rows can be checked against the whole. */
-  const breakdownTotal: DefRow | null = useMemo(() => {
-    if (!byCategory || byCategory.length === 0) return null;
-    const sum = (pick: (row: InventoryCategoryRow) => number) =>
-      byCategory.reduce((n, r) => n + pick(r), 0);
-    return {
-      total: true,
-      label: `${byCategory.length} ${byCategory.length === 1 ? 'category' : 'categories'}`,
-      value: (
-        <span className="num">
-          {sum((r) => r.available)} available · {sum((r) => r.onHand)} in stock
-        </span>
-      ),
-    };
-  }, [byCategory]);
+  /**
+   * The header's category picker, which is the page's scope control and therefore
+   * sits in the header rather than in a card below the fold.
+   *
+   * Each row carries its own available count, and that is what lets the breakdown
+   * card start closed: the comparison the card existed for is already in the panel,
+   * one tap from the header, without spending a card's height on every visit.
+   *
+   * The name doubles as the filter value and is sent as `row.name` — the spelling
+   * the catalogue uses — while `categoryFilter` folds both sides, so this list and
+   * the inventory screen agree on which spools are PLA.
+   */
+  const categoryOptions = useMemo(
+    () => [
+      { value: '', label: 'Every category', meta: `${storeAvailable} available` },
+      ...(byCategory ?? []).map((row) => ({
+        value: row.name || UNCATEGORISED,
+        label: row.name || 'Uncategorised',
+        meta: `${row.available} available`,
+      })),
+    ],
+    [byCategory, storeAvailable],
+  );
+
+  /**
+   * The card's rows, narrowed to the page. With a category chosen the card answers
+   * one question — how much of the store is this — instead of restating every
+   * bucket the reader has just said they were not interested in.
+   *
+   * It falls back to the whole list when the chosen category has no stock row, so a
+   * filter can never render an empty card: that reads as a broken request rather
+   * than as an answer.
+   */
+  const bars = useMemo<CategoryBar[]>(() => {
+    const rows = scoped && scoped.length > 0 ? scoped : (byCategory ?? []);
+    return rows.map((row) => ({
+      value: row.name || UNCATEGORISED,
+      label: row.name || 'Uncategorised',
+      available: row.available,
+      variants: row.variants,
+      lowStock: row.lowStock,
+    }));
+  }, [scoped, byCategory]);
 
   const orderCount = data ? data.ordersByStatus.reduce((n, r) => n + r.count, 0) : null;
   const lowStock = data ? data.lowStock.length : 0;
@@ -197,22 +210,27 @@ export default function Home() {
     <div className="page">
       <PageHeader
         title="Home"
-        menu={(close) => <AnalyticsMenuItem shown={shown} onToggle={toggle} close={close} />}
+        menu={(close) => (
+          <>
+            <AnalyticsMenuItem shown={shown} onToggle={toggle} close={close} />
+            <RevealMenuItem
+              shown={splitShown}
+              onToggle={toggleSplit}
+              close={close}
+              noun="category breakdown"
+            />
+          </>
+        )}
         actions={
           byCategory && byCategory.length > 1 ? (
-            <SelectField
+            <SearchSelect
               label="Category"
               value={category}
-              onChange={(e) => setCategory(e.target.value)}
-              style={{ minWidth: '11rem' }}
-            >
-              <option value="">Every category</option>
-              {byCategory.map((row) => (
-                <option key={row.key} value={row.name || UNCATEGORISED}>
-                  {row.name || 'Uncategorised'}
-                </option>
-              ))}
-            </SelectField>
+              options={categoryOptions}
+              onChange={setCategory}
+              align="right"
+              style={{ width: '11rem' }}
+            />
           ) : null
         }
       />
@@ -226,7 +244,7 @@ export default function Home() {
           claim numbers exist that never will. */}
       {shown && metrics.length > 0 ? (
         <AnalyticsBar
-          range={category ? `${categoryLabel} stock, whole store money` : 'Store total'}
+          range={category ? `${categoryLabel} only` : 'Store total'}
           metrics={metrics}
         />
       ) : null}
@@ -247,9 +265,9 @@ export default function Home() {
         </Banner>
       ) : null}
 
-      {byCategory && byCategory.length > 0 ? (
+      {splitShown && bars.length > 0 ? (
         <Card
-          title="Stock by category"
+          title={category ? `Stock in ${categoryLabel}` : 'Stock by category'}
           action={
             category ? (
               <Button tone="plain" onClick={() => setCategory('')}>
@@ -259,16 +277,19 @@ export default function Home() {
           }
         >
           <p className="muted">
-            {scoped && category
-              ? `${scoped.reduce((n, r) => n + r.available, 0)} available in ${categoryLabel}, of ${
-                  (byCategory ?? []).reduce((n, r) => n + r.available, 0)
-                } across the store.`
-              : 'Every category in the catalogue, counted over the whole store rather than a page. Pick one to narrow the stock figures above.'}
+            {category
+              ? `${scoped?.reduce((n, r) => n + r.available, 0) ?? 0} of the store’s ${storeAvailable} available units, counted over the whole catalogue rather than a page.`
+              : 'Every category in the catalogue, counted store-wide. Pick one to narrow the page.'}
           </p>
-          <Defs rows={breakdownTotal ? [...breakdown, breakdownTotal] : breakdown} />
+          <CategoryBars
+            rows={bars}
+            total={storeAvailable}
+            selected={category}
+            onPick={setCategory}
+          />
           <p className="muted">
-            Sales and order counts stay whole-store here, because one order can span
-            categories. <Link to="/analytics">Category sales</Link> splits them.
+            An order with lines in two categories counts in both.{' '}
+            <Link to="/analytics">Category sales</Link> charts the same split over time.
           </p>
         </Card>
       ) : null}

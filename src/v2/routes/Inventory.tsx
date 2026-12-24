@@ -9,10 +9,10 @@ import {
 } from '../../data/api-shop';
 import { useAsync } from '../lib/useAsync';
 import { humanise, shortDate } from '../lib/format';
-import { AnalyticsBar, AnalyticsMenuItem, PageHeader, useAnalyticsBar, type Metric } from '../ui/Page';
+import { AnalyticsBar, AnalyticsMenuItem, PageHeader, RevealMenuItem, useAnalyticsBar, useRevealPanel, type Metric } from '../ui/Page';
 import { Badge, Banner, Button, EmptyState } from '../ui/primitives';
 import { Card } from '../ui/Card';
-import { Defs, type DefRow } from '../ui/Defs';
+import { CategoryBars, type CategoryBar } from '../ui/CategoryBars';
 import { DataTable, IdCell, TablePager, type Column } from '../ui/DataTable';
 import { StockCell } from './StockCell';
 
@@ -33,12 +33,19 @@ import { StockCell } from './StockCell';
  * category with forty variants on page three. The cursor is keyed on `available`
  * alone, so filtering cannot invalidate it — the page simply gets shorter.
  *
- * THE HEADLINE NUMBERS AND THE BREAKDOWN ARE STORE-WIDE FOR THE SAME REASON. They
- * come from `GET /admin/inventory/categories`, which groups in the statement. A
- * "Units in stock" tile computed by summing the visible page is the same class of
- * mistake as a filter that only reads the page: it reports the first 25 variants
- * as though they were the shop, and the number is plausible enough that nobody
- * questions it before ordering restock against it (owner, 2026-12-24).
+ * THE HEADLINE NUMBERS ARE STORE-WIDE FOR THE SAME REASON. They come from
+ * `GET /admin/inventory/categories`, which groups in the statement. A "Units in
+ * stock" tile computed by summing the visible page is the same class of mistake as a
+ * filter that only reads the page: it reports the first 25 variants as though they
+ * were the shop, and the number is plausible enough that nobody questions it before
+ * ordering restock against it (owner, 2026-12-24).
+ *
+ * THE CATEGORY BREAKDOWN CARD IS CLOSED BY DEFAULT AND NARROWED TO THE CHOSEN
+ * CATEGORY WHEN OPEN (Rule 1). It used to sit above the table on every visit,
+ * restating all three buckets at a screen whose whole job is one category's stock.
+ * Now the picker in the table head carries each bucket's product count on its rows,
+ * and the card is a More-actions reveal that answers "how much of the store is the
+ * category I am looking at?" rather than reciting the catalogue.
  */
 
 const TABS = [
@@ -58,6 +65,11 @@ const ALL_CATEGORIES = '__all__';
 
 export default function Inventory() {
   const [shown, toggle] = useAnalyticsBar('inventory');
+  /* The breakdown starts CLOSED like every other panel (Rule 1): the screen opens on
+     the variants an operator came to restock, and the per-category comparison is a
+     More-actions reveal. The filter picker in the table head carries the same
+     numbers on its rows, so closing the card costs nothing. */
+  const [splitShown, toggleSplit] = useRevealPanel('inventory-categories', 'Category breakdown');
   const [tab, setTab] = useState<Tab>('all');
   const [search, setSearch] = useState('');
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
@@ -131,6 +143,10 @@ export default function Inventory() {
    * published-only rule so this filter can name a category whose only product is
    * a draft. A count that disagreed with the rows the filter returns would be
    * worse than no count.
+   *
+   * The count rides on the row's `meta` rather than inside its label, which is what
+   * the picker is built to show: the list stays the name of the category and the
+   * figure sits where the eye checks it before choosing.
    */
   const categoryOptions = useMemo(() => {
     const list = categories ?? [];
@@ -138,7 +154,8 @@ export default function Inventory() {
       { value: ALL_CATEGORIES, label: 'Every category' },
       ...list.map((c) => ({
         value: c.name,
-        label: c.count > 0 ? `${c.name} (${c.count})` : c.name,
+        label: c.name,
+        meta: c.count > 0 ? `${c.count} ${c.count === 1 ? 'product' : 'products'}` : undefined,
       })),
       { value: UNCATEGORISED, label: 'No category' },
     ];
@@ -201,56 +218,33 @@ export default function Inventory() {
     ];
   }, [scoped, category, all]);
 
-  /**
-   * One row per category, ordered by the server (uncategorised last, then
-   * folded name) so the sequence is stable rather than dependent on stock depth.
-   *
-   * The name is a control, not a label: clicking it sets the same `category`
-   * state the filter dropdown uses, so the breakdown and the table below can
-   * never be showing different subsets of the shop. It sends `row.name` rather
-   * than `row.key` so the dropdown keeps the spelling the catalogue uses.
-   */
-  const breakdown: DefRow[] = (byCategory ?? []).map((row) => {
-    return {
-      label: (
-        <Button
-          tone="plain"
-          onClick={() =>
-            resetPaging(() => setCategory(row.name === '' ? UNCATEGORISED : row.name))
-          }
-          title={`Show only ${row.name === '' ? 'uncategorised' : row.name} variants`}
-        >
-          {row.name || 'Uncategorised'}
-        </Button>
-      ),
-      value: (
-        <span className="num">
-          {row.available} available
-          <span className="muted">
-            {' · '}
-            {row.onHand} in stock · {row.variants} {row.variants === 1 ? 'variant' : 'variants'}
-            {row.lowStock > 0 ? ` · ${row.lowStock} low` : ''}
-          </span>
-        </span>
-      ),
-    };
-  });
+  /** Every available unit in the shop — the denominator the bars are drawn against. */
+  const storeAvailable = useMemo(
+    () => (byCategory ?? []).reduce((n, r) => n + r.available, 0),
+    [byCategory],
+  );
 
-  /** The ruled sum under the breakdown — store-wide, not the rows on screen. */
-  const breakdownTotal: DefRow | null = useMemo(() => {
-    if (!byCategory || byCategory.length === 0) return null;
-    const sum = (pick: (row: InventoryCategoryRow) => number) =>
-      byCategory.reduce((n, r) => n + pick(r), 0);
-    return {
-      total: true,
-      label: `${byCategory.length} ${byCategory.length === 1 ? 'category' : 'categories'}`,
-      value: (
-        <span className="num">
-          {sum((r) => r.available)} available · {sum((r) => r.onHand)} in stock
-        </span>
-      ),
-    };
-  }, [byCategory]);
+  /**
+   * One row per category, ordered by the server (uncategorised last, then folded
+   * name) so the sequence is stable rather than dependent on stock depth, and
+   * narrowed to the chosen one so the card speaks about what the page shows.
+   *
+   * A row sets the same `category` state the filter picker does, so the breakdown and
+   * the table below can never be showing different subsets of the shop. It sends
+   * `row.name` rather than `row.key` so the picker keeps the spelling the catalogue
+   * uses; the empty name becomes the uncategorised marker, which is the one
+   * conversion a `key` cannot carry through a query string.
+   */
+  const bars = useMemo<CategoryBar[]>(() => {
+    const rows = scoped && scoped.length > 0 ? scoped : (byCategory ?? []);
+    return rows.map((row) => ({
+      value: row.name === '' ? UNCATEGORISED : row.name,
+      label: row.name || 'Uncategorised',
+      available: row.available,
+      variants: row.variants,
+      lowStock: row.lowStock,
+    }));
+  }, [scoped, byCategory]);
 
   /** The bar's own scope line. `-` is the wire's marker, never a label. */
   const scopeLabel = !category ? '' : category === UNCATEGORISED ? 'Uncategorised' : category;
@@ -352,7 +346,17 @@ export default function Inventory() {
       <PageHeader
         icon={<Warehouse />}
         title="Inventory"
-        menu={(close) => <AnalyticsMenuItem shown={shown} onToggle={toggle} close={close} />}
+        menu={(close) => (
+          <>
+            <AnalyticsMenuItem shown={shown} onToggle={toggle} close={close} />
+            <RevealMenuItem
+              shown={splitShown}
+              onToggle={toggleSplit}
+              close={close}
+              noun="category breakdown"
+            />
+          </>
+        )}
       />
 
       {shown ? (
@@ -369,18 +373,33 @@ export default function Inventory() {
       ) : null}
 
       {/*
-       * Rendered only when the store-wide read answered. An empty list here would
-       * read as "this shop has no categories" — a claim the screen has no evidence
-       * for if the request failed, and the one kind of confident zero that gets a
-       * restocking decision made against it.
+       * Rendered only when the operator asked for it AND the store-wide read
+       * answered. An empty list here would read as "this shop has no categories" — a
+       * claim the screen has no evidence for if the request failed, and the one kind
+       * of confident zero that gets a restocking decision made against it.
        */}
-      {byCategory && byCategory.length > 0 ? (
-        <Card title="Stock by category">
+      {splitShown && bars.length > 0 ? (
+        <Card
+          title={category ? `Stock in ${scopeLabel}` : 'Stock by category'}
+          action={
+            category ? (
+              <Button tone="plain" onClick={() => resetPaging(() => setCategory(''))}>
+                Show whole store
+              </Button>
+            ) : null
+          }
+        >
           <p className="muted">
-            Every category in the catalogue, not only the {all.length} on this page. Pick one to
-            filter the list below.
+            {category
+              ? `${scoped?.reduce((n, r) => n + r.available, 0) ?? 0} of the store’s ${storeAvailable} available units, counted over the whole catalogue rather than this page.`
+              : `Every category in the catalogue, not only the ${all.length} variants on this page. Pick one to filter the list below.`}
           </p>
-          <Defs rows={breakdownTotal ? [...breakdown, breakdownTotal] : breakdown} />
+          <CategoryBars
+            rows={bars}
+            total={storeAvailable}
+            selected={category}
+            onPick={(next) => resetPaging(() => setCategory(next))}
+          />
         </Card>
       ) : null}
 

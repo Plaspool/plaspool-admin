@@ -1,8 +1,9 @@
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { toEpochMs, toEpochMsOrNull } from '../../db/client';
 import type { Db } from '../../db/client';
 import { EMAIL_ATTEMPT_LIMIT } from '../orders/repo/emails';
 import { eraBounds, eraScope, type Era } from '../era';
+import { categoryFilter } from '../catalog/fold';
 import type { OrderStatus } from '../orders/repo/orders';
 import { MONEY_EXPRESSIONS, MONEY_FIELDS, readMoney, type AnalyticsMoney } from './analytics';
 import {
@@ -23,6 +24,12 @@ import {
  * the shape this file exists to avoid is a dashboard that reads every order and
  * then asks the database something about each one, which is fine on the developer's
  * machine and is a timeout on the deployment.
+ *
+ * A `category` NEVER ADDS A SIXTH STATEMENT. It swaps the SQL of three of the
+ * five for the category-shaped version of the SAME question, which is how
+ * `shopAnalytics` handles its own filter ("a null path runs the original queries
+ * unchanged, so the default screen cannot regress"). With no category selected
+ * every statement below is byte-identical to what it was before filtering.
  *
  * WHY NOT ONE STATEMENT WITH FIVE CTEs. It would be one round trip instead of
  * five, and it would also make every one of these numbers unreadable and
@@ -54,6 +61,47 @@ export const LATEST_ORDER_COUNT = 5;
  * back 100 makes a truncated page indistinguishable from a complete one").
  */
 export const LOW_STOCK_PREVIEW = 20;
+
+/**
+ * The category a sold line belongs to, folded exactly as `categoryFilter` folds a
+ * product's: the name frozen on the line at sale time, else the product's current
+ * category, empty treated as none.
+ *
+ * The snapshot wins because that is the rule `analytics.ts` ships and the owner
+ * accepted — renaming a category must not restate the past — and it has to be the
+ * SAME expression here or the Home tile and the Category sales card would disagree
+ * about which orders a category owns while agreeing about everything else. Both
+ * order-line write paths store `NULLIF(p.category, '')`, so the snapshot is either
+ * NULL or non-empty; the expression is copied rather than re-derived for that reason.
+ */
+const LINE_CATEGORY = sql`coalesce(l.category_name, nullif(p.category, ''))`;
+
+/**
+ * `AND EXISTS (…)`: restrict a `shop_orders o` scan to orders that carry the
+ * category. Empty fragment when no category is chosen, so the unfiltered queries
+ * keep their exact previous text.
+ *
+ * A SEMI-JOIN, NOT A JOIN. Joining the lines would multiply each order by its own
+ * line count and every `count(*)` and `sum(o.grand_total)` below would report a
+ * spool shop's orders several times over — the loudest kind of wrong, because the
+ * number grows with catalogue depth and still looks like a count.
+ *
+ * The variant and product joins are LEFT for the same reason `analytics.ts` makes
+ * them LEFT: a line whose variant has since been removed still carries its frozen
+ * `category_name`, and dropping that order would understate a category that sold
+ * something now deleted.
+ */
+function categoryOrderScope(category: string | undefined): SQL {
+  const filter = categoryFilter(LINE_CATEGORY, category);
+  if (!filter) return sql``;
+  return sql`AND EXISTS (
+    SELECT 1
+      FROM shop_order_lines l
+      LEFT JOIN shop_variants v ON v.id = l.variant_id
+      LEFT JOIN shop_products p ON p.id = v.product_id
+     WHERE l.order_id = o.id
+       AND ${filter})`;
+}
 
 export interface OrderStatusTotal {
   status: OrderStatus;
@@ -125,15 +173,21 @@ export interface StatsQuery {
   now: number;
   threshold?: number;
   /**
-   * Scopes the LOW-STOCK READ ONLY, and is handed straight to `listInventory` so
-   * it goes through the same `categoryFilter` as the restocking screen — one PLA
-   * tile and one PLA table cannot disagree about which spools are PLA.
+   * Scopes EVERY read on the route: the stock head, the order counts, the money
+   * windows and the latest-order strip.
    *
-   * IT DELIBERATELY DOES NOT SCOPE THE ORDER READS. `ordersByStatus`, `revenue`
-   * and `latestOrders` stay whole-store, because an order spans categories and
-   * splitting its delivery, VAT and refunds across them is the pro-rata allocation
-   * `analytics.ts` owns — not something to improvise inside a dashboard tile. The
-   * client labels these tiles as store-wide instead of pretending.
+   * The stock read goes straight to `listInventory`, so a PLA tile and the PLA
+   * table cannot disagree about which spools are PLA. The order reads go through
+   * `categoryOrderScope` / `scopedRevenue`, which reuse the two rules the analytics
+   * screen already ships and the owner approved: an ORDER is in scope when it
+   * contains at least one line of the category, and an order's delivery, VAT and
+   * refunds are then split across the categories it touched by subtotal share.
+   *
+   * The categories therefore OVERLAP on the counts — an order holding a printer
+   * and a spool is one order in each of the two — and that is the honest shape of
+   * the question. The alternative, which is what this field used to refuse to do,
+   * is a dashboard that answers "how much filament is selling?" with the whole
+   * store's money and a label three tiles away (owner, 2026-12-24).
    */
   category?: string;
   /**
@@ -161,15 +215,22 @@ export interface StatsQuery {
  * inventing `'GBP'` there would be this file asserting a fact it does not have.
  * The six statuses are a closed set the client already knows (`OrderStatus`), so
  * rendering a zero for an absent row is one line there and a lie here.
+ *
+ * UNDER A CATEGORY, `count` is orders CONTAINING that category and the categories
+ * overlap by design. `total` is then the whole grand total of each such order —
+ * an order that spans two categories carries its full total into both, which is
+ * why no screen may add these `total`s across categories. The Home tiles read
+ * counts only; the money a category actually earned is `revenue` below, which
+ * allocates instead of repeating.
  */
-async function ordersByStatus(db: Db, era: Era): Promise<OrderStatusTotal[]> {
+async function ordersByStatus(db: Db, era: Era, category?: string): Promise<OrderStatusTotal[]> {
   const res = await db.execute(sql`
     SELECT o.status                  AS status,
            o.currency                AS currency,
            count(*)::int             AS count,
            sum(o.grand_total)::bigint AS total
       FROM shop_orders o
-     WHERE ${eraScope('o.placed_at', era)}
+     WHERE ${eraScope('o.placed_at', era)} ${categoryOrderScope(category)}
      GROUP BY o.status, o.currency
      ORDER BY o.status ASC, o.currency ASC`);
   return res.rows.map((row) => ({
@@ -207,8 +268,21 @@ async function ordersByStatus(db: Db, era: Era): Promise<OrderStatusTotal[]> {
  * ONE PASS OVER THE 30-DAY SET, WITH `FILTER` NARROWING IT TWICE. The `WHERE`
  * bounds the scan to the widest window; the two narrower ones are aggregate
  * filters over the same rows rather than two more queries.
+ *
+ * UNDER A CATEGORY THE SHAPE CHANGES BUT THE QUESTION DOES NOT. Order-level money
+ * cannot be summed over lines — it lives on the order — so the lines carry a weight
+ * `w` and each order's delivery, VAT, discounts and refunds are split across the
+ * categories it touched. That is `analytics.ts`'s allocation restated, not a second
+ * rule: `sales` comes from the line prices of the category (exact, unweighted) and
+ * every order-level field is multiplied by the line's share of its order, so the
+ * categories add back up to the store rather than each claiming the whole.
  */
-async function revenue(db: Db, now: number, era: Era): Promise<RevenueWindow[]> {
+async function revenue(
+  db: Db,
+  now: number,
+  era: Era,
+  category?: string,
+): Promise<RevenueWindow[]> {
   /*
    * CLAMPED TO THE ERA, THE SAME WAY `shopAnalytics` clamps its window: a trailing
    * window cannot reach back past the instant this era began, and the widest
@@ -223,6 +297,10 @@ async function revenue(db: Db, now: number, era: Era): Promise<RevenueWindow[]> 
     { suffix: '_7d', since: Math.max(now - 7 * DAY_MS, bounds.from) },
     { suffix: '_30d', since: Math.max(now - 30 * DAY_MS, bounds.from) },
   ];
+  /* A whitespace-only category is "no filter" to `categoryFilter`, and the
+   * whole-store pass below is both cheaper and identical — so it is taken. */
+  const catFilter = categoryFilter(sql`cat`, category);
+  if (catFilter) return scopedRevenue(db, windows, bounds.to, catFilter);
   const columns = sql.join(
     windows.flatMap((w) =>
       MONEY_FIELDS.map(
@@ -240,6 +318,76 @@ async function revenue(db: Db, now: number, era: Era): Promise<RevenueWindow[]> 
        AND o.paid_at < ${bounds.to}
      GROUP BY o.currency
      ORDER BY o.currency ASC`);
+  return res.rows.map((row) => ({
+    currency: String(row.currency),
+    last24h: readMoney(row, '_24h'),
+    last7d: readMoney(row, '_7d'),
+    last30d: readMoney(row, '_30d'),
+  }));
+}
+
+/** Each order-level money field as an expression over the `scoped` rows, with the
+ *  `o.` alias stripped. DERIVED from `MONEY_EXPRESSIONS` rather than restated, so
+ *  "a discount" means one thing in this file and one thing on the analytics
+ *  screen — the map's whole reason for existing. */
+const WEIGHTED_FIELDS = Object.fromEntries(
+  MONEY_FIELDS.filter((f) => f !== 'sales').map((f) => [
+    f,
+    MONEY_EXPRESSIONS[f].replace(/\bo\.\w+/g, (m) => m.slice(2)),
+  ]),
+) as Record<Exclude<keyof AnalyticsMoney, 'sales'>, string>;
+
+/**
+ * The three windows for ONE category, in one statement.
+ *
+ * The weight is computed over every line of every order in the widest window BEFORE
+ * the category filter is applied, which is the whole trick: `w` sums to 1 per order,
+ * so dropping the lines that are not this category afterwards still leaves the
+ * category holding exactly its share of each order's money. Computing `w` after
+ * filtering would renormalise it to 1 inside each category and bill the same
+ * delivery to all of them.
+ *
+ * `currency` is grouped rather than assumed, for the reason `ordersByStatus` gives:
+ * two ISO codes cannot be added.
+ */
+async function scopedRevenue(
+  db: Db,
+  windows: { suffix: string; since: number }[],
+  until: number,
+  catFilter: SQL,
+): Promise<RevenueWindow[]> {
+  const cells = windows.flatMap((w) =>
+    MONEY_FIELDS.map((f) =>
+      /* Quoted aliases, or Postgres folds `deliveryWaived_7d` to lowercase and
+       * `readMoney` reads back 0 — the trap `MONEY_COLUMNS` already records. */
+      f === 'sales'
+        ? sql`COALESCE(sum(line_total) FILTER (WHERE paid_at >= ${w.since}), 0)::bigint AS ${sql.raw(`"sales${w.suffix}"`)}`
+        : sql`COALESCE(round(sum((${sql.raw(WEIGHTED_FIELDS[f])}) * w) FILTER (WHERE paid_at >= ${w.since}), 0)::bigint AS ${sql.raw(`"${f}${w.suffix}"`)}`,
+    ),
+  );
+  const res = await db.execute(sql`
+    WITH scoped AS (
+      SELECT l.line_total,
+             lower(coalesce(l.category_name, nullif(p.category, ''))) AS cat,
+             o.currency, o.paid_at,
+             o.grand_total, o.subtotal, o.shipping_total, o.shipping_waived, o.tax_total,
+             o.refunded_total,
+             CASE WHEN sum(l.line_total) OVER (PARTITION BY l.order_id) <> 0
+                  THEN l.line_total::numeric / sum(l.line_total) OVER (PARTITION BY l.order_id)
+                  WHEN sum(l.qty) OVER (PARTITION BY l.order_id) <> 0
+                  THEN l.qty::numeric / sum(l.qty) OVER (PARTITION BY l.order_id)
+                  ELSE 0 END AS w
+        FROM shop_order_lines l
+        JOIN shop_orders o ON o.id = l.order_id
+        LEFT JOIN shop_variants v ON v.id = l.variant_id
+        LEFT JOIN shop_products p ON p.id = v.product_id
+       WHERE o.paid_at IS NOT NULL AND o.paid_at >= ${windows[2].since} AND o.paid_at < ${until}
+    )
+    SELECT currency, ${sql.join(cells, sql.raw(', '))}
+      FROM scoped
+     WHERE ${catFilter}
+     GROUP BY currency
+     ORDER BY currency ASC`);
   return res.rows.map((row) => ({
     currency: String(row.currency),
     last24h: readMoney(row, '_24h'),
@@ -318,12 +466,17 @@ async function emailBacklog(db: Db): Promise<EmailBacklog> {
  *     `CREATE INDEX … ON shop_orders (placed_at DESC, id)`, which is a migration
  *     and HANDOFF §2 A4 explicitly allocates none to this work. Recorded here so
  *     it is a known cost rather than a surprise.
+ *
+ * UNDER A CATEGORY THE STRIP SHOWS THAT CATEGORY'S ORDERS, which is what the
+ * operator is asking when they narrow the page: "show me the filament orders".
+ * An order is listed when ANY of its lines is of the category, so a mixed order
+ * appears under each of its categories — the same overlap the counts above have.
  */
-async function latestOrders(db: Db, era: Era): Promise<LatestOrder[]> {
+async function latestOrders(db: Db, era: Era, category?: string): Promise<LatestOrder[]> {
   const res = await db.execute(sql`
     SELECT o.id, o.order_number, o.email, o.status, o.currency, o.grand_total, o.placed_at
       FROM shop_orders o
-     WHERE ${eraScope('o.placed_at', era)}
+     WHERE ${eraScope('o.placed_at', era)} ${categoryOrderScope(category)}
      ORDER BY o.placed_at DESC, o.id ASC
      LIMIT ${LATEST_ORDER_COUNT}`);
   return res.rows.map((row) => ({
@@ -358,8 +511,8 @@ export async function shopStats(db: Db, q: StatsQuery): Promise<ShopStats> {
   const lowStockThreshold = q.threshold ?? DEFAULT_LOW_STOCK_THRESHOLD;
 
   const [statuses, revenues, low, emails, latest] = await Promise.all([
-    ordersByStatus(db, q.era),
-    revenue(db, q.now, q.era),
+    ordersByStatus(db, q.era, q.category),
+    revenue(db, q.now, q.era, q.category),
     listInventory(db, {
       belowOnly: true,
       threshold: lowStockThreshold,
@@ -367,7 +520,7 @@ export async function shopStats(db: Db, q: StatsQuery): Promise<ShopStats> {
       limit: LOW_STOCK_PREVIEW,
     }),
     emailBacklog(db),
-    latestOrders(db, q.era),
+    latestOrders(db, q.era, q.category),
   ]);
 
   return {
