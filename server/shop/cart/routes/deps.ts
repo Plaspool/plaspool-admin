@@ -7,6 +7,7 @@ import type { CheckoutPaymentsPort } from '../payments-port';
 import type { ShippingZone } from '../checkout/shipping';
 import type { PointsRedemptionPort } from '../../../../shared/marketing/redemption';
 import type { DiscountCodePort } from '../../../../shared/marketing/discounts';
+import type { PromotionPort } from '../../../../shared/marketing/promotions';
 import type { AddOnPort } from '../../../../shared/commerce/add-ons';
 
 /**
@@ -108,6 +109,18 @@ export interface ShopCartDeps {
   discounts?: (db: Db) => DiscountCodePort;
 
   /**
+   * Automatic promotions (spec 2026-12-24) — the offers a GRANT entitles a shopper
+   * to, resolved from who they are rather than from what they typed.
+   *
+   * A separate field rather than a method on `discounts`, because the two answer
+   * different questions: `validate()` judges a literal somebody supplied, and
+   * `resolve()` judges a person. ABSENT MEANS NOTHING IS RESOLVED, which is the
+   * pre-feature behaviour and therefore the safe one for a deployment that has not
+   * wired marketing.
+   */
+  promotions?: (db: Db) => PromotionPort;
+
+  /**
    * PAYMENTS, for one question and one narrow write: may this frozen checkout
    * be unfrozen, and cancel the intent that was holding it.
    *
@@ -174,6 +187,7 @@ export function resolveShopCartDeps(partial: Partial<ShopCartDeps> = {}): ShopCa
     sweepEvents: partial.sweepEvents,
     redemption: partial.redemption,
     discounts: partial.discounts,
+    promotions: partial.promotions,
     payments: partial.payments,
     addOns: partial.addOns,
     adoptOrders: partial.adoptOrders,

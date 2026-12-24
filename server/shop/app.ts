@@ -4,6 +4,7 @@ import type { AppEnv } from '../app-env';
 import type { Db } from '../db/client';
 import type { PointsRedemptionPort } from '../../shared/marketing/redemption';
 import type { DiscountCodePort } from '../../shared/marketing/discounts';
+import type { PromotionPort } from '../../shared/marketing/promotions';
 import { toResponse } from '../middleware/errors';
 import {
   NotSellableError,
@@ -73,11 +74,16 @@ export interface ShopAppOptions {
    * a code; `applyDiscount` and `priceCart` do.
    */
   discounts?: (db: Db) => DiscountCodePort;
+  /**
+   * Automatic promotions, injected at `server/index.ts` (spec 2026-12-24). Passed
+   * straight down like `discounts`; absent means nothing is resolved.
+   */
+  promotions?: (db: Db) => PromotionPort;
 }
 
 export function shopApp(opts: ShopAppOptions = {}): Hono<AppEnv> {
   const shop = new Hono<AppEnv>();
-  const { redemption, discounts } = opts;
+  const { redemption, discounts, promotions } = opts;
 
   /**
    * Catalog's two conflict errors, rendered with the payload they carry.
@@ -301,6 +307,9 @@ export function shopApp(opts: ShopAppOptions = {}): Hono<AppEnv> {
          Undefined turns the feature off end to end: the cart view reports
          `discountCodesEnabled: false` and the apply route answers 501. */
       discounts,
+      /* Automatic promotions (spec 2026-12-24), on the same terms — undefined
+         turns the feature off and the cart is priced at full. */
+      promotions,
       /* Checkout add-ons (spec 2026-09-06): Catalog's port, handed to Cart here
          and nowhere else. The one seam that decides whether the shop offers any. */
       addOns: addOnPort,

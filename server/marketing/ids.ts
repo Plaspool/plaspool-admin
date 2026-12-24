@@ -61,4 +61,11 @@ export const ID = {
   banner: 'bnr_',
   audience: 'aud_',
   discount: 'dsc_',
+  /** A promotion — the offer, not the person attached to it. 1420. */
+  promotion: 'prm_',
+  /** A row of `marketing_promotion_events` — the applicant-visible history, the
+   *  `mev_` arrangement for this subsystem. */
+  promotionEvent: 'pev_',
+  /** A row of `marketing_promotion_rewards`, i.e. a debt. */
+  promotionReward: 'prw_',
 } as const;

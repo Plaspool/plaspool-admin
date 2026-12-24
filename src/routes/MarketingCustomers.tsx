@@ -98,6 +98,7 @@ const KIND_TABS: { key: LedgerFilter; label: string }[] = [
   { key: 'awards', label: 'From returns' },
   { key: 'manual', label: 'By hand' },
   { key: 'redemptions', label: 'Spent at checkout' },
+  { key: 'promotions', label: 'Earned from offers' },
 ];
 
 /**
@@ -164,6 +165,8 @@ const LEDGER_ICON: Record<LedgerKind, typeof Award> = {
   manual: Wallet,
   redemption: TicketPercent,
   redemption_release: RotateCcw,
+  promotion_reward: TicketPercent,
+  promotion_reversal: RotateCcw,
 };
 
 /** Midnight to midnight, in the reader's own zone, so entries group under the

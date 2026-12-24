@@ -617,7 +617,13 @@ export interface ReturnIntake {
 
 // -------------------------------------------------------------------- ledger
 
-export type LedgerKind = 'return_award' | 'manual' | 'redemption' | 'redemption_release';
+export type LedgerKind =
+  | 'return_award'
+  | 'manual'
+  | 'redemption'
+  | 'redemption_release'
+  | 'promotion_reward'
+  | 'promotion_reversal';
 
 export interface LedgerEntry {
   id: string;
@@ -634,6 +640,10 @@ export interface LedgerEntry {
   reason: string | null;
   programId: string | null;
   programName: string | null;
+  /** The promotion behind a `promotion_reward` / `promotion_reversal` row, and
+   *  its current name. Null on every other kind. */
+  promotionId: string | null;
+  promotionName: string | null;
   returnRequestId: string | null;
   orderId: string | null;
   actorType: 'admin' | 'customer' | 'system';
@@ -918,9 +928,10 @@ export interface AdjustmentResult {
   balance: number;
 }
 
-/** `?kind=` on the ledger. `awards`/`manual`/`redemptions` are groups of ledger
- *  kinds, not the kinds themselves — `redemptions` covers the release rows too. */
-export type LedgerFilter = 'awards' | 'manual' | 'redemptions' | 'all';
+/** `?kind=` on the ledger. `awards`/`manual`/`redemptions`/`promotions` are groups
+ *  of ledger kinds, not the kinds themselves — each of the last two covers the
+ *  release or reversal row that undid part of it. */
+export type LedgerFilter = 'awards' | 'manual' | 'redemptions' | 'promotions' | 'all';
 
 export interface SweepResult {
   sent: number;

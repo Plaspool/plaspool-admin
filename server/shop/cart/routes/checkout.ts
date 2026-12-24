@@ -83,6 +83,8 @@ export function checkoutRoutes(deps: ShopCartDeps): Hono<ShopEnv> {
       redemption: deps.redemption,
       /* Discount codes, likewise (admin#100 Part B). */
       discounts: deps.discounts,
+      /* Automatic promotions, likewise (spec 2026-12-24). */
+      promotions: deps.promotions,
       /* Payments, for the one question a thaw has to ask before it reopens a
        * frozen checkout. Absent refuses — see `ShopCartDeps.payments`. */
       payments: deps.payments,

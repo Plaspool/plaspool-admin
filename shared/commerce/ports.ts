@@ -232,6 +232,24 @@ export type CodeDiscount =
   /** `cap` null waives the whole delivery quote, else it is the most taken off. */
   | { code: string; label: string; kind: 'free_shipping'; cap: Money | null };
 
+/**
+ * An automatic promotion frozen onto an order (spec 2026-12-24 §5).
+ *
+ * THREE STRINGS AND NOTHING ELSE, deliberately. `code` already rides inside the
+ * `CodeDiscount` above, and it is repeated here because that one is nullable — an
+ * `affiliate`-purpose promotion may credit a standing introduction on an order
+ * where no code applied at all (D9 `binding` mode). Money is not stored twice: the
+ * discount's effect is already in `discountTotal` and on every line.
+ */
+export interface FrozenPromotion {
+  /** `marketing_promotions.id`. */
+  id: string;
+  /** `marketing_promotions.key`, snapshotted — the handle survives a rename. */
+  key: string;
+  /** The literal as it stood at the freeze, for a redemption that can be matched. */
+  code: string;
+}
+
 /** A chosen delivery method and what it costs. Priced by Cart, not by Catalog. */
 export interface ShippingQuote {
   id: string;
@@ -354,6 +372,20 @@ export interface FrozenTotals {
    * survives is the number.
    */
   discount: CodeDiscount | null;
+  /**
+   * WHICH PROMOTION handed out that discount, when nobody typed it (spec
+   * 2026-12-24 §5).
+   *
+   * OPTIONAL, and absent on every order frozen before promotions existed — the
+   * same seam `addOns` and the three bulk line fields are, and read back the same
+   * defensive way. It is NOT derivable from `discount.code`, because a campaign may
+   * rename or retire the literal while the paid order still owes an affiliate for
+   * it: this is the fact that a commission is computed FROM.
+   *
+   * Only one promotion per order, because only one code can be, and that is D7
+   * rather than a limitation of this field.
+   */
+  promotion?: FrozenPromotion | null;
   /** The add-ons on this order. `[]` when none — and, read back, `[]` for every payload frozen before they existed. */
   addOns: FrozenAddOn[];
   /** Σ addOns[].amount. Not taxed, not discounted. Negative when removals outweigh charges (0960). */

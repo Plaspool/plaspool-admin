@@ -88,6 +88,26 @@ export function productTone(status: ProductStatus): BadgeTone {
   }
 }
 
+/**
+ * Epoch-ms → what `<input type="datetime-local">` holds, IN LOCAL TIME.
+ *
+ * Deliberately not `toISOString().slice(0, 16)`, which is the one-liner everybody
+ * reaches for and is UTC: it shows a Lagos operator a window an hour off its own
+ * label, and then saves that hour back. The box means local, so it is built out of the
+ * local getters. `''` for no boundary, because an empty box is a real answer here —
+ * "as soon as it is on" or "until somebody turns it off".
+ *
+ * The counterpart is `parseWhen` in `src/v2/data/discounts.ts`, which reads the box
+ * back to ms and returns null for the empty string.
+ */
+export function localInput(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined) return '';
+  const at = new Date(ms);
+  if (Number.isNaN(at.getTime())) return '';
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(at.getHours())}:${pad(at.getMinutes())}`;
+}
+
 /** The address line a list row can show without the detail view: city and
  *  region, which is what tells two orders from the same buyer apart. */
 export function shortAddress(address: Record<string, unknown> | null | undefined): string {

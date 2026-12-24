@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { TicketPercent } from 'lucide-react';
 import { moneyRefusalMessage, parseMajor, type MoneyParse } from '../../data/api-shop';
 import {
@@ -238,9 +238,13 @@ export default function DiscountNew() {
       />
 
       {automaticBlocked ? (
-        <Banner tone="warn" title="Automatic discounts aren’t available yet">
-          Right now a discount has to be a code the customer types in. Switch
-          back to <strong>Discount code</strong> to save this.
+        <Banner tone="warn" title="An automatic discount belongs to a promotion">
+          Automatic means nobody types it: the shop applies it because the shopper is on a
+          member list, so the list and the offer are made together in one place —
+          {' '}
+          <Link to="/promotions/new">New promotion</Link>. A code you create here is
+          something a customer has to know, which is the other kind. Switch back to
+          <strong> Discount code</strong> to save this one.
         </Banner>
       ) : null}
 
@@ -262,7 +266,7 @@ export default function DiscountNew() {
                     value: 'automatic',
                     label: 'Automatic discount',
                     disabled: false,
-                    title: 'Not available yet',
+                    title: 'Made with the promotion it belongs to',
                   },
                 ]}
               />

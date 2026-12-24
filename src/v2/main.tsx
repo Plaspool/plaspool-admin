@@ -8,6 +8,7 @@ import './styles/page.css';
 import './styles/add-ons.css';
 import './styles/shipping.css';
 import './styles/manual-orders.css';
+import './styles/promotions.css';
 import './styles/shell.css';
 
 import { getSession, initSession, startSessionWatch, subscribe } from '../data/session';
@@ -57,6 +58,10 @@ import Analytics from './routes/Analytics';
 import AnalyticsProducts from './routes/AnalyticsProducts';
 import Discounts from './routes/Discounts';
 import DiscountNew from './routes/DiscountNew';
+import Promotions from './routes/Promotions';
+import PromotionNew from './routes/PromotionNew';
+import PromotionDetail from './routes/PromotionDetail';
+import PromotionMembers from './routes/PromotionMembers';
 import DesignGallery from './routes/DesignGallery';
 
 /**
@@ -215,9 +220,16 @@ const router = createHashRouter([
       { path: '/products/new', element: <ProductDetail create /> },
       { path: '/products/:id', element: <ProductDetail /> },
 
-      /* ── customers, discounts ────────────────────────────────────────── */
+      /* ── customers, promotions, discounts ─────────────────────────────── */
       { path: '/customers', element: <Customers /> },
       { path: '/customers/not-bought', element: <NotBought /> },
+      /* A promotion is an offer plus a list of people, so the section is four screens:
+         the register, the wizard that makes one, what it says, and who is in it.
+         `/new` is listed before `:id` for the same reason `/products/new` is. */
+      { path: '/promotions', element: <Promotions /> },
+      { path: '/promotions/new', element: <PromotionNew /> },
+      { path: '/promotions/:id', element: <PromotionDetail /> },
+      { path: '/promotions/:id/members', element: <PromotionMembers /> },
       { path: '/discounts', element: <Discounts /> },
       { path: '/discounts/new', element: <DiscountNew /> },
 

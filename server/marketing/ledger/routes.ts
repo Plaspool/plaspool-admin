@@ -80,7 +80,7 @@ const LedgerQuery = z
      * of tabs above a history, and the honest answer to "show me this
      * customer's ledger" is the whole of it.
      */
-    kind: z.enum(['awards', 'manual', 'redemptions', 'all']).default('all'),
+    kind: z.enum(['awards', 'manual', 'redemptions', 'promotions', 'all']).default('all'),
     cursor: str().optional(),
     limit: z.coerce.number().int().optional(),
   })
