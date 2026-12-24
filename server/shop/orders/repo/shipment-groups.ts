@@ -197,7 +197,7 @@ interface CombineRow {
   expected_revision: number;
   expected_generation: number;
   match_key: string;
-  lines: { orderLineId: string; qty: number }[];
+  lines: { order_line_id: string; qty: number }[];
 }
 
 /**
@@ -270,7 +270,7 @@ export async function combineShipping(
 
     const lines = read.lines
       .filter((line) => line.qty > line.fulfilledQty)
-      .map((line) => ({ orderLineId: line.id, qty: line.qty - line.fulfilledQty }));
+      .map((line) => ({ order_line_id: line.id, qty: line.qty - line.fulfilledQty }));
     if (lines.length === 0) throw new BadRequestError('lines');
     if (await hasUnfilledBox(db, requested.orderId)) throw new BadRequestError('box_not_filled');
     rows.push({
