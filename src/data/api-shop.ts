@@ -1492,6 +1492,14 @@ export interface InventoryRow {
   productId: string;
   productTitle: string;
   productStatus: string;
+  /**
+   * `shop_products.category`; `''` means uncategorised.
+   *
+   * OPTIONAL ON THE WIRE, and read defensively for it: a deployment serving a
+   * bundle older than the field answers without it, and a strict read would make
+   * the whole table render as broken over a missing label.
+   */
+  category?: string;
   onHand: number;
   reserved: number;
   /** `onHand - reserved`. Negative for an oversold backorderable variant. */
@@ -1626,6 +1634,15 @@ export interface ShopProspectPage {
    */
   unreachableBaskets: number;
 }
+
+/**
+ * `-` in a `?category=` filter means UNCATEGORISED, and it is not a value this
+ * client invented. An empty string cannot carry that meaning: `url()` in
+ * `src/data/api.ts` skips `undefined`, `null` and `''` alike, so "the ones with
+ * no category" arrives at the route as no filter at all. The server's half is
+ * `UNCATEGORISED_MARKER` in `server/shop/catalog/fold.ts`.
+ */
+export const UNCATEGORISED = '-';
 
 /**
  * One row of the categories surface — the UNION of the managed
@@ -2070,7 +2087,14 @@ export const shopApi = {
 
   /** The full low-stock list the overview only shows the head of. */
   async listInventory(
-    query: { belowOnly?: boolean; threshold?: number; cursor?: string; limit?: number } = {},
+    query: {
+      belowOnly?: boolean;
+      threshold?: number;
+      /** A category name, or `UNCATEGORISED` (`'-'`) for the ones with none. */
+      category?: string;
+      cursor?: string;
+      limit?: number;
+    } = {},
     signal?: AbortSignal,
   ): Promise<Page<InventoryRow>> {
     return shopFetch<Page<InventoryRow>>(`${BASE}/inventory`, {

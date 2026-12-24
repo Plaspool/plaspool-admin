@@ -10,6 +10,7 @@ import {
 } from '../../repo/cursor';
 import { BadRequestError } from '../../repo/errors';
 import { LIST_PRODUCT_COLUMNS, productColumns, rowToProduct } from './mapping';
+import { categoryFilter } from './fold';
 import { eraScope, type Era } from '../era';
 import type { Product } from './types';
 
@@ -237,21 +238,17 @@ function filters(q: ProductListQuery): SQL[] {
     where.push(sql`p.status = 'active'`);
   }
 
-  // `if (q.category && …)`: an empty string is "no filter", not "products with
-  // no category". NUL-checked before binding — it arrives from a query string,
-  // `.trim()` does not strip a U+0000, and one reaching the driver is SQLSTATE
-  // 22021, a 500 the client retries five times for input never acceptable.
-  //
-  // FOLDED ON BOTH SIDES (migration 0010): `Specialty` and `specialty` are one
-  // category to every screen now, so a filter that matched only one spelling
-  // would return a subset with no error anywhere to explain the missing rows —
-  // the exact failure the old exact-match version of this line was defending
-  // against from the other direction, back when the picker offered raw
-  // spellings. `admin/categories.ts` folds its grouping to match; the two move
-  // together or not at all. Served by `shop_products_category_fold_idx`.
-  if (q.category) {
-    where.push(sql`lower(p.category) = lower(${rejectNul(q.category, 'category')})`);
-  }
+  // `categoryFilter` owns the rule now, because the inventory list has to fold
+  // categories identically or the two screens disagree about what a category is.
+  // The parts that stayed here as of 2026-12-24: an empty value is "no filter"
+  // and NOT "products with no category" (that one is `-`, which the client cannot
+  // send as an empty string because `url()` drops it); the comparison is folded on
+  // BOTH sides, because `Specialty` and `specialty` are one category to every
+  // screen since migration 0010 and a filter matching a single spelling would
+  // return a subset with no error anywhere to explain the missing rows; and the
+  // value is NUL-checked before binding. Served by `shop_products_category_fold_idx`.
+  const categoryWhere = categoryFilter(sql`p.category`, q.category);
+  if (categoryWhere) where.push(categoryWhere);
   if (q.excludeBoxes) where.push(sql`p.box_mode IS NULL`);
 
   /*
