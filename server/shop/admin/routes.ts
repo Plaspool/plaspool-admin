@@ -8,7 +8,7 @@ import { BadRequestError } from '../../repo/errors';
 import { listAudit } from './audit';
 import { listShopTags } from './tags';
 import { listBuyers } from './customers';
-import { listInventory } from './inventory';
+import { inventoryByCategory, listInventory } from './inventory';
 import { basketFor, listProspects, sendsFor, type ProspectTab } from './prospects';
 import { shopStats } from './stats';
 import { ANALYTICS_RANGES, shopAnalytics } from './analytics';
@@ -63,7 +63,20 @@ const auth = requireAuth();
  */
 const threshold = z.coerce.number().int().min(0).max(1_000_000).optional();
 
-const StatsQueryParams = z.object({ threshold }).strict();
+/**
+ * `category` scopes the STOCK tiles, and only the stock tiles. `stats.ts` hands it
+ * straight to `listInventory`, which reads it through the same `categoryFilter` as
+ * the product list — so a dashboard narrowed to PLA cannot disagree with the
+ * restocking screen about which variants are PLA. `-` is the uncategorised
+ * marker, bounded by `MAX_CATEGORY_BYTES` like every other category on the wire.
+ *
+ * IT DOES NOT SCOPE THE MONEY. Sales, delivery, VAT and order counts on this
+ * route are whole-store whatever the filter says, because attributing order-level
+ * money to a category needs the pro-rata allocation the analytics screen does, and
+ * silently relabelling an unallocated sum as a category figure is the exact
+ * failure this whole change exists to end. The client says so on the tiles.
+ */
+const StatsQueryParams = z.object({ threshold, category: str().max(400).optional() }).strict();
 
 const PageQueryParams = z
   .object({
@@ -165,6 +178,7 @@ shopAdminRoutes.get('/admin/stats', auth, async (c) => {
     await shopStats(currentDb(c), {
       now: Date.now(),
       threshold: q.threshold,
+      category: q.category,
       era: requestEra(c),
     }),
   );
@@ -231,6 +245,34 @@ shopAdminRoutes.get('/admin/inventory', auth, async (c) => {
       limit: q.limit,
     }),
   );
+});
+
+/**
+ * Only `threshold`, because the low-stock column is the one number here that is
+ * not fixed by the data: it means "at or under what?". No `limit` and no cursor —
+ * see the route below for why the row count is already bounded.
+ */
+const InventoryCategoriesQueryParams = z.object({ threshold }).strict();
+
+/**
+ * Stock totalled per category, whole catalogue, unpaginated.
+ *
+ * ITS OWN ROUTE RATHER THAN ANOTHER FIELD ON `/admin/inventory`, because the two
+ * answer different questions and one of them is bounded: the list is 25 rows of a
+ * cursor, this is every category the shop has. Folding it into the list response
+ * would also make `shopStats`, which calls `listInventory` for its low-stock head,
+ * pay for an aggregate it does not read.
+ *
+ * The count of categories is bounded by how many distinct values a shop has typed
+ * — tens, per the note on `NoQueryParams` — so there is no `limit` and no cursor.
+ *
+ * REGISTERED ABOVE ANY `GET /admin/inventory/:variantId` THAT IS EVER ADDED, the
+ * same ordering rule `/admin/customers/prospects` records: a fixed segment must not
+ * sit below a dynamic one.
+ */
+shopAdminRoutes.get('/admin/inventory/categories', auth, async (c) => {
+  const q = readQuery(c, InventoryCategoriesQueryParams);
+  return c.json({ items: await inventoryByCategory(currentDb(c), { threshold: q.threshold }) });
 });
 
 /**
