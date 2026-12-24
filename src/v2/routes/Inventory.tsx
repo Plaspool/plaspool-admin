@@ -1,6 +1,11 @@
 import { useMemo, useState } from 'react';
 import { Boxes, Warehouse } from 'lucide-react';
-import { shopApi, type InventoryRow } from '../../data/api-shop';
+import {
+  shopApi,
+  UNCATEGORISED,
+  type InventoryRow,
+  type ShopCategory,
+} from '../../data/api-shop';
 import { useAsync } from '../lib/useAsync';
 import { humanise, shortDate } from '../lib/format';
 import { AnalyticsBar, AnalyticsMenuItem, PageHeader, useAnalyticsBar, type Metric } from '../ui/Page';
@@ -17,6 +22,13 @@ import { StockCell } from './StockCell';
  * Adjustments happen in place, through `StockCell` — the same cell the
  * product page's variant table renders, so a change to adjusting stock lands
  * on both screens at once.
+ *
+ * THE CATEGORY FILTER IS SERVER-SIDE, NOT A FILTER OVER THE LOADED PAGE. That is
+ * the difference between this and the search box beside it: a spool shop's whole
+ * point is that PLA and PETG are restocked separately, and a category control
+ * that only narrowed the 25 rows already in hand would report "no PETG" about a
+ * category with forty variants on page three. The cursor is keyed on `available`
+ * alone, so filtering cannot invalidate it — the page simply gets shorter.
  */
 
 const TABS = [
@@ -26,6 +38,14 @@ const TABS = [
 
 type Tab = (typeof TABS)[number]['value'];
 
+/**
+ * The select's "no filter" entry. Spelled with underscores rather than a bare
+ * `all` because every other option value in this select IS a category name, and
+ * a shop that sells something called "all" would be unreadable. Same sentinel
+ * `src/routes/ShopProducts.tsx` uses.
+ */
+const ALL_CATEGORIES = '__all__';
+
 export default function Inventory() {
   const [shown, toggle] = useAnalyticsBar('inventory');
   const [tab, setTab] = useState<Tab>('all');
@@ -33,18 +53,42 @@ export default function Inventory() {
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
   const cursor = cursors[cursors.length - 1] ?? null;
   const [nonce, setNonce] = useState(0);
+  /** `''` is every category; `UNCATEGORISED` is the products that have none. */
+  const [category, setCategory] = useState('');
+
+  /*
+   * A filter that changes WHICH rows the server pages through has to send the
+   * operator back to the first page. Carrying a cursor minted against the
+   * unfiltered list into a filtered one skips rows silently — there is no error
+   * for a page boundary that landed past everything.
+   */
+  function resetPaging<T>(apply: () => T): T {
+    setCursors([null]);
+    return apply();
+  }
+
+  /*
+   * The category list drives the filter, and failing to read it is not a reason
+   * to refuse the screen: `catch` to an empty list leaves the two options that
+   * never needed the server. The same guard `ProductDetail.tsx` carries.
+   */
+  const { data: categories } = useAsync(
+    (signal) => shopApi.listCategories(signal).catch(() => [] as ShopCategory[]),
+    [],
+  );
 
   const { data, error, loading } = useAsync(
     (signal) =>
       shopApi.listInventory(
         {
           ...(tab === 'low' ? { belowOnly: true } : {}),
+          ...(category ? { category } : {}),
           ...(cursor ? { cursor } : {}),
           limit: 25,
         },
         signal,
       ),
-    [tab, cursor, nonce],
+    [tab, category, cursor, nonce],
   );
 
   const all = data?.items ?? [];
@@ -52,9 +96,37 @@ export default function Inventory() {
     const q = search.trim().toLowerCase();
     if (!q) return all;
     return all.filter(
-      (r) => r.productTitle.toLowerCase().includes(q) || r.sku.toLowerCase().includes(q),
+      (r) =>
+        r.productTitle.toLowerCase().includes(q) ||
+        r.sku.toLowerCase().includes(q) ||
+        (r.category ?? '').toLowerCase().includes(q),
     );
   }, [all, search]);
+
+  /*
+   * COUNTS EVERY PRODUCT, ANY STATUS, because the route behind it does —
+   * `catalog/categories.ts` makes that the deliberate inversion of the
+   * published-only rule so this filter can name a category whose only product is
+   * a draft. A count that disagreed with the rows the filter returns would be
+   * worse than no count.
+   */
+  const categoryOptions = useMemo(() => {
+    const list = categories ?? [];
+    const options = [
+      { value: ALL_CATEGORIES, label: 'Every category' },
+      ...list.map((c) => ({
+        value: c.name,
+        label: c.count > 0 ? `${c.name} (${c.count})` : c.name,
+      })),
+      { value: UNCATEGORISED, label: 'No category' },
+    ];
+    // Pinned so a filter set before the list arrived never renders a blank
+    // trigger — the guard v1's product screen learned the same way.
+    if (category && category !== UNCATEGORISED && !list.some((c) => c.name === category)) {
+      options.splice(1, 0, { value: category, label: category });
+    }
+    return options;
+  }, [categories, category]);
 
   const metrics: Metric[] = useMemo(
     () => [
@@ -63,6 +135,10 @@ export default function Inventory() {
       { label: 'Set aside', value: String(all.reduce((n, r) => n + r.reserved, 0)) },
       { label: 'Available', value: String(all.reduce((n, r) => n + r.available, 0)) },
       { label: 'Oversold', value: String(all.filter((r) => r.available < 0).length) },
+      {
+        label: 'Categories on this page',
+        value: String(new Set(all.map((r) => r.category).filter(Boolean)).size),
+      },
     ],
     [all],
   );
@@ -101,6 +177,18 @@ export default function Inventory() {
         ) : (
           <Badge>{humanise(r.variantStatus)}</Badge>
         ),
+    },
+    {
+      key: 'category',
+      header: 'Category',
+      label: 'Category',
+      /*
+       * `r.category ||` rather than a null test: the column is `NOT NULL` and an
+       * empty string is what uncategorised has always been. A bundle older than
+       * the field answers without it, which is why the read is `??`-guarded above
+       * and why an absent label here must still say so rather than render nothing.
+       */
+      render: (r) => r.category || <span className="muted">Uncategorised</span>,
     },
     {
       key: 'onHand', mobile: 'keep',
@@ -178,13 +266,35 @@ export default function Inventory() {
             setTab(next);
           },
         }}
+        filter={{
+          label: 'Category',
+          value: category || ALL_CATEGORIES,
+          options: categoryOptions,
+          onChange: (next) =>
+            resetPaging(() => setCategory(next === ALL_CATEGORIES ? '' : next)),
+        }}
         search={{
           value: search,
           placeholder: 'Filter the variants on this page',
           onChange: setSearch,
         }}
         empty={
-          search ? (
+          category && !search ? (
+            <EmptyState
+              icon={<Boxes />}
+              title={
+                category === UNCATEGORISED
+                  ? 'Nothing is without a category'
+                  : `Nothing is stocked under “${category}”`
+              }
+              body="Nothing matches this category along with the other filters. Clearing the category shows the rest of the stock."
+              actions={
+                <Button onClick={() => resetPaging(() => setCategory(''))}>
+                  Show every category
+                </Button>
+              }
+            />
+          ) : search ? (
             <EmptyState
               icon={<Boxes />}
               title="No variants match that filter"
