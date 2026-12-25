@@ -163,6 +163,10 @@ a:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  /* A heading and its action buttons are two groups that cannot both keep their
+     width on a phone. Wrapping only engages when they genuinely do not fit, so
+     no desktop row changes shape. */
+  flex-wrap: wrap;
   gap: var(--s3);
   padding: var(--s4) var(--s4) var(--s3);
 }
@@ -217,8 +221,73 @@ a:hover {
   gap: var(--s2);
 }
 
+/* Opt into the phone stack below for a row whose children are FORM CONTROLS
+   sitting side by side. `:has()` catches the rows written before it existed, and
+   this is for the ones it cannot see — a control nested deeper than one box. */
+.row--fields {
+  align-items: flex-start;
+  gap: var(--s3);
+}
+
 .spacer {
   flex: 1;
+}
+
+/* ═══ NOTHING WIDER THAN THE CARD HOLDING IT ════════════════════════════════
+   The mechanism behind nearly every sideways overflow in the phone layout: a
+   flex item's `min-width` resolves to `auto`, which means it refuses to go
+   below its own content. A `datetime-local` box wants about 230px of its own,
+   so a Starts/Ends pair inside a 327px card is wider than the card — the card
+   paints past its own rounded corner, and `.main` grows a sideways scrollbar
+   under a page the person expected to scroll DOWN.
+
+   Three moves, all below the same 34rem phone breakpoint `Field.tsx` already
+   uses for its segmented collapse, so nothing at desktop widths shifts at all:
+
+   1. `flex-wrap` on every row — the cheap catch-all for a row of buttons, which
+      must wrap rather than shrink: `.btn` is fixed-height and `nowrap`, so a
+      squeezed button spills its own label.
+   2. `min-width: 0` on the boxes holding controls, so they shrink to the room
+      they were given. Buttons are excluded for the reason above; `svg` because
+      an icon sized by attribute has no text to give way.
+   3. `flex-basis` on the children of a control row, so two of them cannot share
+      a line: with a 16rem basis each, a 327px card puts the second one on its
+      own full-width line. A date box squeezed to 160px would lose its segments
+      — stacked at full width it is usable, which is the whole point. Icons are
+      left out: a leading `Truck` beside a parcel is decoration, not a column.
+
+   `!important` on the basis is not sloppiness: these rows set `flex: 1` inline
+   in the JSX, and an inline style outranks any rule in a stylesheet. */
+@media (max-width: 34rem) {
+  .row {
+    flex-wrap: wrap;
+  }
+
+  .row > div:not(.btn),
+  .row > span:not(.btn),
+  .row > label:not(.btn) {
+    min-width: 0;
+  }
+
+  .row--fields,
+  .row:has(> .field),
+  .row:has(> div > .field),
+  .row:has(> .pickr),
+  .row:has(> .mpick),
+  .row:has(> .affix),
+  .row:has(> div > .input) {
+    flex-wrap: wrap;
+  }
+
+  .row--fields > *:not(svg),
+  .row:has(> .field) > *:not(svg),
+  .row:has(> div > .field) > *:not(svg),
+  .row:has(> .pickr) > *:not(svg),
+  .row:has(> .mpick) > *:not(svg),
+  .row:has(> .affix) > *:not(svg),
+  .row:has(> div > .input) > *:not(svg) {
+    flex: 1 1 16rem !important;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

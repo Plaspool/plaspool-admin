@@ -422,6 +422,10 @@
 .select,
 .textarea {
   width: 100%;
+  /* `width: 100%` is not enough inside a flex row: a date or number box carries
+     an intrinsic content width, and without this the box keeps it and pushes the
+     row past the card. See the phone block in `base.css`. */
+  min-width: 0;
   min-height: var(--ctl-h-lg);
   padding: var(--s2) var(--s3);
   background: var(--surface);

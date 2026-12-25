@@ -604,7 +604,7 @@ export default function DiscountNew() {
                     hint="The member list this discount is attached to."
                     onChange={(e) => setProgrammeName(e.target.value)}
                   />
-                  <div className="row" style={{ alignItems: 'flex-start', gap: 'var(--s3)' }}>
+                  <div className="row row--fields">
                     <div style={{ flex: 1 }}>
                       <TextField
                         label="Programme key"
@@ -637,7 +637,7 @@ export default function DiscountNew() {
               ) : null}
 
               <div className="stack stack--tight">
-                <div className="row" style={{ justifyContent: 'space-between' }}>
+                <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
                   <span className="field__label">
                     {automatic ? 'Offer code' : 'Discount code'}
                   </span>
@@ -711,7 +711,7 @@ export default function DiscountNew() {
                   onChange={(e) => setPercent(e.target.value)}
                 />
               ) : kind === 'fixed_amount' ? (
-                <div className="row" style={{ alignItems: 'flex-start', gap: 'var(--s3)' }}>
+                <div className="row row--fields">
                   <div style={{ flex: 1 }}>
                     <MoneyField
                       label="Amount off"
@@ -725,7 +725,7 @@ export default function DiscountNew() {
                   <CurrencyPicker currency={currency} onChange={setCurrency} />
                 </div>
               ) : (
-                <div className="row" style={{ alignItems: 'flex-start', gap: 'var(--s3)' }}>
+                <div className="row row--fields">
                   <div style={{ flex: 1 }}>
                     <MoneyField
                       label="Only waive up to (optional)"
@@ -791,7 +791,7 @@ export default function DiscountNew() {
 
             <div className="stack stack--tight">
               <h3 style={{ fontSize: 'var(--t-md)' }}>Active dates</h3>
-              <div className="row" style={{ alignItems: 'flex-start', gap: 'var(--s3)' }}>
+              <div className="row row--fields">
                 <div style={{ flex: 1 }}>
                   <TextField
                     label="Starts"
