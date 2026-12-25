@@ -64,14 +64,48 @@ const TABS: { value: Tab; label: string }[] = [
 /** The state an operator actually cares about, which is NOT the `status`
  *  column on its own: an `active` code whose window closed yesterday is
  *  expired, and one whose window opens next week is scheduled. The server
- *  stores the two facts separately and the row has to combine them. */
-function derive(d: Discount, now: number): { label: string; tone: 'ok' | 'warn' | 'critical' | 'neutral'; tab: Tab } {
+ *  stores the two facts separately and the row has to combine them.
+ *
+ *  THE OWNING PROGRAMME IS A THIRD FACT, AND IT MAY ONLY SUBTRACT. An automatic
+ *  offer is resolved by `server/marketing/promotions/port.ts`, which requires
+ *  `p.status = 'active'` and the programme's own window on top of the code's: an
+ *  archived or paused campaign stops honouring its members while the code row stays
+ *  `active` in the database. Keeping the row is deliberate — it carries the
+ *  redemption history — so the honest fix is here rather than in the write: a badge
+ *  that still said "Active" after archiving was promising a discount the checkout
+ *  had already refused. The words follow `Promotions.tsx#derive` so one status is
+ *  called one thing on both screens, and the row says WHICH half switched it off. */
+function derive(
+  d: Discount,
+  now: number,
+  programme?: Promotion,
+): { label: string; tone: 'ok' | 'warn' | 'critical' | 'neutral'; tab: Tab } {
   if (d.status === 'disabled') return { label: 'Disabled', tone: 'neutral', tab: 'disabled' };
   if (d.endsAt !== null && d.endsAt < now) return { label: 'Expired', tone: 'critical', tab: 'expired' };
   if (d.startsAt !== null && d.startsAt > now) return { label: 'Scheduled', tone: 'warn', tab: 'scheduled' };
   if (d.maxRedemptions !== null && d.redeemedCount >= d.maxRedemptions)
     return { label: 'Used up', tone: 'critical', tab: 'expired' };
+  if (programme) {
+    if (programme.status === 'archived')
+      return { label: 'Programme archived', tone: 'neutral', tab: 'disabled' };
+    if (programme.status === 'paused')
+      return { label: 'Programme paused', tone: 'warn', tab: 'disabled' };
+    if (programme.status === 'draft')
+      return { label: 'Programme draft', tone: 'neutral', tab: 'scheduled' };
+    if (programme.endsAt !== null && programme.endsAt < now)
+      return { label: 'Programme ended', tone: 'critical', tab: 'expired' };
+    if (programme.startsAt !== null && programme.startsAt > now)
+      return { label: 'Programme scheduled', tone: 'warn', tab: 'scheduled' };
+  }
   return { label: 'Active', tone: 'ok', tab: 'active' };
+}
+
+/** Rows whose CODE is fine and whose CAMPAIGN is not: the difference between the badge
+ *  with the programme overlaid and the badge without it. `Active now` already leaves
+ *  these out, so without a number of their own they would simply be missing rows. */
+function heldByProgramme(d: Discount, now: number, gatedBy: Map<string, Promotion>): boolean {
+  const p = gatedBy.get(d.id);
+  return p !== undefined && derive(d, now).tab === 'active' && derive(d, now, p).tab !== 'active';
 }
 
 function valueOf(d: Discount): string {
@@ -127,27 +161,39 @@ export default function Discounts() {
     return byId;
   }, [programmes.data]);
 
+  /* Only the OFFER arm is gated by a campaign, so only the offer arm is overlaid.
+     A member-code TEMPLATE is never resolved at checkout whatever its programme
+     says — the `meta` line beside it already says what it is for. */
+  const gatedBy = useMemo(() => {
+    const byId = new Map<string, Promotion>();
+    for (const [codeId, owner] of owners) {
+      if (owner.role === 'offer') byId.set(codeId, owner.promotion);
+    }
+    return byId;
+  }, [owners]);
+
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
     return all.filter((d) => {
-      if (tab !== 'all' && derive(d, now).tab !== tab) return false;
+      if (tab !== 'all' && derive(d, now, gatedBy.get(d.id)).tab !== tab) return false;
       if (!q) return true;
       return d.code.toLowerCase().includes(q) || (d.note ?? '').toLowerCase().includes(q);
     });
-  }, [all, tab, search, now]);
+  }, [all, tab, search, now, gatedBy]);
 
   const metrics: Metric[] = useMemo(() => {
-    const live = all.filter((d) => derive(d, now).tab === 'active');
+    const live = all.filter((d) => derive(d, now, gatedBy.get(d.id)).tab === 'active');
     const redemptions = all.reduce((n, d) => n + d.redeemedCount, 0);
     return [
       { label: 'Codes', value: String(all.length) },
       { label: 'Automatic', value: String(all.filter((d) => owners.has(d.id)).length) },
       { label: 'Active now', value: String(live.length) },
-      { label: 'Scheduled', value: String(all.filter((d) => derive(d, now).tab === 'scheduled').length) },
+      { label: 'Held by programme', value: String(all.filter((d) => heldByProgramme(d, now, gatedBy)).length) },
+      { label: 'Scheduled', value: String(all.filter((d) => derive(d, now, gatedBy.get(d.id)).tab === 'scheduled').length) },
       { label: 'Redemptions', value: String(redemptions) },
       { label: 'Percent codes', value: String(all.filter((d) => d.kind === 'percent').length) },
     ];
-  }, [all, now, owners]);
+  }, [all, now, owners, gatedBy]);
 
   async function setStatus(d: Discount, status: 'active' | 'disabled') {
     setBusyId(d.id);
@@ -201,7 +247,7 @@ export default function Discounts() {
       header: 'Status',
       tight: true,
       render: (d) => {
-        const s = derive(d, now);
+        const s = derive(d, now, gatedBy.get(d.id));
         return <Badge tone={s.tone}>{s.label}</Badge>;
       },
     },
