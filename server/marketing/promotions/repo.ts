@@ -12,7 +12,7 @@ import {
   StaleMarketingWriteError,
 } from '../errors';
 import { ID, newId } from '../ids';
-import { scopeList } from '../discounts/repo';
+import { scopeParam } from '../discounts/repo';
 import type { SQL } from 'drizzle-orm';
 import type { Db } from '../../db/client';
 import type {
@@ -561,12 +561,13 @@ export async function createPromotion(
   const offer = draft.offer ?? null;
   const values = offer ? offerValuesFragment(offer) : null;
 
-  /* Same `scopeList` the typed-code path folds through, so the trim / blank-drop /
-     case-folded dedupe is one decision in the build. `'[]'` for a waiver, where the
-     CHECK `marketing_discount_codes_scope_kind_ck` demands exactly that. */
+  /* Same `scopeParam` the typed-code path folds and binds through, so the trim /
+     blank-drop / case-folded dedupe AND the array-literal rule are one decision in
+     the build. An empty list binds as `{}`, which is what the CHECK
+     `marketing_discount_codes_scope_kind_ck` demands of a waiver. */
   const scoped = offer && offer.kind !== 'free_shipping' ? offer : null;
-  const scopeCategories = JSON.stringify(scopeList(scoped?.scopeCategories));
-  const scopeTags = JSON.stringify(scopeList(scoped?.scopeTags));
+  const scopeCategories = scopeParam(scoped?.scopeCategories);
+  const scopeTags = scopeParam(scoped?.scopeTags);
 
   /* NO OFFER MEANS NO INSERT ANYWHERE IN THE STATEMENT, which is why the first CTE is
      a `SELECT ... WHERE false` rather than an `INSERT ... WHERE false`: Postgres runs a
@@ -582,7 +583,7 @@ export async function createPromotion(
            promotion_id, apply_mode, revision, created_at, updated_at, created_by)
         SELECT ${newId(ID.discount)}, ${offer.code}, ${values.kind}, ${values.percentBps},
                ${values.amountMinor}, ${values.currency}, ${values.shippingCapMinor},
-               ${scopeCategories}::text[], ${scopeTags}::text[],
+               ${scopeCategories}, ${scopeTags},
                'active', ${values.startsAt}, ${values.endsAt}, ${values.maxRedemptions},
                0, ${`Automatic offer for promotion ${id}. Never typable — apply_mode is 'auto'.`},
                ${id}, 'auto', 1, ${opts.now}, ${opts.now}, ${opts.actorId}::uuid
