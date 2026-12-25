@@ -220,7 +220,7 @@ export function Palette({ open, onClose }: { open: boolean; onClose: () => void 
                   ? 'Free delivery'
                   : `Up to ${money(d.shippingCapMinor, d.currency ?? 'NGN')} off delivery`
                 : money(d.amountMinor ?? 0, d.currency ?? 'NGN'),
-          to: '/discounts',
+          to: '/promotions/discounts',
         }));
       if (hits.length) result.push({ label: 'Discounts', hits });
     }

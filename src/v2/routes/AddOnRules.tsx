@@ -8,6 +8,7 @@ import { Card } from '../ui/Card';
 import { currencySign, groupMajorInput, moneyInputHandlers } from '../ui/Field';
 import { Button } from '../ui/primitives';
 import { SearchSelect } from '../ui/SearchSelect';
+import { Picker } from '../ui/Picker';
 import { ATTRIBUTE_LABELS, BASIS_LABELS, MODE_LABELS, NUMBER_OPS, SET_OPS, kindOf } from './add-on-copy';
 
 /**
@@ -23,13 +24,36 @@ import { ATTRIBUTE_LABELS, BASIS_LABELS, MODE_LABELS, NUMBER_OPS, SET_OPS, kindO
  *
  * Every string here is the admin's vocabulary (CLAUDE.md §7) and every picker
  * reads the registry, so an attribute added in shared/ appears here with no
- * edit. The pickers are NATIVE selects drawn as pills: the keyboard and the
- * screen reader get a real control, and a test can `selectOptions` on it.
+ * edit. The pickers are the app's own `Picker` drawn as pills rather than native
+ * `<select>`s: once a native menu opens it belongs to Windows, and "for the
+ * order" beside "for each item" is precisely the pair that needs the sentence
+ * under it to be drawn in the admin's type.
  */
 
 /** The three outcomes a rule can decide, in the admin's words. */
-const OUTCOMES = ADD_ON_MODES.map((value) => ({ value, label: MODE_LABELS[value] }));
-const BASES = ADD_ON_BASES.map((value) => ({ value, label: BASIS_LABELS[value] }));
+const MODE_HINTS: Record<AddOnMode, string> = {
+  ask: 'They are offered it at checkout and pay only if they take it',
+  include: 'It goes in with the order, at the price, without asking',
+  opt_out: 'It is already in the price and they may remove it',
+};
+const BASIS_HINTS: Record<AddOnBasis, string> = {
+  order: 'Charged once, however much they buy',
+  item: 'Multiplied by the number of items in the cart',
+};
+const OUTCOMES = ADD_ON_MODES.map((value) => ({ value, label: MODE_LABELS[value], description: MODE_HINTS[value] }));
+const BASES = ADD_ON_BASES.map((value) => ({ value, label: BASIS_LABELS[value], description: BASIS_HINTS[value] }));
+const SET_OP_OPTIONS = SET_OPS.map((o) => ({
+  value: o.value,
+  label: o.label,
+  description:
+    o.value === 'any_in'
+      ? 'Matches when one of the values below is in the cart'
+      : 'Matches when none of the values below is in the cart',
+}));
+const YES_NO = [
+  { value: 'yes', label: 'Yes' },
+  { value: 'no', label: 'No' },
+] as const;
 
 /**
  * The money box's label, which is NOT always "Charge" any more. Under
@@ -322,26 +346,21 @@ function ConditionRow({
   return (
     <div className="rule__cond">
       <div className="rule__pills">
-        <select
-          className="rule__pill"
-          aria-label="Attribute"
+        <Picker<AddOnAttribute>
+          label="Attribute"
+          variant="pill"
           value={condition.attribute}
-          onChange={(e) => onChange(blankCondition(e.currentTarget.value as AddOnAttribute))}
-        >
-          {ATTRIBUTES.map((a) => (
-            <option key={a} value={a}>
-              {ATTRIBUTE_LABELS[a]}
-            </option>
-          ))}
-        </select>
+          options={ATTRIBUTES.map((a) => ({ value: a, label: ATTRIBUTE_LABELS[a] }))}
+          onChange={(next) => onChange(blankCondition(next))}
+        />
 
         {numeric ? (
-          <select
-            className="rule__pill"
-            aria-label="Operator"
+          <Picker
+            label="Operator"
+            variant="pill"
             value={numeric.op}
-            onChange={(e) => {
-              const op = e.currentTarget.value as (typeof NUMBER_OPS)[number]['value'];
+            options={NUMBER_OPS.map((o) => ({ value: o.value, label: o.label }))}
+            onChange={(op) => {
               const current = 'value' in numeric ? numeric.value : numeric.min;
               onChange(
                 op === 'between'
@@ -349,40 +368,27 @@ function ConditionRow({
                   : { attribute: numeric.attribute, op, value: current, uid: numeric.uid },
               );
             }}
-          >
-            {NUMBER_OPS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
+          />
         ) : null}
 
         {kind === 'set' && (condition.op === 'any_in' || condition.op === 'none_in') ? (
-          <select
-            className="rule__pill"
-            aria-label="Operator"
+          <Picker
+            label="Operator"
+            variant="pill"
             value={condition.op}
-            onChange={(e) => onChange({ ...condition, op: e.currentTarget.value as 'any_in' | 'none_in' })}
-          >
-            {SET_OPS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
+            options={SET_OP_OPTIONS}
+            onChange={(op) => onChange({ ...condition, op })}
+          />
         ) : null}
 
         {kind === 'flag' && condition.op === 'is' ? (
-          <select
-            className="rule__pill"
-            aria-label="Value"
+          <Picker<'yes' | 'no'>
+            label="Value"
+            variant="pill"
             value={condition.value ? 'yes' : 'no'}
-            onChange={(e) => onChange({ ...condition, value: e.currentTarget.value === 'yes' })}
-          >
-            <option value="yes">Yes</option>
-            <option value="no">No</option>
-          </select>
+            options={YES_NO}
+            onChange={(next) => onChange({ ...condition, value: next === 'yes' })}
+          />
         ) : null}
 
         <span className="rule__spacer" />
@@ -442,18 +448,13 @@ export function AddOnRules({
       {rules.map((rule, i) => (
         <section key={rule.uid} className="rule" data-testid={`rule-${i}`} aria-label={`Rule ${i + 1}`}>
           <div className="rule__head">
-            <select
-              className="rule__pill"
-              aria-label="What happens"
+            <Picker<AddOnMode>
+              label="What happens"
+              variant="pill"
               value={rule.then}
-              onChange={(e) => update(i, { ...rule, then: e.currentTarget.value as AddOnMode })}
-            >
-              {OUTCOMES.map((o) => (
-                <option key={o.value} value={o.value}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
+              options={OUTCOMES}
+              onChange={(then) => update(i, { ...rule, then })}
+            />
             <span className="rule__spacer" />
             {/* Empty charges the add-on's price (the placeholder shows it); 0 makes it free. */}
             <span className="rule__charge" title={moneyHint(rule.then)}>
@@ -470,18 +471,13 @@ export function AddOnRules({
                 }}
               />
               {/* Reads straight on from the money: ₦500 for each item. */}
-              <select
-                className="rule__pill"
-                aria-label="How often"
+              <Picker<AddOnBasis>
+                label="How often"
+                variant="pill"
                 value={basisFor(rule)}
-                onChange={(e) => update(i, { ...rule, basis: e.currentTarget.value as AddOnBasis })}
-              >
-                {BASES.map((b) => (
-                  <option key={b.value} value={b.value}>
-                    {b.label}
-                  </option>
-                ))}
-              </select>
+                options={BASES}
+                onChange={(basis) => update(i, { ...rule, basis })}
+              />
             </span>
             {rules.length > 1 ? (
               <Button tone="plain" iconOnly aria-label="Remove rule" onClick={() => onChange(rules.filter((_, j) => j !== i))}>

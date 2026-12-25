@@ -83,12 +83,14 @@ export const NAV: NavEntry[] = [
   },
   /* Promotions owns the rail slot Discounts used to hold, and Discounts is its child
      rather than a sibling: an automatic promotion code is not typable, so the two
-     lists are really one question — "what is off, and who gets it". */
+     lists are really one question — "what is off, and who gets it". The child lives
+     UNDER the parent's path, the way `/products/add-ons` does, because the rail only
+     renders a group's children while the group is active. */
   {
     to: '/promotions',
     label: 'Promotions',
     icon: <Sprout />,
-    children: [{ to: '/discounts', label: 'Discount codes' }],
+    children: [{ to: '/promotions/discounts', label: 'Discount codes' }],
   },
   {
     to: '/content',

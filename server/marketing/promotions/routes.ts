@@ -129,6 +129,16 @@ const OfferWindowFields = {
   maxRedemptions: z.number().int().min(1).max(INT4_MAX).nullable().optional(),
 } as const;
 
+/** `discounts/routes.ts#SCOPE_LIST` and `marketing_discount_codes_scope_*_ck` both
+ *  cap at 20. On the two money arms of CREATE only — a waiver reads no basket line,
+ *  and a repriced offer's scope is already a promise on a printed flyer. */
+const SCOPE_LIST = z.array(z.string().trim().min(1).max(64)).max(20).optional();
+
+const OfferScopeFields = {
+  scopeCategories: SCOPE_LIST,
+  scopeTags: SCOPE_LIST,
+} as const;
+
 // ------------------------------------------------------------------ the offer
 
 /**
@@ -150,6 +160,7 @@ const OfferBody = z
         kind: z.literal('percent'),
         percentBps: PERCENT_BPS,
         ...OfferWindowFields,
+        ...OfferScopeFields,
       })
       .strict(),
     z
@@ -159,6 +170,7 @@ const OfferBody = z
         amountMinor: AMOUNT_MINOR,
         currency: CURRENCY,
         ...OfferWindowFields,
+        ...OfferScopeFields,
       })
       .strict(),
     z

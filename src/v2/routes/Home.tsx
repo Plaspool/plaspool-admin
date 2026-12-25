@@ -310,7 +310,7 @@ export default function Home() {
           </span>
         </Link>
 
-        <Link to="/discounts" className="bento__card bento__card--b">
+        <Link to="/promotions/discounts" className="bento__card bento__card--b">
           <span className="bento__art">
             <CouponArt />
           </span>
