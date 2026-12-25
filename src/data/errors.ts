@@ -81,6 +81,32 @@ export class ApiError extends Error {
 }
 
 /**
+ * ONE SENTENCE FOR A SERVER FAILURE, AND IT KEEPS THE REFERENCE ID.
+ *
+ * A 500's body is `{error:'internal', requestId}` and nothing else — BY DESIGN,
+ * because `server/middleware/errors.ts` writes the detail to the log beside that
+ * id rather than returning it. `ApiError`'s own message then falls back to the
+ * bare code (line 71), so a route that toasts `err.message` shows an operator
+ * the word `internal` and throws away the only thing that turns "it broke" into
+ * a traceable incident. `fallback` is the sentence that route already had;
+ * a server failure gets it plus the reference, and everything else — a 409 with
+ * real words, an `ImageError`, a TypeError from the fetch itself — keeps exactly
+ * what it said before, because those messages are already about the operator's
+ * action rather than about a database row.
+ *
+ * `fallback` carries no full stop: this is the place that decides where the
+ * sentence ends, so that eight routes cannot disagree about it.
+ */
+export function serverWords(err: unknown, fallback: string): string {
+  if (err instanceof ApiError && (err.status >= 500 || err.code === 'internal')) {
+    return err.requestId === undefined
+      ? `${fallback}.`
+      : `${fallback} — reference ${err.requestId}.`;
+  }
+  return err instanceof Error && err.message ? err.message : `${fallback}.`;
+}
+
+/**
  * 409 `{ error: 'stale_write', expected, actual, post }` — the CAS lost.
  *
  * `post` IS THE SERVER'S CURRENT POST, CONTENT AND ALL. Verified rather than

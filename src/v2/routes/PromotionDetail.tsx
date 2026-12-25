@@ -13,7 +13,7 @@ import {
   Users,
 } from 'lucide-react';
 import { moneyRefusalMessage, parseMajor, plainMajor } from '../../data/api-shop';
-import { ApiError } from '../../data/errors';
+import { ApiError, serverWords } from '../../data/errors';
 import type { Discount } from '../../data/api-marketing';
 import { discountsApi, scopeWords } from '../data/discounts';
 import {
@@ -318,7 +318,7 @@ export default function PromotionDetail() {
         // Our own abort surfaces from the data layer as an ApiError, not a bare
         // AbortError, so the signal is the test rather than the error's shape.
         if (controller.signal.aborted) return;
-        setLoadError(cause instanceof Error && cause.message ? cause.message : 'Something went wrong.');
+        setLoadError(serverWords(cause, 'Something went wrong'));
       });
     return () => controller.abort();
   }, [id]);
@@ -449,7 +449,7 @@ export default function PromotionDetail() {
           'critical',
         );
       } else {
-        toast.show(cause instanceof Error && cause.message ? cause.message : 'Could not save.', 'critical');
+        toast.show(serverWords(cause, 'Could not save'), 'critical');
       }
     } finally {
       setSaving(false);
@@ -484,7 +484,7 @@ export default function PromotionDetail() {
       programmesAsync.reload();
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 409) setConflict(true);
-      else toast.show(cause instanceof Error && cause.message ? cause.message : 'Could not change that.', 'critical');
+      else toast.show(serverWords(cause, 'Could not change that'), 'critical');
     } finally {
       setSaving(false);
       setDetach(false);
@@ -511,7 +511,7 @@ export default function PromotionDetail() {
       codesAsync.reload();
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 409) setConflict(true);
-      else toast.show(cause instanceof Error && cause.message ? cause.message : 'Could not detach that offer.', 'critical');
+      else toast.show(serverWords(cause, 'Could not detach that offer'), 'critical');
     } finally {
       setSaving(false);
       setDetach(false);
