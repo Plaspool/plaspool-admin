@@ -121,10 +121,11 @@ export interface PromotionEvent {
   occurredAt: number;
 }
 
-/** The three arms of what a member gets off an order, as the wizard holds them. */
+/** The three arms of what a member gets off an order, as the wizard holds them.
+ *  `scopeCategories` / `scopeTags` are CREATE-only, like the discount's own rule. */
 export type OfferDraft =
-  | { kind: 'percent'; code: string; percentBps: number; startsAt?: number | null; endsAt?: number | null; maxRedemptions?: number | null }
-  | { kind: 'fixed_amount'; code: string; amountMinor: number; currency: string; startsAt?: number | null; endsAt?: number | null; maxRedemptions?: number | null }
+  | { kind: 'percent'; code: string; percentBps: number; scopeCategories?: string[]; scopeTags?: string[]; startsAt?: number | null; endsAt?: number | null; maxRedemptions?: number | null }
+  | { kind: 'fixed_amount'; code: string; amountMinor: number; currency: string; scopeCategories?: string[]; scopeTags?: string[]; startsAt?: number | null; endsAt?: number | null; maxRedemptions?: number | null }
   | { kind: 'free_shipping'; code: string; shippingCapMinor?: number; currency?: string; startsAt?: number | null; endsAt?: number | null; maxRedemptions?: number | null };
 
 /** Same arms, minus the literal, for a programme whose offer is being repriced. */

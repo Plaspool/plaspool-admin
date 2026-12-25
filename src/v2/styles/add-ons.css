@@ -151,39 +151,12 @@
   border-bottom: 1px solid var(--border);
 }
 
-/* A select drawn as a pill — the "Type ⌃ is equal to ⌃" of the reference.
-   Native, so the keyboard and the screen reader get a real select. */
-.rule__pill {
-  appearance: none;
-  height: var(--ctl-h);
-  max-width: 100%;
-  padding: 0 var(--s6) 0 var(--s3);
-  border: 1px solid transparent;
-  border-radius: var(--r-md);
-  background-color: var(--surface-sunken);
-  color: var(--ink-strong);
-  font: inherit;
-  font-size: var(--t-md);
-  font-weight: var(--w-medium);
-  cursor: pointer;
-  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23616161' stroke-width='1.6' stroke-linecap='round'%3E%3Cpath d='M5 6.5 8 3.5l3 3M5 9.5l3 3 3-3'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right var(--s2) center;
-  background-size: 14px;
-}
-
-.rule__pill:hover {
-  background-color: var(--surface-hover);
-}
-
-.rule__pill:focus {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
-}
-
-.rule__head .rule__pill {
-  background-color: var(--surface);
+/* The rule row's dropdowns are the app's own `Picker` pills — geometry and skin
+   live in ui.css under PICKER. Only the context differs here: in the head the
+   pills carry a real border, because the two decisions a rule is made of should
+   read as controls rather than as quiet affordances inside a condition row. */
+.rule__head .pickr__trigger--pill {
+  background: var(--surface);
   border-color: var(--border);
 }
 
@@ -210,14 +183,17 @@
 /* The three outcome labels are a clause each now, so the head's first pill is
    the one that has to give. It shrinks before the money does; below 32rem it
    takes the whole line and the money row sits under it. */
-.rule__head > .rule__pill:first-child {
+.rule__head > .pickr--pill:first-child {
   flex: 0 1 auto;
   min-width: 8rem;
-  text-overflow: ellipsis;
+}
+
+.rule__head > .pickr--pill:first-child .pickr__trigger--pill {
+  width: 100%;
 }
 
 @media (max-width: 32rem) {
-  .rule__head > .rule__pill:first-child {
+  .rule__head > .pickr--pill:first-child {
     flex: 1 1 100%;
   }
 

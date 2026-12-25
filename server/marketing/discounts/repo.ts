@@ -180,7 +180,7 @@ function textList(value: unknown): string[] {
  * reason. Kept to the zod cap so a caller that bypasses the route cannot widen the
  * column past the CHECK either.
  */
-function scopeList(values: readonly string[] | undefined): string[] {
+export function scopeList(values: readonly string[] | undefined): string[] {
   const seen = new Set<string>();
   const names: string[] = [];
   for (const value of values ?? []) {

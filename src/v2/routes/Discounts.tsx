@@ -25,11 +25,11 @@ import { useToast } from '../ui/Toast';
  *
  * v2 SHIPPED THE TABLE WITH A GAP NOTICE ABOVE IT; the owner had the notice
  * removed on 2026-08-31, accepting the storefront gap as their own knowledge
- * rather than a banner. THE GAP IS NOW CLOSED, SOMEWHERE ELSE: the automatic
- * discount — money off with no code to type — is a promotion's own offer, made
- * and unmade on `/promotions`. This form still creates only typable codes,
- * because `POST /marketing/discounts` has no `apply_mode` and an automatic code
- * without a member list would be a public discount wearing a private hat.
+ * rather than a banner. THE GAP IS CLOSED: the create screen makes both kinds now.
+ * A typed code goes to `POST /marketing/discounts`; an automatic one goes to
+ * `POST /marketing/promotions` with its `offer`, because `apply_mode = 'auto'`
+ * means the row is meaningless without the member list that resolves it — and that
+ * is the only statement that writes the two of them together.
  *
  * ── WHAT THE UI DELIBERATELY DOES NOT OFFER ────────────────────────────────
  * There is no "Edit" on a row. The server has no route for changing what a code
@@ -336,7 +336,7 @@ export default function Discounts() {
           onClose={() => setPicking(false)}
           onPick={(kind) => {
             setPicking(false);
-            navigate(`/discounts/new?kind=${kind}`);
+            navigate(`/promotions/discounts/new?kind=${kind}`);
           }}
         />
       ) : null}
@@ -349,10 +349,10 @@ export default function Discounts() {
 /**
  * The modal the reference admin opens before the create form.
  *
- * IT LISTS THE UNSUPPORTED TYPES TOO, disabled and labelled. Showing only the
- * types this backend can do would make the product look like it has decided
- * against per-product discounts, when in fact nobody has built one. Disabled
- * rows say which it is, and they are also the roadmap the next session reads.
+ * THREE TYPES, because that is what the engine prices: a share, a sum, a waiver.
+ * What a discount is WORTH and what it APPLIES TO are different questions, so
+ * category and tag scope is a condition on the next screen rather than a fourth
+ * card here — a fourth card would be a type the backend does not have.
  */
 function TypePicker({ onClose, onPick }: { onClose: () => void; onPick: (kind: 'percent' | 'fixed_amount' | 'free_shipping') => void }) {
   return (
@@ -398,17 +398,14 @@ function TypePicker({ onClose, onPick }: { onClose: () => void; onPick: (kind: '
         </span>
       </button>
 
-      <button className="pick" type="button" disabled style={{ opacity: 0.5, cursor: 'not-allowed' }}>
-        <span className="pick__icon">
-          <Package />
-        </span>
+      <p className="pick__foot">
+        <Package />
         <span>
-          <span className="pick__title">Amount off specific products</span>
-          <span className="pick__body">
-            Not built — a code has no product or category scope in the model yet.
-          </span>
+          A percentage or a fixed amount can be narrowed to <strong>categories</strong> or{" "}
+          <strong>tags</strong> under Advanced settings on the next screen. Either kind can also
+          be made <strong>automatic</strong> — applied to a member list instead of typed.
         </span>
-      </button>
+      </p>
     </Modal>
   );
 }

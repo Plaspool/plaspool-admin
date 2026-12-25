@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { TicketPercent } from 'lucide-react';
 import {
   moneyRefusalMessage,
@@ -20,12 +20,22 @@ import {
   SHIPPING_CAP_MINOR_MAX,
   type DiscountDraft,
 } from '../data/discounts';
+import {
+  KEY_PATTERN,
+  normaliseKey,
+  promotionsApi,
+  suggestOfferCode,
+  type OfferDraft,
+  type PromotionJoinMode,
+  type PromotionPurpose,
+} from '../data/promotions';
 import { useAsync } from '../lib/useAsync';
 import { money } from '../lib/format';
 import { PageHeader } from '../ui/Page';
-import { Banner, Button } from '../ui/primitives';
-import { AffixField, Checkbox, MoneyField, Segmented, SelectField, TextArea, TextField } from '../ui/Field';
-import { TagInput } from '../ui/TagInput';
+import { Button } from '../ui/primitives';
+import { AffixField, Checkbox, MoneyField, Segmented, TextArea, TextField } from '../ui/Field';
+import { Disclosure } from '../ui/Card';
+import { MultiPicker, Picker } from '../ui/Picker';
 import { useToast } from '../ui/Toast';
 
 /**
@@ -41,9 +51,49 @@ import { useToast } from '../ui/Toast';
  * point range and the minor-unit conversion are all mirrored from the route in
  * `src/v2/data/discounts.ts` with the server named beside each one, so when the
  * contract changes there is one file to look in.
+ *
+ * BOTH METHODS ARE BUILT HERE. Automatic means `apply_mode = 'auto'`, which the
+ * typed-code route cannot write — `discounts/port.ts` answers such a row as
+ * `not_found` so nobody can type their way onto a member list — so an automatic
+ * discount is saved through `POST /marketing/promotions` with its `offer`, which
+ * is the one statement that mints the code and the member list together.
+ *
+ * THE CONDITIONS A DISCOUNT CAN ACTUALLY BE TOLD are scope, window and cap, plus
+ * membership on an automatic one. That is the whole honest list: the discount
+ * engine reads no basket threshold and no customer attribute, so nothing like
+ * "orders over ₦50,000" appears here just because a form has room for it.
  */
 
 const CURRENCIES = ['NGN', 'USD', 'GBP', 'EUR'];
+
+type Kind = 'percent' | 'fixed_amount' | 'free_shipping';
+type Method = 'code' | 'automatic';
+
+const KIND_OPTIONS: { value: Kind; label: string; description: string }[] = [
+  { value: 'percent', label: 'Percentage', description: 'A share of the order — 10%, 25%' },
+  { value: 'fixed_amount', label: 'Fixed amount', description: 'A sum off — ₦2,000, $5' },
+  { value: 'free_shipping', label: 'Free delivery', description: 'Waves the delivery charge' },
+];
+
+const PURPOSE_OPTIONS: { value: PromotionPurpose; label: string; description: string }[] = [
+  { value: 'campaign', label: 'Campaign', description: 'A promotion with an end — summer sale, launch' },
+  { value: 'educator', label: 'Educator', description: 'Teachers and schools, verified by you' },
+  { value: 'affiliate', label: 'Affiliate', description: 'Partners paid for the sales they send' },
+];
+
+const JOIN_OPTIONS: { value: PromotionJoinMode; label: string; description: string }[] = [
+  {
+    value: 'apply',
+    label: 'They ask, you approve',
+    description: 'Appear in a pending queue until you decide',
+  },
+  {
+    value: 'auto',
+    label: 'They join themselves',
+    description: 'Approved the moment they ask on the storefront',
+  },
+  { value: 'staff', label: 'Only you add people', description: 'Nobody can join; you type in the list' },
+];
 
 function CurrencyPicker({
   currency,
@@ -53,19 +103,14 @@ function CurrencyPicker({
   onChange: (code: string) => void;
 }) {
   return (
-    <div style={{ width: '7.5rem' }}>
-      <SelectField
-        label="Currency"
-        value={currency}
-        onChange={(e) => onChange(e.target.value)}
-      >
-        {CURRENCIES.map((c) => (
-          <option key={c} value={c}>
-            {c}
-          </option>
-        ))}
-      </SelectField>
-    </div>
+    <Picker
+      label="Currency"
+      variant="field"
+      style={{ width: '7.5rem' }}
+      value={currency}
+      options={CURRENCIES.map((c) => ({ value: c, label: c }))}
+      onChange={onChange}
+    />
   );
 }
 
@@ -85,12 +130,16 @@ export default function DiscountNew() {
   const toast = useToast();
 
   const kindParam = params.get('kind');
-  const [kind, setKind] = useState<'percent' | 'fixed_amount' | 'free_shipping'>(
+  const [kind, setKind] = useState<Kind>(
     kindParam === 'fixed_amount' || kindParam === 'free_shipping' ? kindParam : 'percent',
   );
 
-  const [method, setMethod] = useState<'code' | 'automatic'>('code');
+  const [method, setMethod] = useState<Method>('code');
   const [code, setCode] = useState('');
+  const [programmeName, setProgrammeName] = useState('');
+  const [keyDraft, setKeyDraft] = useState('');
+  const [purpose, setPurpose] = useState<PromotionPurpose>('campaign');
+  const [joinMode, setJoinMode] = useState<PromotionJoinMode>('apply');
   const [percent, setPercent] = useState('10');
   const [amount, setAmount] = useState('');
   const [shippingCap, setShippingCap] = useState('');
@@ -102,15 +151,15 @@ export default function DiscountNew() {
   const [note, setNote] = useState('');
   const [scopeCategories, setScopeCategories] = useState<string[]>([]);
   const [scopeTags, setScopeTags] = useState<string[]>([]);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [submitted, setSubmitted] = useState(false);
 
   /*
-   * The catalogue's own vocabulary, so a scope is chosen rather than spelled —
-   * `TagInput` adopts the stored casing off these lists, which is the same fold the
-   * engine matches on (`compute.ts#lineInScope`). Both fail soft to an empty list:
-   * not being able to read the vocabulary is no reason to refuse the form, and a
-   * name can still be typed. Same guard `Inventory.tsx` / `Products.tsx` carry.
+   * The catalogue's own vocabulary, so a scope is CHOSEN rather than spelled. Both
+   * fail soft to an empty list: not being able to read the vocabulary is no reason
+   * to refuse the form, and an unrestricted code is still the common case.
+   * Same guard `Inventory.tsx` / `Products.tsx` carry.
    */
   const { data: categoryVocab } = useAsync(
     (signal) => shopApi.listCategories(signal).catch(() => [] as ShopCategory[]),
@@ -121,16 +170,41 @@ export default function DiscountNew() {
     [],
   );
 
+  const automatic = method === 'automatic';
+  const categoryOptions = useMemo(
+    () =>
+      (categoryVocab ?? []).map((c) => ({
+        value: c.name,
+        label: c.name,
+        meta: `${c.count} item${c.count === 1 ? '' : 's'}`,
+      })),
+    [categoryVocab],
+  );
+  const tagOptions = useMemo(
+    () => (tagVocab ?? []).map((t) => ({ value: t.name, label: t.name, meta: `${t.count}` })),
+    [tagVocab],
+  );
+
   /* ── validation ───────────────────────────────────────────────────────── */
 
   const normalised = normaliseCode(code);
 
   const codeError = useMemo(() => {
-    if (!normalised) return 'Enter a code.';
+    if (!normalised) return automatic ? 'Name the offer.' : 'Enter a code.';
     if (!CODE_PATTERN.test(normalised))
       return 'Use 3–32 characters. Start with a letter or number, then letters, numbers, - or _.';
     return null;
-  }, [normalised]);
+  }, [normalised, automatic]);
+
+  const trimmedName = programmeName.trim();
+  const nameError = automatic && !trimmedName ? 'Give the member list a name.' : null;
+
+  /** Empty means "from the name", which is why the box shows the derived key
+   *  rather than an error the moment somebody clears it. */
+  const derivedKey = keyDraft || normaliseKey(trimmedName);
+  const keyError = automatic && !KEY_PATTERN.test(derivedKey)
+    ? 'Use 3–32 lowercase characters: letters, numbers, - or _, starting with a letter or number.'
+    : null;
 
   const bps = kind === 'percent' ? parsePercentToBps(percent) : null;
   const percentError =
@@ -163,19 +237,28 @@ export default function DiscountNew() {
       ? 'The limit must be a whole number, 1 or more.'
       : null;
 
-  const automaticBlocked = method === 'automatic';
+  /* Everything behind the fold, so a save that fails in there can open it rather
+     than disable the button with nobody able to see why. */
+  const advancedError = Boolean(windowError || capError);
 
-  const invalid =
-    Boolean(
-      codeError || percentError || amountError || shippingCapError || windowError || capError,
-    ) || automaticBlocked;
+  const invalid = Boolean(
+    codeError ||
+      nameError ||
+      keyError ||
+      percentError ||
+      amountError ||
+      shippingCapError ||
+      windowError ||
+      capError,
+  );
 
   /* ── the request, built once and used by both the summary and the save ── */
 
   /** Nothing named is the whole cart, which is what an empty pair of boxes has
    *  always meant. Kept as ONE flag so the draft, the summary and the card cannot
-   *  disagree about whether this code is scoped. */
+   *  disagree about whether this discount is scoped. */
   const scoped = kind !== 'free_shipping' && (scopeCategories.length > 0 || scopeTags.length > 0);
+  const scope = scoped ? { scopeCategories, scopeTags } : {};
 
   function buildDraft(): DiscountDraft | null {
     if (invalid) return null;
@@ -192,7 +275,35 @@ export default function DiscountNew() {
      * list both mean "whole cart" on the server, and not sending a pair of empty
      * arrays keeps every code written before the columns in sight identical.
      */
-    const scope = scoped ? { scopeCategories, scopeTags } : {};
+    if (kind === 'percent') {
+      return { ...common, ...scope, kind: 'percent', percentBps: bps! };
+    }
+    if (kind === 'free_shipping') {
+      if (capMinor === null) return { ...common, kind: 'free_shipping' };
+      return {
+        ...common,
+        kind: 'free_shipping',
+        shippingCapMinor: capMinor,
+        currency: currency.toUpperCase(),
+      };
+    }
+    return {
+      ...common,
+      ...scope,
+      kind: 'fixed_amount',
+      amountMinor: parsedAmount && parsedAmount.ok ? parsedAmount.minor : 0,
+      currency: currency.toUpperCase(),
+    };
+  }
+
+  function buildOffer(): OfferDraft | null {
+    if (invalid) return null;
+    const common = {
+      code: normalised,
+      startsAt: startMs,
+      endsAt: endMs,
+      maxRedemptions: capped ? capValue : null,
+    };
     if (kind === 'percent') {
       return { ...common, ...scope, kind: 'percent', percentBps: bps! };
     }
@@ -216,20 +327,44 @@ export default function DiscountNew() {
 
   async function save() {
     setSubmitted(true);
-    const draft = buildDraft();
-    if (!draft) return;
+    if (invalid && advancedError) setAdvancedOpen(true);
+    const offer = automatic ? buildOffer() : null;
+    const draft = automatic ? null : buildDraft();
+    if (!offer && !draft) return;
     setSaving(true);
     try {
-      const created = await discountsApi.create(draft);
+      if (automatic) {
+        const created = await promotionsApi.create({
+          key: derivedKey,
+          name: trimmedName,
+          purpose,
+          joinMode,
+          reapplyPolicy: 'free',
+          attributionMode: 'code',
+          rewardType: 'none',
+          status: 'active',
+          note: note.trim() ? note.trim() : null,
+          offer: offer!,
+        });
+        toast.show(`${created.name} created`);
+        navigate(`/promotions/${created.id}`);
+        return;
+      }
+      const created = await discountsApi.create(draft!);
       toast.show(`${created.code} created`);
-      navigate('/discounts');
+      navigate('/promotions/discounts');
     } catch (cause) {
       toast.show(
-        cause instanceof Error && cause.message ? cause.message : 'Couldn’t create that code.',
+        cause instanceof Error && cause.message ? cause.message : "Couldn’t create that discount.",
         'critical',
       );
       setSaving(false);
     }
+  }
+
+  function chooseMethod(next: Method) {
+    setMethod(next);
+    if (next === 'automatic' && !code.trim()) setCode(suggestOfferCode(derivedKey, bps));
   }
 
   /* Errors are hidden until the field has been touched or Save pressed —
@@ -260,8 +395,8 @@ export default function DiscountNew() {
         : 'Free delivery';
 
   /* Derived from the same state the draft is built from, like every other line in
-     the panel — a summary that says "the whole cart" beside a narrowed code is the
-     failure this panel exists to prevent. */
+     the panel — a summary that says "the whole cart" beside a narrowed discount is
+     the failure this panel exists to prevent. */
   const appliesLine =
     kind === 'free_shipping'
       ? 'Applies to the delivery charge'
@@ -269,16 +404,28 @@ export default function DiscountNew() {
         ? `Applies to ${scopeWords(scopeCategories, scopeTags)}`
         : 'Applies to the whole cart';
 
+  const windowLine = startMs || endMs
+    ? `${startMs ? new Date(startMs).toLocaleString() : 'Now'} – ${endMs ? new Date(endMs).toLocaleString() : 'no end'}`
+    : 'Any time';
+
+  /* What the closed fold would be hiding, in one line. A collapsed section that
+     says nothing is a section nobody opens. */
+  const advancedSummary = [
+    kind === 'free_shipping' ? 'Delivery charge' : appliesLine.replace(/^Applies to /, ''),
+    windowLine,
+    capped ? `${capValue} uses` : 'No usage limit',
+  ].join(' · ');
+
   return (
     <div className="page">
       <PageHeader
         icon={<TicketPercent />}
         title="Create discount"
-        backTo="/discounts"
+        backTo="/promotions/discounts"
         backLabel="Discounts"
         actions={
           <>
-            <Button size="lg" onClick={() => navigate('/discounts')}>
+            <Button size="lg" onClick={() => navigate('/promotions/discounts')}>
               Discard
             </Button>
             <Button tone="primary" size="lg" busy={saving} onClick={() => void save()}>
@@ -287,17 +434,6 @@ export default function DiscountNew() {
           </>
         }
       />
-
-      {automaticBlocked ? (
-        <Banner tone="warn" title="An automatic discount belongs to a promotion">
-          Automatic means nobody types it: the shop applies it because the shopper is on a
-          member list, so the list and the offer are made together in one place —
-          {' '}
-          <Link to="/promotions/new">New promotion</Link>. A code you create here is
-          something a customer has to know, which is the other kind. Switch back to
-          <strong> Discount code</strong> to save this one.
-        </Banner>
-      ) : null}
 
       <div className="form2">
         <div className="form2__main">
@@ -310,40 +446,86 @@ export default function DiscountNew() {
               <Segmented
                 label="Method"
                 value={method}
-                onChange={setMethod}
+                onChange={chooseMethod}
                 options={[
                   { value: 'code', label: 'Discount code' },
                   {
                     value: 'automatic',
                     label: 'Automatic discount',
-                    disabled: false,
-                    title: 'Made with the promotion it belongs to',
+                    title: 'Saved with the member list it belongs to',
                   },
                 ]}
               />
 
+              {automatic ? (
+                <div className="stack stack--tight">
+                  <TextField
+                    label="Programme name"
+                    value={programmeName}
+                    placeholder="Summer Educators"
+                    error={show(nameError, programmeName.length > 0)}
+                    hint="The member list this discount is attached to."
+                    onChange={(e) => setProgrammeName(e.target.value)}
+                  />
+                  <div className="row" style={{ alignItems: 'flex-start', gap: 'var(--s3)' }}>
+                    <div style={{ flex: 1 }}>
+                      <TextField
+                        label="Programme key"
+                        value={derivedKey}
+                        spellCheck={false}
+                        error={show(keyError, keyDraft.length > 0)}
+                        hint="Lowercase, for links and reports. Clears back to the name."
+                        onChange={(e) => setKeyDraft(normaliseKey(e.target.value))}
+                      />
+                    </div>
+                    <Picker
+                      label="Purpose"
+                      value={purpose}
+                      options={PURPOSE_OPTIONS}
+                      onChange={setPurpose}
+                      style={{ width: '11rem' }}
+                    />
+                  </div>
+                  <Picker
+                    label="Who gets it"
+                    value={joinMode}
+                    options={JOIN_OPTIONS}
+                    onChange={setJoinMode}
+                    hint="You add and approve people on the programme page once this is saved."
+                  />
+                </div>
+              ) : null}
+
               <div className="stack stack--tight">
                 <div className="row" style={{ justifyContent: 'space-between' }}>
-                  <span className="field__label">Discount code</span>
+                  <span className="field__label">
+                    {automatic ? 'Offer code' : 'Discount code'}
+                  </span>
                   <button
                     type="button"
                     className="btn btn--plain"
                     style={{ height: '1.5rem', padding: '0 var(--s2)', color: 'var(--accent)' }}
-                    onClick={() => setCode(randomCode())}
+                    onClick={() =>
+                      setCode(automatic ? suggestOfferCode(derivedKey, bps) : randomCode())
+                    }
                   >
-                    Generate random code
+                    {automatic ? 'Suggest from the programme' : 'Generate random code'}
                   </button>
                 </div>
                 <TextField
-                  label="Discount code"
+                  label={automatic ? 'Offer code' : 'Discount code'}
                   hiddenLabel
                   value={code}
                   autoCapitalize="characters"
                   spellCheck={false}
-                  placeholder="SUMMER20"
+                  placeholder={automatic ? 'SUMMERSALE-10' : 'SUMMER20'}
                   className="input mono"
                   error={show(codeError, code.length > 0)}
-                  hint="Customers type this at checkout. It is saved in capitals."
+                  hint={
+                    automatic
+                      ? 'Nobody types this — the shop applies it for a member. It is what support reads back and what a grant email prints.'
+                      : 'Customers type this at checkout. It is saved in capitals.'
+                  }
                   onChange={(e) => setCode(e.target.value)}
                 />
               </div>
@@ -356,11 +538,11 @@ export default function DiscountNew() {
               <h2 className="card__title">Discount value</h2>
             </div>
             <div className="card__body stack">
-              <SelectField
+              <Picker
                 label="Type"
                 value={kind}
-                onChange={(e) => {
-                  const next = e.target.value as 'percent' | 'fixed_amount' | 'free_shipping';
+                options={KIND_OPTIONS}
+                onChange={(next) => {
                   setKind(next);
                   /*
                    * Cleared rather than merely hidden. A scope the card no longer shows
@@ -373,12 +555,8 @@ export default function DiscountNew() {
                     setScopeTags([]);
                   }
                 }}
-                hint="A code's value cannot be changed after it is created — the server refuses it. To change one, disable it and create another."
-              >
-                <option value="percent">Percentage</option>
-                <option value="fixed_amount">Fixed amount</option>
-                <option value="free_shipping">Free delivery</option>
-              </SelectField>
+                hint="The value cannot be changed after it is created — the server refuses it. To change one, disable it and create another."
+              />
 
               {kind === 'percent' ? (
                 <AffixField
@@ -422,46 +600,54 @@ export default function DiscountNew() {
             </div>
           </section>
 
-          {/* ── applies to ───────────────────────────────────────────── */}
-          {kind === 'free_shipping' ? null : (
-            <section className="card">
-              <div className="card__head">
-                <h2 className="card__title">Applies to</h2>
-              </div>
-              <div className="card__body stack">
+          {/* ── conditions, behind a fold ─────────────────────────────── */}
+          <Disclosure
+            title="Advanced settings"
+            summary={advancedSummary}
+            open={advancedOpen}
+            onOpenChange={setAdvancedOpen}
+          >
+            {kind === 'free_shipping' ? (
+              <p className="muted" style={{ fontSize: 'var(--t-md)', lineHeight: 1.5 }}>
+                A delivery waiver reads no basket line, so it has no products to narrow.
+                Everything else below still applies to it.
+              </p>
+            ) : (
+              <div className="stack stack--tight">
+                <h3 style={{ fontSize: 'var(--t-md)' }}>Applies to</h3>
                 <p className="muted" style={{ fontSize: 'var(--t-md)', lineHeight: 1.5 }}>
-                  Leave both boxes empty and the code reduces the whole cart. Naming
+                  Leave both lists empty and the discount reduces the whole cart. Choosing
                   something narrows it: only the items that match come down, the rest pay
-                  full price, and the receipt says which items the code was worth anything
-                  on. A product has to satisfy <strong>both</strong> boxes when both are
-                  filled.
+                  full price, and the receipt says which items it was worth anything on. A
+                  product has to satisfy <strong>both</strong> lists when both are filled.
                 </p>
-                <TagInput
+                <MultiPicker
                   label="Categories"
                   value={scopeCategories}
+                  options={categoryOptions}
                   onChange={setScopeCategories}
-                  suggestions={categoryVocab ?? []}
-                  placeholder="Add a category"
-                  hint="Matches the category on the product. Any category if this box is empty."
+                  placeholder="Any category — the whole cart"
+                  addLabel="Add a category"
+                  max={20}
+                  hint="Matches the category on the product."
+                  noneHint="Matches the category on the product. Any category if this list is empty."
                 />
-                <TagInput
+                <MultiPicker
                   label="Tags"
                   value={scopeTags}
+                  options={tagOptions}
                   onChange={setScopeTags}
-                  suggestions={tagVocab ?? []}
-                  placeholder="Add a tag"
-                  hint="Matches any tag on the product. Any tag if this box is empty."
+                  placeholder="Any tag — the whole cart"
+                  addLabel="Add a tag"
+                  max={20}
+                  hint="Matches any tag on the product."
+                  noneHint="Matches any tag on the product. Any tag if this list is empty."
                 />
               </div>
-            </section>
-          )}
+            )}
 
-          {/* ── window ────────────────────────────────────────────────── */}
-          <section className="card">
-            <div className="card__head">
-              <h2 className="card__title">Active dates</h2>
-            </div>
-            <div className="card__body stack">
+            <div className="stack stack--tight">
+              <h3 style={{ fontSize: 'var(--t-md)' }}>Active dates</h3>
               <div className="row" style={{ alignItems: 'flex-start', gap: 'var(--s3)' }}>
                 <div style={{ flex: 1 }}>
                   <TextField
@@ -484,16 +670,11 @@ export default function DiscountNew() {
                 </div>
               </div>
             </div>
-          </section>
 
-          {/* ── limits + note ─────────────────────────────────────────── */}
-          <section className="card">
-            <div className="card__head">
-              <h2 className="card__title">Usage limits</h2>
-            </div>
-            <div className="card__body stack">
+            <div className="stack stack--tight">
+              <h3 style={{ fontSize: 'var(--t-md)' }}>Usage limit</h3>
               <Checkbox
-                label="Limit the number of times this code can be used"
+                label="Limit the number of times this can be used"
                 checked={capped}
                 onChange={setCapped}
               />
@@ -508,15 +689,21 @@ export default function DiscountNew() {
                   onChange={(e) => setMaxRedemptions(e.target.value)}
                 />
               ) : null}
-              <TextArea
-                label="Internal note"
-                rows={3}
-                value={note}
-                hint="Customers never see this. Clearing the box deletes the note."
-                onChange={(e) => setNote((e.target as HTMLTextAreaElement).value)}
-              />
+              <p className="muted" style={{ fontSize: 'var(--t-sm)', lineHeight: 1.5 }}>
+                A basket total is not one of the conditions a discount can be told — there is
+                no “spend at least” in the engine. Narrow the scope instead: a code for
+                Filament is a code for the spools, whatever the order comes to.
+              </p>
             </div>
-          </section>
+
+            <TextArea
+              label="Internal note"
+              rows={3}
+              value={note}
+              hint="Customers never see this. Clearing the box deletes the note."
+              onChange={(e) => setNote((e.target as HTMLTextAreaElement).value)}
+            />
+          </Disclosure>
         </div>
 
         {/* ── summary ─────────────────────────────────────────────────── */}
@@ -524,10 +711,10 @@ export default function DiscountNew() {
           <section className="card">
             <div className="card__body stack stack--tight">
               <div className="mono" style={{ fontSize: 'var(--t-lg)', fontWeight: 'var(--w-bold)' }}>
-                {normalised || 'No discount code yet'}
+                {automatic ? trimmedName || 'No programme name yet' : normalised || 'No discount code yet'}
               </div>
               <div className="muted" style={{ fontSize: 'var(--t-sm)' }}>
-                Code
+                {automatic ? `Automatic discount · ${normalised || 'no offer code'}` : 'Code'}
               </div>
 
               <h3 style={{ marginTop: 'var(--s3)', fontSize: 'var(--t-md)' }}>Type</h3>
@@ -549,8 +736,9 @@ export default function DiscountNew() {
             <div className="card__body stack stack--tight">
               <h3 style={{ fontSize: 'var(--t-md)' }}>Storefront</h3>
               <p className="muted" style={{ fontSize: 'var(--t-md)', lineHeight: 1.5 }}>
-                The code works at checkout as soon as it is active — the customer types it in
-                and the total comes down before they pay.
+                {automatic
+                  ? 'A member never types anything: the shop applies this at checkout because they are on the list. Saving creates the programme too, and that is where the list gets built.'
+                  : 'The code works at checkout as soon as it is active — the customer types it in and the total comes down before they pay.'}
               </p>
             </div>
           </section>
