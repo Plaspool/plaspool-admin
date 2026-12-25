@@ -24,7 +24,7 @@ import {
   type CsvImportResult,
   type ProductExportResult,
 } from '../../data/api-shop-csv';
-import { ApiError } from '../../data/errors';
+import { ApiError, serverWords } from '../../data/errors';
 import { getSession, subscribe } from '../../data/session';
 import { useAsync } from '../lib/useAsync';
 import { humanise, productTone, shortDate } from '../lib/format';
@@ -540,7 +540,7 @@ function ExportModal({ onClose }: { onClose: () => void }) {
     try {
       setResult(await shopCsvApi.exportProducts());
     } catch (err) {
-      toast.show(err instanceof Error ? err.message : 'Export failed', 'critical');
+      toast.show(serverWords(err, 'Export failed'), 'critical');
     } finally {
       setBusy(false);
     }
@@ -616,7 +616,7 @@ function importError(err: unknown): string {
     if (err.detail === 'too_many_rows') return 'That file has too many rows. The most you can import at once is 1,000.';
     if (err.detail === 'csv') return 'That file couldn’t be read as a CSV.';
   }
-  return err instanceof Error && err.message ? err.message : 'Import failed';
+  return serverWords(err, 'Import failed');
 }
 
 /** A short list of per-row problems, header + up to five + a "more" tail. */

@@ -13,7 +13,7 @@ import {
   type ReviewStatus,
   type ReviewThread,
 } from '../../data/api-reviews';
-import { ApiError } from '../../data/errors';
+import { serverWords } from '../../data/errors';
 import { BrandLogo } from '../../components/BrandLogo';
 import { TextArea } from '../ui/Field';
 import { getSession } from '../../data/session';
@@ -451,7 +451,7 @@ function ThreadPanel({
       setReplyTo(null);
       setThread(await loadThread(review.id));
     } catch (err) {
-      onError(err instanceof ApiError ? err.message : 'Could not post the reply.');
+      onError(serverWords(err, 'Could not post the reply'));
     } finally {
       setBusy(false);
     }
@@ -463,7 +463,7 @@ function ThreadPanel({
       await moderateReply(reply.id, status);
       setThread(await loadThread(review.id));
     } catch (err) {
-      onError(err instanceof ApiError ? err.message : 'Could not update the reply.');
+      onError(serverWords(err, 'Could not update the reply'));
     } finally {
       setBusy(false);
     }
@@ -475,7 +475,7 @@ function ThreadPanel({
       await destroyReply(reply.id);
       setThread(await loadThread(review.id));
     } catch (err) {
-      onError(err instanceof ApiError ? err.message : 'Could not delete the reply.');
+      onError(serverWords(err, 'Could not delete the reply'));
     } finally {
       setBusy(false);
     }

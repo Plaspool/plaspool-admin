@@ -12,6 +12,7 @@ import {
   Users,
 } from 'lucide-react';
 import { patchPolicy, promotionsApi, type Promotion, type PromotionStatus } from '../data/promotions';
+import { serverWords } from '../../data/errors';
 import { useAsync } from '../lib/useAsync';
 import { money, shortDate } from '../lib/format';
 import { AnalyticsBar, AnalyticsMenuItem, PageHeader, useAnalyticsBar, type Metric } from '../ui/Page';
@@ -150,7 +151,7 @@ export default function Promotions() {
       reload();
     } catch (cause) {
       toast.show(
-        cause instanceof Error && cause.message ? cause.message : 'Could not change that programme.',
+        serverWords(cause, 'Could not change that programme'),
         'critical',
       );
     } finally {

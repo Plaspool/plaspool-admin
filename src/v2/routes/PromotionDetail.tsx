@@ -13,9 +13,9 @@ import {
   Users,
 } from 'lucide-react';
 import { moneyRefusalMessage, parseMajor, plainMajor } from '../../data/api-shop';
-import { ApiError } from '../../data/errors';
+import { ApiError, serverWords } from '../../data/errors';
 import type { Discount } from '../../data/api-marketing';
-import { discountsApi } from '../data/discounts';
+import { discountsApi, scopeWords } from '../data/discounts';
 import {
   COOLDOWN_DAYS_MAX,
   normaliseKey,
@@ -268,6 +268,17 @@ function codeWords(d: Discount): string {
     : 'free delivery';
 }
 
+/** The lists a code narrows itself to, or nothing when it takes a slice of the whole
+ *  cart. `codeWords` says how much; this says where, and a programme page that printed
+ *  only the first would be promising money off everything. */
+function scopeNote(d: Discount): string {
+  if (d.kind === 'free_shipping') return '';
+  const categories = d.scopeCategories ?? [];
+  const tags = d.scopeTags ?? [];
+  if (categories.length === 0 && tags.length === 0) return '';
+  return scopeWords(categories, tags);
+}
+
 export default function PromotionDetail() {
   const { id = '' } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -307,7 +318,7 @@ export default function PromotionDetail() {
         // Our own abort surfaces from the data layer as an ApiError, not a bare
         // AbortError, so the signal is the test rather than the error's shape.
         if (controller.signal.aborted) return;
-        setLoadError(cause instanceof Error && cause.message ? cause.message : 'Something went wrong.');
+        setLoadError(serverWords(cause, 'Something went wrong'));
       });
     return () => controller.abort();
   }, [id]);
@@ -438,7 +449,7 @@ export default function PromotionDetail() {
           'critical',
         );
       } else {
-        toast.show(cause instanceof Error && cause.message ? cause.message : 'Could not save.', 'critical');
+        toast.show(serverWords(cause, 'Could not save'), 'critical');
       }
     } finally {
       setSaving(false);
@@ -473,7 +484,7 @@ export default function PromotionDetail() {
       programmesAsync.reload();
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 409) setConflict(true);
-      else toast.show(cause instanceof Error && cause.message ? cause.message : 'Could not change that.', 'critical');
+      else toast.show(serverWords(cause, 'Could not change that'), 'critical');
     } finally {
       setSaving(false);
       setDetach(false);
@@ -500,7 +511,7 @@ export default function PromotionDetail() {
       codesAsync.reload();
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 409) setConflict(true);
-      else toast.show(cause instanceof Error && cause.message ? cause.message : 'Could not detach that offer.', 'critical');
+      else toast.show(serverWords(cause, 'Could not detach that offer'), 'critical');
     } finally {
       setSaving(false);
       setDetach(false);
@@ -759,6 +770,12 @@ export default function PromotionDetail() {
                     ? 'Nobody has used it yet, so its value is still editable.'
                     : `It has been used on ${code.redeemedCount} order${code.redeemedCount === 1 ? '' : 's'}, so its value is now fixed.`}
                 </p>
+                {scopeNote(code) ? (
+                  <p className="muted" style={{ margin: 0, fontSize: 'var(--t-sm)', lineHeight: 1.5 }}>
+                    It only comes off <strong>{scopeNote(code)}</strong> — chosen when the offer
+                    was created, and not something this screen can move.
+                  </p>
+                ) : null}
 
                 {code.redeemedCount === 0 ? (
                   <>
@@ -869,6 +886,12 @@ export default function PromotionDetail() {
                       {codeWords(code)}
                       {code.kind === 'percent' ? ' of the goods' : ''}
                     </dd>
+                    {scopeNote(code) ? (
+                      <>
+                        <dt className="po__proof-key">Applies to</dt>
+                        <dd className="po__proof-val">{scopeNote(code)}</dd>
+                      </>
+                    ) : null}
                     <dt className="po__proof-key">Window</dt>
                     <dd className="po__proof-val">
                       {code.startsAt ? dateTime(code.startsAt) : 'Now'} →{' '}

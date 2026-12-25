@@ -137,6 +137,22 @@ const CommonFields = {
 };
 
 /**
+ * A scope list (migration 1480) — catalogue names, not ids.
+ *
+ * SHAPE ONLY: the fold-and-dedupe pass lives in `repo.ts`, the single writer, so
+ * every caller inherits it the same way `port.ts#normalise` does for the code
+ * itself. Absent means unrestricted.
+ *
+ * DELIBERATELY NOT IN `CommonFields`. Putting it there would let a `free_shipping`
+ * body carry a scope, which is a waiver against delivery plus a promise about goods
+ * that nothing can honour — and the fix is not a refinement: the branch simply has
+ * no such key, so its `.strict()` answers 400 `bad_request` naming the field. One
+ * fewer rule to forget, and the same wall `routes.test.ts` already pins for the
+ * immutable five.
+ */
+const SCOPE_LIST = z.array(z.string().trim().min(1).max(64)).max(20).optional();
+
+/**
  * Contract #25 — "kind couplings" (spec §Database 9) AS A SHAPE RATHER THAN AS
  * A CHECK.
  *
@@ -161,6 +177,8 @@ const CreateDiscountBody = z.discriminatedUnion('kind', [
       ...CommonFields,
       kind: z.literal('percent'),
       percentBps: PERCENT_BPS,
+      scopeCategories: SCOPE_LIST,
+      scopeTags: SCOPE_LIST,
     })
     .strict(),
   z
@@ -172,6 +190,8 @@ const CreateDiscountBody = z.discriminatedUnion('kind', [
        *  until it says 500 of what, and the column's CHECK ties the two
        *  together. */
       currency: CURRENCY,
+      scopeCategories: SCOPE_LIST,
+      scopeTags: SCOPE_LIST,
     })
     .strict(),
   z
@@ -198,13 +218,13 @@ const CreateDiscountBody = z.discriminatedUnion('kind', [
  * THE IMMUTABILITY WALL, AND IT IS AN ABSENCE RATHER THAN A RULE.
  *
  * There is no `code` field here, no `kind`, no `percentBps`, no `amountMinor`
- * and no `currency` — so `.strict()` answers 400 `bad_request` naming whichever
- * one a body carries. That is the whole of it: nothing tests a flag, nothing
- * consults a list of protected fields, and there is no line to delete. A code
- * is printed on a flyer and read out on a podcast; every copy of it is a promise
- * made in the past tense, and a route that could turn 20% into 5% would let the
- * shop rewrite a promise it already made. To change what a code is worth you
- * disable it and create another, and the two rows say what each was worth.
+ * and no `currency`, and no `scopeCategories` or `scopeTags` — so `.strict()` answers
+ * 400 `bad_request` naming whichever one a body carries. That is the whole of it:
+ * nothing tests a flag, nothing consults a list of protected fields, and there is no
+ * line to delete. A code is printed on a flyer and read out on a podcast; every copy
+ * of it is a promise made in the past tense, and a route that could turn 20% into 5%
+ * would let the shop rewrite a promise it already made. To change what a code is worth
+ * you disable it and create another, and the two rows say what each was worth.
  *
  * `redeemedCount` and `revision` are absent for the same reason — the first is
  * a count of promises kept and the second is the CAS token rather than a field.

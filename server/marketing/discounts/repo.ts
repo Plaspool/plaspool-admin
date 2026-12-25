@@ -53,6 +53,16 @@ export interface Discount {
   /** Minor units of delivery a `free_shipping` code caps its waiver at. Null
    *  means waive the whole charge; meaningless on every other kind. */
   shippingCapMinor: number | null;
+  /**
+   * What the code is willing to reduce money on (migration 1480). An EMPTY list is
+   * not a filter — both empty means the whole cart, which is what every code written
+   * before this existed stored and what the arithmetic did.
+   *
+   * Matched case-folded against `shop_products.category` / `.tags`, and never
+   * patched after the create: the scope is part of what the code promised.
+   */
+  scopeCategories: string[];
+  scopeTags: string[];
   status: DiscountStatus;
   /** Epoch ms. Null means "from the moment it is active". */
   startsAt: number | null;
@@ -87,6 +97,9 @@ export type DiscountDraft = {
   endsAt?: number | null;
   maxRedemptions?: number | null;
   note?: string | null;
+  /** Absent means unrestricted, so a caller written before migration 1480 needs no edit. */
+  scopeCategories?: string[];
+  scopeTags?: string[];
 } & (
   | { kind: 'percent'; percentBps: number }
   | { kind: 'fixed_amount'; amountMinor: number; currency: string }
@@ -128,10 +141,95 @@ const CODE_UQ = 'marketing_discount_codes_code_uq';
 
 /** Bare names, so one list serves a `SELECT` and a `RETURNING`. */
 const DISCOUNT_COLUMNS = sql.raw(
-  `id, code, kind, percent_bps, amount_minor, currency, shipping_cap_minor, status,
+  `id, code, kind, percent_bps, amount_minor, currency, shipping_cap_minor,
+   scope_categories, scope_tags, status,
    starts_at, ends_at, max_redemptions, redeemed_count, note,
    revision, created_at, updated_at`,
 );
+
+/**
+ * A `text[]` column as either shape the drivers return it — a JS array, or a
+ * `{"a","b"}` literal on the paths that do not decode. Shared rule with
+ * `discounts/port.ts`, which reads the same two columns for the freeze.
+ */
+function textList(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map(String).filter((v) => v !== '');
+  if (typeof value !== 'string') return [];
+  const inner = value.trim();
+  if (!inner.startsWith('{') || !inner.endsWith('}')) return [];
+  return inner
+    .slice(1, -1)
+    .split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/)
+    .map((part) => part.trim().replace(/^"|"$/g, ''))
+    .filter((part) => part !== '');
+}
+
+/**
+ * A scope list as the writer puts it in the column: trimmed, blanks dropped,
+ * deduped CASE-FOLDED while keeping the first spelling seen.
+ *
+ * THE FOLD IS THE POINT, and it is the same fold the engine uses
+ * (`totals/compute.ts#lineInScope`) — the match has to be insensitive even
+ * though the STORED value is not folded, because `shop_products.category` is free
+ * text typed on a product screen and "Filament" and "filament" are the same
+ * promise a customer hears. Deduping on the raw string instead would let both
+ * through as two entries that mean one, and the label would read "Filament, filament".
+ *
+ * NOT FOLDED IN STORAGE on purpose: the catalogue's own spelling is what the
+ * receipt echoes, and `TagInput` already adopts canonical spelling for the same
+ * reason. Kept to the zod cap so a caller that bypasses the route cannot widen the
+ * column past the CHECK either.
+ *
+ * MODULE-PRIVATE on purpose: nothing outside reaches for it, because the only
+ * callers are the two writers and both go through `scopeParam`, which pairs the
+ * fold with the bind the column needs.
+ */
+function scopeList(values: readonly string[] | undefined): string[] {
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const value of values ?? []) {
+    const name = value.trim();
+    const key = name.toLowerCase();
+    if (key === '' || seen.has(key)) continue;
+    seen.add(key);
+    names.push(name);
+    if (names.length === SCOPE_MAX) break;
+  }
+  return names;
+}
+
+/** `SCOPE_LIST` in `routes.ts` and `marketing_discount_codes_scope_*_ck` both cap at this. */
+const SCOPE_MAX = 20;
+
+/**
+ * A scope list as the VALUE of a `text[]` column — folded by `scopeList`, bound as
+ * one array parameter, cast to the column's type.
+ *
+ * WHY A BIND AND NOT A STRING. `JSON.stringify` is the reflex for "put this list in
+ * the database", and it is wrong here: Postgres parses an array with its OWN
+ * literal syntax (`{}` / `{"Filament"}`), not JSON's, and a leading `[` means
+ * "explicit dimension bounds" to `array_in`. So `'[]'::text[]` is not an empty
+ * array, it is SQLSTATE 22P02 `malformed array literal` — which is how every
+ * discount create failed on staging while every read stayed green.
+ *
+ * `sql.param` is what the rest of the build already does with these columns
+ * (`catalog/products.ts` binds `tags` and `image_ids` the same way). Two details
+ * of it are load-bearing, both measured rather than assumed:
+ * - the array must be WRAPPED in `sql.param`. Interpolated bare, Drizzle expands a
+ *   JS array into a VALUES-style tuple, and the statement comes out as `('a','b')`
+ *   — SQLSTATE 42601. The trap is written up at
+ *   `shop/catalog/test/catalog-harness.ts`, where it cost a mutant a false pass.
+ * - the `::text[]` stays. It says what the column is, which is what makes the same
+ *   fragment correct in an `INSERT ... SELECT` (where nothing else pins the type of
+ *   an untyped parameter) as in a plain `INSERT`.
+ *
+ * An empty list is the honest answer for "unrestricted" — the driver serialises it
+ * to `{}`, which is the column default and what `marketing_discount_codes_scope_kind_ck`
+ * demands of a `free_shipping` code. No flag, no second shape.
+ */
+export function scopeParam(values: readonly string[] | undefined): SQL {
+  return sql`${sql.param(scopeList(values))}::text[]`;
+}
 
 function rowToDiscount(row: Record<string, unknown>): Discount {
   return {
@@ -142,6 +240,8 @@ function rowToDiscount(row: Record<string, unknown>): Discount {
     amountMinor: row.amount_minor == null ? null : Number(row.amount_minor),
     currency: row.currency == null ? null : String(row.currency),
     shippingCapMinor: row.shipping_cap_minor == null ? null : Number(row.shipping_cap_minor),
+    scopeCategories: textList(row.scope_categories),
+    scopeTags: textList(row.scope_tags),
     status: row.status as DiscountStatus,
     // `toEpochMsOrNull` and not `Number`: these are `bigint` columns, which the
     // Neon driver hands back as STRINGS and PGlite is configured to imitate. A
@@ -275,16 +375,29 @@ export async function createDiscount(
       ? (draft.currency ?? null)
       : null;
   const currency = draft.kind === 'fixed_amount' ? draft.currency : capCurrency;
+  /*
+   * The scope lists (migration 1480), through `scopeParam` — the one place the
+   * array-bind rule lives, because `promotions/repo.ts` writes the same two columns
+   * for an automatic offer and has to fail or succeed with this path.
+   *
+   * `free_shipping` carries nothing: the CHECK refuses the pair and `routes.ts`
+   * refuses it earlier with a 400, so what reaches here is at most two empty lists.
+   */
+  const scopeCategories = scopeParam(draft.scopeCategories);
+  const scopeTags = scopeParam(draft.scopeTags);
 
   const id = newId(ID.discount);
   try {
     const res = await db.execute(sql`
       INSERT INTO marketing_discount_codes
         (id, code, kind, percent_bps, amount_minor, currency, shipping_cap_minor,
+         scope_categories, scope_tags,
          starts_at, ends_at, max_redemptions, note,
          created_at, updated_at, created_by)
       VALUES (${id}, ${draft.code}, ${draft.kind}, ${percentBps}, ${amountMinor},
-              ${currency}, ${shippingCapMinor}, ${startsAt}, ${endsAt},
+              ${currency}, ${shippingCapMinor},
+              ${scopeCategories}, ${scopeTags},
+              ${startsAt}, ${endsAt},
               ${draft.maxRedemptions ?? null},
               ${draft.note ?? null}, ${opts.now}, ${opts.now}, ${opts.actorId}::uuid)
       RETURNING ${DISCOUNT_COLUMNS}`);
@@ -319,10 +432,11 @@ export async function createDiscount(
  * VALUE still is one.
  *
  * AND NOTE WHAT IS NOT IN IT: `code`, `kind`, `percent_bps`, `amount_minor`,
- * `currency`, `redeemed_count`, `revision`, `created_at`, `created_by`. The zod
- * schema in `routes.ts` refuses the first five by name with a 400; this map is
- * the second wall, so a widened schema still could not change what a code
- * already promised.
+ * `currency`, `redeemed_count`, `revision`, `created_at`, `created_by`, and the two
+ * scope columns (migration 1480). The zod schema in `routes.ts` refuses those by name
+ * with a 400; this map is the second wall, so a widened schema still could not change
+ * what a code already promised. Scope is in that set because "15% off everything" and
+ * "15% off Filament" are different promises, and a flyer already printed is one of them.
  */
 const PATCHABLE = {
   status: 'status',

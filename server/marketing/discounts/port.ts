@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { formatMoney, money } from '../../../shared/commerce/money';
 import type { Db } from '../../db/client';
-import type { CodeDiscount } from '../../../shared/commerce/ports';
+import type { CodeDiscount, DiscountScope } from '../../../shared/commerce/ports';
 import type {
   DiscountCodePort,
   DiscountOutcome,
@@ -60,6 +60,16 @@ export interface CodeRow {
   endsAt: number | null;
   maxRedemptions: number | null;
   redeemedCount: number;
+  /**
+   * The scope lists (migration 1480), empty meaning unrestricted.
+   *
+   * REQUIRED RATHER THAN OPTIONAL, and that is the whole hazard guard: a caller that
+   * forgets to SELECT `scope_categories` fails to compile instead of silently
+   * reading a scoped code as an unrestricted one. Every code that ever existed
+   * stores two empty lists, so this costs no backfill and changes no answer.
+   */
+  scopeCategories: readonly string[];
+  scopeTags: readonly string[];
 }
 
 /**
@@ -74,6 +84,51 @@ export interface CodeRow {
 function normalise(code: string): string {
   return code.trim().toUpperCase();
 }
+
+/**
+ * A `text[]` off the driver, as either shape it arrives in.
+ *
+ * `pg` hands an array column back as a JS array; a `{"a","b"}` literal shows up on
+ * the paths that do not decode it, and `shop_products.tags` is read both ways
+ * elsewhere in this app. Splitting is done on `","` outside quotes because a
+ * catalogue name may legitimately contain one.
+ */
+function textList(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map(String).filter((v) => v !== '');
+  if (typeof value !== 'string') return [];
+  const inner = value.trim();
+  if (!inner.startsWith('{') || !inner.endsWith('}')) return [];
+  return inner
+    .slice(1, -1)
+    .split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/)
+    .map((part) => part.trim().replace(/^"|"$/g, ''))
+    .filter((part) => part !== '');
+}
+
+/** The row's scope as the engine reads it, or null when the code names nothing. */
+function scopeOf(row: CodeRow): DiscountScope | null {
+  const categories = row.scopeCategories ?? [];
+  const tags = row.scopeTags ?? [];
+  return categories.length === 0 && tags.length === 0 ? null : { categories, tags };
+}
+
+/**
+ * The scope in the customer's words: `Filament`, `Filament / Resin`,
+ * `items tagged Sale`, or `Filament tagged Sale` when both lists are named.
+ *
+ * Joined with ` / ` rather than a bare comma so a category that contains a comma
+ * still reads as one option.
+ */
+function scopePhrase(scope: DiscountScope): string {
+  const cats = scope.categories.join(' / ');
+  const tags = scope.tags.join(' / ');
+  if (cats && tags) return `${cats} tagged ${tags}`;
+  return cats || `items tagged ${tags}`;
+}
+
+/** ` off`, or ` off Filament` for a scoped code (migration 1480). */
+const offWords = (scope: DiscountScope | null): string =>
+  scope ? ` off ${scopePhrase(scope)}` : ' off';
 
 /**
  * The customer's words for the rule, FROZEN onto the order with the total it
@@ -92,10 +147,11 @@ function normalise(code: string): string {
  * rather than a second implementation of it.
  */
 function labelFor(row: CodeRow, currency: string): string {
+  const scope = scopeOf(row);
   if (row.kind === 'percent') {
     // `1000` → "10", `550` → "5.5". Division rather than a fixed decimal count,
     // so a half-percent rung does not print as "5.50% off".
-    return `${(row.percentBps ?? 0) / 100}% off`;
+    return `${(row.percentBps ?? 0) / 100}%${offWords(scope)}`;
   }
   if (row.kind === 'free_shipping') {
     if (row.shippingCapMinor == null) return 'Free delivery';
@@ -103,12 +159,13 @@ function labelFor(row: CodeRow, currency: string): string {
       money(row.shippingCapMinor, row.currency ?? currency),
     )}`;
   }
-  return `${formatMoney(money(row.amountMinor ?? 0, row.currency ?? ''))} off`;
+  return `${formatMoney(money(row.amountMinor ?? 0, row.currency ?? ''))}${offWords(scope)}`;
 }
 
 /** The rule, in the shape the totals engine reads. */
 function ruleFor(row: CodeRow, currency: string): CodeDiscount {
   const label = labelFor(row, currency);
+  const scope = scopeOf(row);
   if (row.kind === 'free_shipping') {
     return {
       code: row.code,
@@ -121,20 +178,31 @@ function ruleFor(row: CodeRow, currency: string): CodeDiscount {
     };
   }
   return row.kind === 'percent'
-    ? { code: row.code, label, kind: 'percent', percentBps: row.percentBps ?? 0 }
+    ? {
+        code: row.code,
+        label,
+        kind: 'percent',
+        percentBps: row.percentBps ?? 0,
+        /* Spelled only when scoped, so an unrestricted code freezes the SAME object
+           it froze yesterday and an old receipt's jsonb and a new one's stay one
+           shape. The engine reads an absent scope as "every line". */
+        ...(scope ? { scope } : {}),
+      }
     : {
         code: row.code,
         label,
         kind: 'fixed_amount',
         amount: money(row.amountMinor ?? 0, row.currency ?? ''),
+        ...(scope ? { scope } : {}),
       };
 }
 
 /* Exported for `promotions/port.ts`, which produces the SAME customer-facing words
    for the SAME kind of rule. Two implementations of "15% off" in one subsystem is
    how a typed code and a server-resolved one start to read differently on an
-   invoice, and the freeze cannot tell them apart by construction. */
-export { labelFor as discountLabel, ruleFor as discountRule };
+   invoice, and the freeze cannot tell them apart by construction. `codeTextList`
+   goes with them so the two readers parse a `text[]` the same way too. */
+export { labelFor as discountLabel, ruleFor as discountRule, textList as codeTextList };
 
 /**
  * The judgement, as data — every reason in one place and in one order.
@@ -174,6 +242,7 @@ export function discountPort(db: Db): DiscountCodePort {
       const res = await db.execute(sql`
         SELECT id, code, kind, percent_bps, amount_minor, currency,
                shipping_cap_minor, status, apply_mode,
+               scope_categories, scope_tags,
                starts_at, ends_at, max_redemptions, redeemed_count
           FROM marketing_discount_codes
          WHERE code = ${normalise(code)}`);
@@ -191,6 +260,10 @@ export function discountPort(db: Db): DiscountCodePort {
           raw.shipping_cap_minor == null ? null : Number(raw.shipping_cap_minor),
         status: String(raw.status),
         applyMode: String(raw.apply_mode ?? 'code'),
+        /* Migration 1480. Absent reads as EMPTY, which is unrestricted — the answer
+         * every row written before the column existed already meant. */
+        scopeCategories: textList(raw.scope_categories),
+        scopeTags: textList(raw.scope_tags),
         /* `Number`, not a bare comparison: `starts_at` and `ends_at` are bigint
          * columns, which the Neon driver hands back as STRINGS and PGlite is
          * configured to imitate — so `"1786600001000" > now` would be a string

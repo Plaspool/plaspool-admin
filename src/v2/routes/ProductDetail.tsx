@@ -25,7 +25,7 @@ import {
   type ShopVariant,
 } from '../../data/api-shop';
 import type { BulkTier } from '../../data/api-shop';
-import { ApiError } from '../../data/errors';
+import { ApiError, serverWords } from '../../data/errors';
 import { brand } from '../../brand';
 import { dateTime, humanise, money, productTone, shortDate } from '../lib/format';
 import { PageHeader } from '../ui/Page';
@@ -329,7 +329,7 @@ export default function ProductDetail({ create = false }: { create?: boolean }) 
       setTierSaved(rows);
       toast.show(next.inherited ? 'Back to the shop default' : 'Bulk discounts saved');
     } catch (err) {
-      setTierError(err instanceof ApiError ? err.message : 'Could not save the discounts.');
+      setTierError(serverWords(err, 'Could not save the discounts'));
     } finally {
       setTierBusy(false);
     }
@@ -349,7 +349,7 @@ export default function ProductDetail({ create = false }: { create?: boolean }) 
       setTierSaved(null);
       toast.show('Back to the shop default');
     } catch (err) {
-      setTierError(err instanceof ApiError ? err.message : 'Could not reset the discounts.');
+      setTierError(serverWords(err, 'Could not reset the discounts'));
     } finally {
       setTierBusy(false);
     }

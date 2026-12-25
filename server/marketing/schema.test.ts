@@ -274,11 +274,14 @@ const discount = (id: string, code: string, kind = 'percent'): SQL => sql`
 // ------------------------------------------------------------ shape of the DDL
 
 describe('migration 0011 is applied', () => {
-  it('creates all eleven tables — nine from 0011, 0012 and 0820 one each', async () => {
+  it('creates all eighteen tables — 0011 nine, 0012 and 0820 one each, 1360 two, 1420 five', async () => {
     const res = await db.execute(sql`
       SELECT table_name FROM information_schema.tables
        WHERE table_schema = 'public' AND table_name LIKE 'marketing_%'`);
     expect(res.rows.map((r) => String(r.table_name)).sort()).toEqual([
+      /* Migration 1360 — who a broadcast may be sent to, and its membership. */
+      'marketing_audience_members',
+      'marketing_audiences',
       'marketing_balances',
       'marketing_banners',
       'marketing_discount_codes',
@@ -288,6 +291,13 @@ describe('migration 0011 is applied', () => {
       'marketing_email_intents',
       'marketing_ledger',
       'marketing_programs',
+      /* Migration 1420 — the five tables a promotion is made of: the programme,
+         its members, its timeline, its attributions, its rewards. */
+      'marketing_promotion_attributions',
+      'marketing_promotion_events',
+      'marketing_promotion_grants',
+      'marketing_promotion_rewards',
+      'marketing_promotions',
       'marketing_return_events',
       'marketing_return_requests',
       'marketing_service_areas',
@@ -513,7 +523,19 @@ describe('migration 0011 is applied', () => {
         marketing_ledger_email_ck:
           "CHECK (((customer_email <> ''::text) AND (customer_email = lower(customer_email))))",
         marketing_ledger_kind_ck:
-          "CHECK ((kind = ANY (ARRAY['return_award'::text, 'manual'::text, 'redemption'::text, 'redemption_release'::text])))",
+          "CHECK ((kind = ANY (ARRAY['return_award'::text, 'manual'::text, 'redemption'::text, 'redemption_release'::text, 'promotion_reward'::text, 'promotion_reversal'::text])))",
+        /* Migration 1420 widened the kind enum and added these four: a promotion
+         * credit must name its programme AND the order that earned it, must NOT
+         * name a points program (it is not points from a scheme), and is signed —
+         * `promotion_reward` positive, `promotion_reversal` negative. */
+        marketing_ledger_promotion_link_ck:
+          "CHECK (((kind <> ALL (ARRAY['promotion_reward'::text, 'promotion_reversal'::text])) OR ((promotion_id IS NOT NULL) AND (order_id IS NOT NULL))))",
+        marketing_ledger_promotion_program_ck:
+          "CHECK (((kind <> ALL (ARRAY['promotion_reward'::text, 'promotion_reversal'::text])) OR (program_id IS NULL)))",
+        marketing_ledger_promotion_sign_ck:
+          "CHECK (((kind <> 'promotion_reward'::text) OR (delta > 0)))",
+        marketing_ledger_reversal_sign_ck:
+          "CHECK (((kind <> 'promotion_reversal'::text) OR (delta < 0)))",
         marketing_ledger_delta_ck: 'CHECK ((delta <> 0))',
         marketing_ledger_balance_after_ck: 'CHECK ((balance_after >= 0))',
         marketing_ledger_reason_ck: "CHECK ((reason <> ''::text))",
@@ -583,6 +605,21 @@ describe('migration 0011 is applied', () => {
         marketing_discount_codes_max_redemptions_ck:
           'CHECK (((max_redemptions IS NULL) OR (max_redemptions > 0)))',
         marketing_discount_codes_redeemed_count_ck: 'CHECK ((redeemed_count >= 0))',
+        /* Migration 1420: `auto` is the mode a shopper cannot type, and an `auto`
+         * row with no promotion is a discount nothing can ever hand out. */
+        marketing_discount_codes_apply_mode_ck:
+          "CHECK ((apply_mode = ANY (ARRAY['code'::text, 'auto'::text])))",
+        marketing_discount_codes_auto_link_ck:
+          "CHECK (((apply_mode = 'code'::text) OR (promotion_id IS NOT NULL)))",
+        /* Migration 1480: the two scope lists, bounded and free of empty strings
+         * and NULL elements, and the rule that a `free_shipping` code — which
+         * reads no basket line — may name no scope at all. */
+        marketing_discount_codes_scope_categories_ck:
+          "CHECK (((cardinality(scope_categories) <= 20) AND (NOT (scope_categories && ARRAY[''::text])) AND (array_position(scope_categories, NULL::text) IS NULL)))",
+        marketing_discount_codes_scope_tags_ck:
+          "CHECK (((cardinality(scope_tags) <= 20) AND (NOT (scope_tags && ARRAY[''::text])) AND (array_position(scope_tags, NULL::text) IS NULL)))",
+        marketing_discount_codes_scope_kind_ck:
+          "CHECK (((kind <> 'free_shipping'::text) OR ((scope_categories = '{}'::text[]) AND (scope_tags = '{}'::text[]))))",
         marketing_discount_codes_revision_ck: 'CHECK ((revision > 0))',
       },
     };

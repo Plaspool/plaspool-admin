@@ -534,6 +534,17 @@ export function Segmented<T extends string>({
   const collapsed = useCollapsed(collapse);
   const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
+  const base = useId();
+  /* NAME AND MEANING APART — the same split `Picker.tsx` makes. A `title` used to be
+     the only way to say why an option is switched off, and a tooltip is a mouse
+     affordance: it never reaches a keyboard and most screen readers do not speak it,
+     so the sentence was written and unread. The option's own words stay its NAME and
+     the sentence becomes its DESCRIPTION, on the element rather than in an attribute.
+     `title` stays for the pointer, which is the one population that benefits from it
+     where it already is. Only wired when a title exists, so an ordinary option keeps
+     the name its text already gives it. */
+  const nameId = (i: number) => `${base}-${i}n`;
+  const descId = (i: number) => `${base}-${i}d`;
   const current = options.find((o) => o.value === value);
 
   if (collapsed) {
@@ -564,7 +575,7 @@ export function Segmented<T extends string>({
             }}
           >
             <div className="sselect__list" role="listbox" aria-label={label}>
-              {options.map((opt) => (
+              {options.map((opt, i) => (
                 <button
                   key={opt.value}
                   type="button"
@@ -572,6 +583,8 @@ export function Segmented<T extends string>({
                   aria-selected={opt.value === value}
                   className="sselect__opt"
                   disabled={opt.disabled}
+                  aria-labelledby={opt.title ? nameId(i) : undefined}
+                  aria-describedby={opt.title ? descId(i) : undefined}
                   title={opt.title}
                   onClick={() => {
                     if (opt.disabled) return;
@@ -582,7 +595,10 @@ export function Segmented<T extends string>({
                   <span className="sselect__check" aria-hidden="true">
                     {opt.value === value ? <Check /> : null}
                   </span>
-                  <span className="sselect__label">{opt.label}</span>
+                  <span className="sselect__label" id={nameId(i)}>{opt.label}</span>
+                  {opt.title ? (
+                    <span className="sr" id={descId(i)}>{opt.title}</span>
+                  ) : null}
                 </button>
               ))}
             </div>
@@ -597,18 +613,23 @@ export function Segmented<T extends string>({
     <div className="field">
       <span className="field__label">{label}</span>
       <div className="segmented" role="group" aria-label={label}>
-        {options.map((opt) => (
+        {options.map((opt, i) => (
           <button
             key={opt.value}
             type="button"
             className="segmented__opt"
             aria-pressed={value === opt.value}
             disabled={opt.disabled}
+            aria-labelledby={opt.title ? nameId(i) : undefined}
+            aria-describedby={opt.title ? descId(i) : undefined}
             title={opt.title}
             style={opt.disabled ? { opacity: 0.45, cursor: 'not-allowed' } : undefined}
             onClick={() => !opt.disabled && onChange(opt.value)}
           >
-            {opt.label}
+            <span id={nameId(i)}>{opt.label}</span>
+            {opt.title ? (
+              <span className="sr" id={descId(i)}>{opt.title}</span>
+            ) : null}
           </button>
         ))}
       </div>

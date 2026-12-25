@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ChevronRight, Package, Percent, Receipt, TicketPercent, Truck } from 'lucide-react';
 import type { Discount } from '../../data/api-marketing';
-import { discountsApi } from '../data/discounts';
+import { discountsApi, scopeWords } from '../data/discounts';
 import { promotionsApi, type Promotion } from '../data/promotions';
 import { useAsync } from '../lib/useAsync';
 import { money, shortDate } from '../lib/format';
@@ -25,11 +25,11 @@ import { useToast } from '../ui/Toast';
  *
  * v2 SHIPPED THE TABLE WITH A GAP NOTICE ABOVE IT; the owner had the notice
  * removed on 2026-08-31, accepting the storefront gap as their own knowledge
- * rather than a banner. THE GAP IS NOW CLOSED, SOMEWHERE ELSE: the automatic
- * discount — money off with no code to type — is a promotion's own offer, made
- * and unmade on `/promotions`. This form still creates only typable codes,
- * because `POST /marketing/discounts` has no `apply_mode` and an automatic code
- * without a member list would be a public discount wearing a private hat.
+ * rather than a banner. THE GAP IS CLOSED: the create screen makes both kinds now.
+ * A typed code goes to `POST /marketing/discounts`; an automatic one goes to
+ * `POST /marketing/promotions` with its `offer`, because `apply_mode = 'auto'`
+ * means the row is meaningless without the member list that resolves it — and that
+ * is the only statement that writes the two of them together.
  *
  * ── WHAT THE UI DELIBERATELY DOES NOT OFFER ────────────────────────────────
  * There is no "Edit" on a row. The server has no route for changing what a code
@@ -64,24 +64,70 @@ const TABS: { value: Tab; label: string }[] = [
 /** The state an operator actually cares about, which is NOT the `status`
  *  column on its own: an `active` code whose window closed yesterday is
  *  expired, and one whose window opens next week is scheduled. The server
- *  stores the two facts separately and the row has to combine them. */
-function derive(d: Discount, now: number): { label: string; tone: 'ok' | 'warn' | 'critical' | 'neutral'; tab: Tab } {
+ *  stores the two facts separately and the row has to combine them.
+ *
+ *  THE OWNING PROGRAMME IS A THIRD FACT, AND IT MAY ONLY SUBTRACT. An automatic
+ *  offer is resolved by `server/marketing/promotions/port.ts`, which requires
+ *  `p.status = 'active'` and the programme's own window on top of the code's: an
+ *  archived or paused campaign stops honouring its members while the code row stays
+ *  `active` in the database. Keeping the row is deliberate — it carries the
+ *  redemption history — so the honest fix is here rather than in the write: a badge
+ *  that still said "Active" after archiving was promising a discount the checkout
+ *  had already refused. The words follow `Promotions.tsx#derive` so one status is
+ *  called one thing on both screens, and the row says WHICH half switched it off. */
+function derive(
+  d: Discount,
+  now: number,
+  programme?: Promotion,
+): { label: string; tone: 'ok' | 'warn' | 'critical' | 'neutral'; tab: Tab } {
   if (d.status === 'disabled') return { label: 'Disabled', tone: 'neutral', tab: 'disabled' };
   if (d.endsAt !== null && d.endsAt < now) return { label: 'Expired', tone: 'critical', tab: 'expired' };
   if (d.startsAt !== null && d.startsAt > now) return { label: 'Scheduled', tone: 'warn', tab: 'scheduled' };
   if (d.maxRedemptions !== null && d.redeemedCount >= d.maxRedemptions)
     return { label: 'Used up', tone: 'critical', tab: 'expired' };
+  if (programme) {
+    if (programme.status === 'archived')
+      return { label: 'Programme archived', tone: 'neutral', tab: 'disabled' };
+    if (programme.status === 'paused')
+      return { label: 'Programme paused', tone: 'warn', tab: 'disabled' };
+    if (programme.status === 'draft')
+      return { label: 'Programme draft', tone: 'neutral', tab: 'scheduled' };
+    if (programme.endsAt !== null && programme.endsAt < now)
+      return { label: 'Programme ended', tone: 'critical', tab: 'expired' };
+    if (programme.startsAt !== null && programme.startsAt > now)
+      return { label: 'Programme scheduled', tone: 'warn', tab: 'scheduled' };
+  }
   return { label: 'Active', tone: 'ok', tab: 'active' };
 }
 
+/** Rows whose CODE is fine and whose CAMPAIGN is not: the difference between the badge
+ *  with the programme overlaid and the badge without it. `Active now` already leaves
+ *  these out, so without a number of their own they would simply be missing rows. */
+function heldByProgramme(d: Discount, now: number, gatedBy: Map<string, Promotion>): boolean {
+  const p = gatedBy.get(d.id);
+  return p !== undefined && derive(d, now).tab === 'active' && derive(d, now, p).tab !== 'active';
+}
+
 function valueOf(d: Discount): string {
-  if (d.kind === 'percent') return `${((d.percentBps ?? 0) / 100).toFixed(((d.percentBps ?? 0) % 100) === 0 ? 0 : 2)}% off`;
+  /*
+   * The scope rides on the value, in the same words the frozen receipt label uses
+   * (`server/marketing/discounts/port.ts#offWords`), because "10% off" in a list is a
+   * claim about the whole cart. A code worth 10% on one category is not a 10% code,
+   * and a Value column that leaves that out is the row disagreeing with the checkout.
+   */
+  const categories = d.scopeCategories ?? [];
+  const tags = d.scopeTags ?? [];
+  const words =
+    d.kind === 'free_shipping' || (categories.length === 0 && tags.length === 0)
+      ? ''
+      : ` ${scopeWords(categories, tags)}`;
+  if (d.kind === 'percent') return `${((d.percentBps ?? 0) / 100).toFixed(((d.percentBps ?? 0) % 100) === 0 ? 0 : 2)}% off${words}`;
   if (d.kind === 'free_shipping') {
     return d.shippingCapMinor === null
       ? 'Free delivery'
       : `Up to ${money(d.shippingCapMinor, d.currency ?? 'NGN')} off delivery`;
   }
-  return `${money(d.amountMinor ?? 0, d.currency ?? 'NGN')} off`;
+  return `${money(d.amountMinor ?? 0, d.currency ?? 'NGN')} off${words}`;
 }
 
 export default function Discounts() {
@@ -115,27 +161,45 @@ export default function Discounts() {
     return byId;
   }, [programmes.data]);
 
+  /* Only the OFFER arm is gated by a campaign, so only the offer arm is overlaid.
+     A member-code TEMPLATE is never resolved at checkout whatever its programme
+     says — the `meta` line beside it already says what it is for. */
+  const gatedBy = useMemo(() => {
+    const byId = new Map<string, Promotion>();
+    for (const [codeId, owner] of owners) {
+      if (owner.role === 'offer') byId.set(codeId, owner.promotion);
+    }
+    return byId;
+  }, [owners]);
+
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
     return all.filter((d) => {
-      if (tab !== 'all' && derive(d, now).tab !== tab) return false;
+      if (tab !== 'all' && derive(d, now, gatedBy.get(d.id)).tab !== tab) return false;
       if (!q) return true;
       return d.code.toLowerCase().includes(q) || (d.note ?? '').toLowerCase().includes(q);
     });
-  }, [all, tab, search, now]);
+  }, [all, tab, search, now, gatedBy]);
 
   const metrics: Metric[] = useMemo(() => {
-    const live = all.filter((d) => derive(d, now).tab === 'active');
+    const live = all.filter((d) => derive(d, now, gatedBy.get(d.id)).tab === 'active');
     const redemptions = all.reduce((n, d) => n + d.redeemedCount, 0);
     return [
       { label: 'Codes', value: String(all.length) },
       { label: 'Automatic', value: String(all.filter((d) => owners.has(d.id)).length) },
       { label: 'Active now', value: String(live.length) },
-      { label: 'Scheduled', value: String(all.filter((d) => derive(d, now).tab === 'scheduled').length) },
+      /* Named short on purpose: `.abar__cell` is a 9.5rem flex basis with an
+         ellipsised nowrap label, and on a 360px viewport the metric bar is 242px
+         of scroller. Measured in the browser, "Held by programme" needs 124px
+         against the 119px the label gets, so it rendered as "Held by prog…" on
+         the exact screens this metric explains. "Programme-held" fits at 106px
+         and keeps the domain noun. */
+      { label: 'Programme-held', value: String(all.filter((d) => heldByProgramme(d, now, gatedBy)).length) },
+      { label: 'Scheduled', value: String(all.filter((d) => derive(d, now, gatedBy.get(d.id)).tab === 'scheduled').length) },
       { label: 'Redemptions', value: String(redemptions) },
       { label: 'Percent codes', value: String(all.filter((d) => d.kind === 'percent').length) },
     ];
-  }, [all, now, owners]);
+  }, [all, now, owners, gatedBy]);
 
   async function setStatus(d: Discount, status: 'active' | 'disabled') {
     setBusyId(d.id);
@@ -189,7 +253,7 @@ export default function Discounts() {
       header: 'Status',
       tight: true,
       render: (d) => {
-        const s = derive(d, now);
+        const s = derive(d, now, gatedBy.get(d.id));
         return <Badge tone={s.tone}>{s.label}</Badge>;
       },
     },
@@ -324,7 +388,7 @@ export default function Discounts() {
           onClose={() => setPicking(false)}
           onPick={(kind) => {
             setPicking(false);
-            navigate(`/discounts/new?kind=${kind}`);
+            navigate(`/promotions/discounts/new?kind=${kind}`);
           }}
         />
       ) : null}
@@ -337,10 +401,10 @@ export default function Discounts() {
 /**
  * The modal the reference admin opens before the create form.
  *
- * IT LISTS THE UNSUPPORTED TYPES TOO, disabled and labelled. Showing only the
- * types this backend can do would make the product look like it has decided
- * against per-product discounts, when in fact nobody has built one. Disabled
- * rows say which it is, and they are also the roadmap the next session reads.
+ * THREE TYPES, because that is what the engine prices: a share, a sum, a waiver.
+ * What a discount is WORTH and what it APPLIES TO are different questions, so
+ * category and tag scope is a condition on the next screen rather than a fourth
+ * card here — a fourth card would be a type the backend does not have.
  */
 function TypePicker({ onClose, onPick }: { onClose: () => void; onPick: (kind: 'percent' | 'fixed_amount' | 'free_shipping') => void }) {
   return (
@@ -386,17 +450,14 @@ function TypePicker({ onClose, onPick }: { onClose: () => void; onPick: (kind: '
         </span>
       </button>
 
-      <button className="pick" type="button" disabled style={{ opacity: 0.5, cursor: 'not-allowed' }}>
-        <span className="pick__icon">
-          <Package />
-        </span>
+      <p className="pick__foot">
+        <Package />
         <span>
-          <span className="pick__title">Amount off specific products</span>
-          <span className="pick__body">
-            Not built — a code has no product or category scope in the model yet.
-          </span>
+          A percentage or a fixed amount can be narrowed to <strong>categories</strong> or{" "}
+          <strong>tags</strong> under Advanced settings on the next screen. Either kind can also
+          be made <strong>automatic</strong> — applied to a member list instead of typed.
         </span>
-      </button>
+      </p>
     </Modal>
   );
 }

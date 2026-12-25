@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
+import { ChevronDown } from 'lucide-react';
 
 /**
  * The card section every detail screen composes: a title row with one optional
@@ -28,6 +29,56 @@ export function Card({
         </div>
       ) : null}
       {flush ? children : <div className="card__body stack">{children}</div>}
+    </section>
+  );
+}
+
+/**
+ * A card that opens. The head is the button, so the whole row is a tap target
+ * rather than a small chevron; `summary` is what the closed state says about
+ * what is inside, which is the difference between a collapsed section and a
+ * hidden one.
+ */
+export function Disclosure({
+  title,
+  summary,
+  defaultOpen = false,
+  open,
+  onOpenChange,
+  children,
+}: {
+  title: string;
+  /** Shown while closed, so a folded section still reads as relevant. */
+  summary?: ReactNode;
+  defaultOpen?: boolean;
+  /** Pass both to drive it from outside — e.g. to open a fold holding a field
+   *  the person got wrong but cannot see. */
+  open?: boolean;
+  onOpenChange?: (next: boolean) => void;
+  children: ReactNode;
+}) {
+  const [inner, setInner] = useState(defaultOpen);
+  const isSet = open !== undefined;
+  const shown = isSet ? open : inner;
+  const toggle = (next: boolean) => {
+    if (!isSet) setInner(next);
+    onOpenChange?.(next);
+  };
+  return (
+    <section className="card fold">
+      <button
+        type="button"
+        className="fold__head"
+        aria-expanded={shown}
+        onClick={() => toggle(!shown)}
+      >
+        <span className="fold__titles">
+          <span className="card__title">{title}</span>
+          {!shown && summary ? <span className="fold__summary">{summary}</span> : null}
+        </span>
+        <ChevronDown className="fold__chev" size={16} aria-hidden />
+      </button>
+      {shown ? <div className="card__body stack">{children}</div> : null}
     </section>
   );
 }

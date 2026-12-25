@@ -29,6 +29,18 @@ import { marketingApi, type Discount } from '../../data/api-marketing';
  * podcast; every copy of it is a promise already made. To change the value you
  * disable one code and create another, and the two rows record what each was
  * worth. The UI must not offer an edit affordance it cannot honour.
+ *
+ * ── SCOPE (migration 1480) ──────────────────────────────────────────────────
+ *
+ * `scopeCategories` / `scopeTags` exist on the two money-off drafts and NOT on
+ * `free_shipping`, which waives delivery and so has no goods to narrow. Both are
+ * OPTIONAL and an empty list means the whole cart — which is exactly what every
+ * code created before this column existed means, so nothing here needs a default
+ * sent and nothing old needs re-saving.
+ *
+ * THEY ARE CREATE-ONLY, like the value: the scope is part of what the code
+ * promised, so the patch wall refuses them by name too. Send catalogue names, not
+ * ids; the server trims and case-folded-dedupes them (`repo.ts#scopeList`).
  */
 
 const BASE = '/marketing';
@@ -40,6 +52,9 @@ export interface PercentDraft {
   code: string;
   /** 1–10000. 10000 is 100%. */
   percentBps: number;
+  /** Empty (or absent) means the whole cart. */
+  scopeCategories?: string[];
+  scopeTags?: string[];
   startsAt?: number | null;
   endsAt?: number | null;
   maxRedemptions?: number | null;
@@ -53,6 +68,9 @@ export interface FixedDraft {
   /** Uppercase ISO-4217. Lower case is a measured 500 on the shop side, so the
    *  form uppercases before it gets here. */
   currency: string;
+  /** Empty (or absent) means the whole cart. */
+  scopeCategories?: string[];
+  scopeTags?: string[];
   startsAt?: number | null;
   endsAt?: number | null;
   maxRedemptions?: number | null;
@@ -71,6 +89,23 @@ export interface FreeShippingDraft {
 }
 
 export type DiscountDraft = PercentDraft | FixedDraft | FreeShippingDraft;
+
+/**
+ * The scope in words, byte-for-byte the server's `port.ts#scopePhrase`: `Filament`,
+ * `Filament / Resin`, `items tagged Sale`, `Filament tagged Sale`.
+ *
+ * DUPLICATED ON PURPOSE rather than imported — `server/marketing` is not reachable
+ * from the client bundle — but the two must not drift, because this is the sentence
+ * under "Applies to" in the summary and `10% off Filament` is the label the receipt
+ * prints from the same rule. ` / ` joins, not a comma, so a category containing a
+ * comma still reads as one option.
+ */
+export function scopeWords(categories: readonly string[], tags: readonly string[]): string {
+  const cats = categories.join(' / ');
+  const tagList = tags.join(' / ');
+  if (cats && tagList) return `${cats} tagged ${tagList}`;
+  return cats || `items tagged ${tagList}`;
+}
 
 export const discountsApi = {
   list: (signal?: AbortSignal) => marketingApi.listDiscounts(signal),

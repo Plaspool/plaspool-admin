@@ -228,10 +228,15 @@ const router = createHashRouter([
          `/new` is listed before `:id` for the same reason `/products/new` is. */
       { path: '/promotions', element: <Promotions /> },
       { path: '/promotions/new', element: <PromotionNew /> },
+      /* Discounts is a sub-page of Promotions, the way Add-ons is of Products, so the
+         rail stays open while you are in it. A static segment outranks `:id` in the
+         router's own ranking, and it is listed first anyway. */
+      { path: '/promotions/discounts', element: <Discounts /> },
+      { path: '/promotions/discounts/new', element: <DiscountNew /> },
       { path: '/promotions/:id', element: <PromotionDetail /> },
       { path: '/promotions/:id/members', element: <PromotionMembers /> },
-      { path: '/discounts', element: <Discounts /> },
-      { path: '/discounts/new', element: <DiscountNew /> },
+      { path: '/discounts', element: <Navigate to="/promotions/discounts" replace /> },
+      { path: '/discounts/new', element: <Navigate to="/promotions/discounts/new" replace /> },
 
       /* ── content ─────────────────────────────────────────────────────── */
       { path: '/content', element: <Navigate to="/content/posts" replace /> },
