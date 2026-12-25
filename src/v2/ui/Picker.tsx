@@ -39,6 +39,26 @@ export interface PickerOption<T extends string> {
 
 const ARROW_KEYS = ['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter', ' '];
 
+/**
+ * THE COUNT UNDER A MULTI-PICKER, with a denominator that means something.
+ *
+ * This used to print `max` — the cap the ROUTE enforces — whatever the shop
+ * actually held, so a two-category catalogue read "2 of 20 chosen": a number
+ * matching nothing on screen, next to a panel holding two rows. The ceiling a
+ * person can reach is the smaller of the vocabulary offered and the cap, and
+ * that is what goes under the count. Before the vocabulary arrives the count
+ * stands alone rather than dividing by zero (both fetches are swallowed on
+ * failure, so an empty option list is a real state and not a bug).
+ */
+function chosenCaption(chosen: number, pool: number, max?: number): string {
+  if (pool === 0) return `${chosen} chosen.`;
+  const ceiling = max === undefined ? pool : Math.min(pool, max);
+  if (max !== undefined && pool > max && chosen >= max) {
+    return `${chosen} of ${ceiling} chosen — the most this field can hold.`;
+  }
+  return `${chosen} of ${ceiling} chosen.`;
+}
+
 function useListNavigation<T extends string>(
   open: boolean,
   options: readonly PickerOption<T>[],
@@ -101,6 +121,9 @@ export function Picker<T extends string>({
   const base = useId();
   const listId = `${base}-list`;
   const optId = (i: number) => `${base}-${i}`;
+  /* Name and explanation apart — see the option markup below. */
+  const nameId = (i: number) => `${base}-${i}n`;
+  const descId = (i: number) => `${base}-${i}d`;
   const current = options.find((o) => o.value === value);
 
   useEffect(() => {
@@ -157,6 +180,16 @@ export function Picker<T extends string>({
               type="button"
               role="option"
               aria-selected={opt.value === value}
+              /* NAME AND MEANING APART. Two bare spans inside the button make its
+                 accessible name the concatenation the tree computes, and a reader
+                 hears "Free deliveryWaives the delivery charge" — one glued word
+                 where there are supposed to be two facts. Naming the button from
+                 the label alone and passing the sentence as its DESCRIPTION is what
+                 a native <option>'s label and its hint already are to the eye. Only
+                 wired when a description exists: without one the natural name is
+                 already exactly the label, the tick being aria-hidden. */
+              aria-labelledby={opt.description ? nameId(i) : undefined}
+              aria-describedby={opt.description ? descId(i) : undefined}
               disabled={opt.disabled}
               title={opt.title}
               className={i === hot ? 'pickr__opt is-hot' : 'pickr__opt'}
@@ -167,8 +200,14 @@ export function Picker<T extends string>({
                 {opt.value === value ? <Check /> : null}
               </span>
               <span className="pickr__stack">
-                <span className="pickr__label">{opt.label}</span>
-                {opt.description ? <span className="pickr__desc">{opt.description}</span> : null}
+                <span className="pickr__label" id={nameId(i)}>
+                  {opt.label}
+                </span>
+                {opt.description ? (
+                  <span className="pickr__desc" id={descId(i)}>
+                    {opt.description}
+                  </span>
+                ) : null}
               </span>
             </button>
           ))}
@@ -223,6 +262,8 @@ export function MultiPicker<T extends string>({
   const base = useId();
   const listId = `${base}-list`;
   const optId = (i: number) => `${base}-${i}`;
+  const nameId = (i: number) => `${base}-${i}n`;
+  const metaId = (i: number) => `${base}-${i}m`;
   const full = max !== undefined && value.length >= max;
 
   const labelOf = (v: T) => options.find((o) => o.value === v)?.label ?? String(v);
@@ -294,10 +335,8 @@ export function MultiPicker<T extends string>({
         <span className="field__hint">{noneHint}</span>
       ) : null}
       {value.length > 0 && hint ? <span className="field__hint">{hint}</span> : null}
-      {value.length > 0 && max !== undefined ? (
-        <span className="field__hint">
-          {value.length} of {max} chosen.
-        </span>
+      {value.length > 0 ? (
+        <span className="field__hint">{chosenCaption(value.length, options.length, max)}</span>
       ) : null}
       <Float
         open={open}
@@ -354,6 +393,10 @@ export function MultiPicker<T extends string>({
                   type="button"
                   role="option"
                   aria-selected={on}
+                  /* The same split as `Picker`: the name is the category, the count
+                     beside it is its description, and neither runs into the other. */
+                  aria-labelledby={opt.meta !== undefined ? nameId(i) : undefined}
+                  aria-describedby={opt.meta !== undefined ? metaId(i) : undefined}
                   disabled={!on && full}
                   title={!on && full ? `At the limit of ${max}.` : undefined}
                   className={i === hot ? 'mpick__opt is-hot' : 'mpick__opt'}
@@ -363,8 +406,14 @@ export function MultiPicker<T extends string>({
                   <span className={on ? 'mpick__mark is-on' : 'mpick__mark'} aria-hidden="true">
                     {on ? <Check /> : null}
                   </span>
-                  <span className="sselect__label">{opt.label}</span>
-                  {opt.meta !== undefined ? <span className="sselect__meta">{opt.meta}</span> : null}
+                  <span className="sselect__label" id={nameId(i)}>
+                    {opt.label}
+                  </span>
+                  {opt.meta !== undefined ? (
+                    <span className="sselect__meta" id={metaId(i)}>
+                      {opt.meta}
+                    </span>
+                  ) : null}
                 </button>
               );
             })
