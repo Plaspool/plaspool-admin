@@ -349,6 +349,17 @@ const WEIGHTED_FIELDS = Object.fromEntries(
  *
  * `currency` is grouped rather than assumed, for the reason `ordersByStatus` gives:
  * two ISO codes cannot be added.
+ *
+ * ⚠️  THE PARENTHESIS IN THE WEIGHTED CELLS ARE LOAD-BEARING, AND GETTING THEM
+ * WRONG IS NOT A TYPE ERROR. `round(x, 0)` takes two arguments, so the `)` that
+ * closes `round` is not the one that closes `COALESCE` — and a missing paren here
+ * compiles, lints, builds and ships, then fails at runtime as Postgres 42601
+ * `syntax error at or near "AS"` on every category request, with the whole
+ * dashboard tile reading `internal`. `analytics.ts`'s equivalent never hit this
+ * because it calls one-argument `round(sum(...))`, whose closing paren DOES belong
+ * to `COALESCE`. This file has no database-backed test in CI (typecheck, lint and
+ * build are the gates), so the only thing standing between this and production is
+ * running the query. Do it before changing it again.
  */
 async function scopedRevenue(
   db: Db,
@@ -362,7 +373,7 @@ async function scopedRevenue(
        * `readMoney` reads back 0 — the trap `MONEY_COLUMNS` already records. */
       f === 'sales'
         ? sql`COALESCE(sum(line_total) FILTER (WHERE paid_at >= ${w.since}), 0)::bigint AS ${sql.raw(`"sales${w.suffix}"`)}`
-        : sql`COALESCE(round(sum((${sql.raw(WEIGHTED_FIELDS[f])}) * w) FILTER (WHERE paid_at >= ${w.since}), 0)::bigint AS ${sql.raw(`"${f}${w.suffix}"`)}`,
+        : sql`COALESCE(round(sum((${sql.raw(WEIGHTED_FIELDS[f])}) * w) FILTER (WHERE paid_at >= ${w.since}), 0), 0)::bigint AS ${sql.raw(`"${f}${w.suffix}"`)}`,
     ),
   );
   const res = await db.execute(sql`
