@@ -188,7 +188,13 @@ export default function Discounts() {
       { label: 'Codes', value: String(all.length) },
       { label: 'Automatic', value: String(all.filter((d) => owners.has(d.id)).length) },
       { label: 'Active now', value: String(live.length) },
-      { label: 'Held by programme', value: String(all.filter((d) => heldByProgramme(d, now, gatedBy)).length) },
+      /* Named short on purpose: `.abar__cell` is a 9.5rem flex basis with an
+         ellipsised nowrap label, and on a 360px viewport the metric bar is 242px
+         of scroller. Measured in the browser, "Held by programme" needs 124px
+         against the 119px the label gets, so it rendered as "Held by prog…" on
+         the exact screens this metric explains. "Programme-held" fits at 106px
+         and keeps the domain noun. */
+      { label: 'Programme-held', value: String(all.filter((d) => heldByProgramme(d, now, gatedBy)).length) },
       { label: 'Scheduled', value: String(all.filter((d) => derive(d, now, gatedBy.get(d.id)).tab === 'scheduled').length) },
       { label: 'Redemptions', value: String(redemptions) },
       { label: 'Percent codes', value: String(all.filter((d) => d.kind === 'percent').length) },
