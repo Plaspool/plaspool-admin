@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { useParams } from 'react-router-dom';
 import { Ban, Check, MessageSquarePlus, Plus, RotateCcw, Search, ThumbsDown, Users } from 'lucide-react';
-import { ApiError } from '../../data/errors';
+import { ApiError, serverWords } from '../../data/errors';
 import {
   promotionsApi,
   type GrantDecision,
@@ -189,7 +189,7 @@ export default function PromotionMembers() {
         setConflict(grant.customerEmail);
         refresh();
       } else {
-        toast.show(cause instanceof Error && cause.message ? cause.message : 'That decision did not save.', 'critical');
+        toast.show(serverWords(cause, 'That decision did not save'), 'critical');
       }
     } finally {
       setBusyEmail(null);
@@ -222,7 +222,7 @@ export default function PromotionMembers() {
       setTab('approved');
       refresh();
     } catch (cause) {
-      toast.show(cause instanceof Error && cause.message ? cause.message : 'Could not add that person.', 'critical');
+      toast.show(serverWords(cause, 'Could not add that person'), 'critical');
     } finally {
       setBusyEmail(null);
     }
@@ -236,7 +236,7 @@ export default function PromotionMembers() {
       closeAsk();
       refresh();
     } catch (cause) {
-      toast.show(cause instanceof Error && cause.message ? cause.message : 'That note did not save.', 'critical');
+      toast.show(serverWords(cause, 'That note did not save'), 'critical');
     } finally {
       setBusyEmail(null);
     }

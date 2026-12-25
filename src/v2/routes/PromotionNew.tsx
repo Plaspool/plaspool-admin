@@ -11,7 +11,7 @@ import {
   TicketPercent,
 } from 'lucide-react';
 import { moneyRefusalMessage, parseMajor } from '../../data/api-shop';
-import { ApiError } from '../../data/errors';
+import { ApiError, serverWords } from '../../data/errors';
 import {
   blankDraft,
   CODE_PATTERN,
@@ -579,7 +579,7 @@ export default function PromotionNew() {
       navigate(`/promotions/${created.id}`);
     } catch (cause) {
       setSaving(false);
-      const message = cause instanceof Error && cause.message ? cause.message : 'Couldn’t create that programme.';
+      const message = serverWords(cause, 'Couldn’t create that programme');
       setFailure(routeRefusal(cause, message));
     }
   }
