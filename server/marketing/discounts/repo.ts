@@ -179,8 +179,12 @@ function textList(value: unknown): string[] {
  * receipt echoes, and `TagInput` already adopts canonical spelling for the same
  * reason. Kept to the zod cap so a caller that bypasses the route cannot widen the
  * column past the CHECK either.
+ *
+ * MODULE-PRIVATE on purpose: nothing outside reaches for it, because the only
+ * callers are the two writers and both go through `scopeParam`, which pairs the
+ * fold with the bind the column needs.
  */
-export function scopeList(values: readonly string[] | undefined): string[] {
+function scopeList(values: readonly string[] | undefined): string[] {
   const seen = new Set<string>();
   const names: string[] = [];
   for (const value of values ?? []) {
@@ -196,6 +200,36 @@ export function scopeList(values: readonly string[] | undefined): string[] {
 
 /** `SCOPE_LIST` in `routes.ts` and `marketing_discount_codes_scope_*_ck` both cap at this. */
 const SCOPE_MAX = 20;
+
+/**
+ * A scope list as the VALUE of a `text[]` column — folded by `scopeList`, bound as
+ * one array parameter, cast to the column's type.
+ *
+ * WHY A BIND AND NOT A STRING. `JSON.stringify` is the reflex for "put this list in
+ * the database", and it is wrong here: Postgres parses an array with its OWN
+ * literal syntax (`{}` / `{"Filament"}`), not JSON's, and a leading `[` means
+ * "explicit dimension bounds" to `array_in`. So `'[]'::text[]` is not an empty
+ * array, it is SQLSTATE 22P02 `malformed array literal` — which is how every
+ * discount create failed on staging while every read stayed green.
+ *
+ * `sql.param` is what the rest of the build already does with these columns
+ * (`catalog/products.ts` binds `tags` and `image_ids` the same way). Two details
+ * of it are load-bearing, both measured rather than assumed:
+ * - the array must be WRAPPED in `sql.param`. Interpolated bare, Drizzle expands a
+ *   JS array into a VALUES-style tuple, and the statement comes out as `('a','b')`
+ *   — SQLSTATE 42601. The trap is written up at
+ *   `shop/catalog/test/catalog-harness.ts`, where it cost a mutant a false pass.
+ * - the `::text[]` stays. It says what the column is, which is what makes the same
+ *   fragment correct in an `INSERT ... SELECT` (where nothing else pins the type of
+ *   an untyped parameter) as in a plain `INSERT`.
+ *
+ * An empty list is the honest answer for "unrestricted" — the driver serialises it
+ * to `{}`, which is the column default and what `marketing_discount_codes_scope_kind_ck`
+ * demands of a `free_shipping` code. No flag, no second shape.
+ */
+export function scopeParam(values: readonly string[] | undefined): SQL {
+  return sql`${sql.param(scopeList(values))}::text[]`;
+}
 
 function rowToDiscount(row: Record<string, unknown>): Discount {
   return {
@@ -342,20 +376,15 @@ export async function createDiscount(
       : null;
   const currency = draft.kind === 'fixed_amount' ? draft.currency : capCurrency;
   /*
-   * The scope lists (migration 1480). Serialised explicitly rather than handed as a
-   * bare JS array because the two drivers disagree about whether they encode one,
-   * and `::text[]` says what the column is on both paths. `[]` is the whole answer
-   * for "unrestricted" — no flag, no second shape.
-   *
-   * FIRST, THOUGH, THEY GO THROUGH `scopeList` — the trim, blank-drop and
-   * case-folded dedupe that makes "Filament" and "filament " one entry, which is the
-   * one place that decision is made because every caller writes through here.
+   * The scope lists (migration 1480), through `scopeParam` — the one place the
+   * array-bind rule lives, because `promotions/repo.ts` writes the same two columns
+   * for an automatic offer and has to fail or succeed with this path.
    *
    * `free_shipping` carries nothing: the CHECK refuses the pair and `routes.ts`
    * refuses it earlier with a 400, so what reaches here is at most two empty lists.
    */
-  const scopeCategories = JSON.stringify(scopeList(draft.scopeCategories));
-  const scopeTags = JSON.stringify(scopeList(draft.scopeTags));
+  const scopeCategories = scopeParam(draft.scopeCategories);
+  const scopeTags = scopeParam(draft.scopeTags);
 
   const id = newId(ID.discount);
   try {
@@ -367,7 +396,7 @@ export async function createDiscount(
          created_at, updated_at, created_by)
       VALUES (${id}, ${draft.code}, ${draft.kind}, ${percentBps}, ${amountMinor},
               ${currency}, ${shippingCapMinor},
-              ${scopeCategories}::text[], ${scopeTags}::text[],
+              ${scopeCategories}, ${scopeTags},
               ${startsAt}, ${endsAt},
               ${draft.maxRedemptions ?? null},
               ${draft.note ?? null}, ${opts.now}, ${opts.now}, ${opts.actorId}::uuid)
