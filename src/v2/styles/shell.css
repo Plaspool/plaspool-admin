@@ -4,6 +4,19 @@
 
 .shell {
   display: grid;
+  /* `minmax(0, 1fr)`, not the implicit `auto` this used to have. An `auto`/`1fr`
+     track takes an AUTOMATIC minimum — the widest min-content of its items — so
+     the topbar's own floor (burger + search handle + era pill + three icon
+     controls = 369px at 360px) stretched the single column of the whole shell to
+     369px on EVERY screen. Measured live in a real 360px device viewport: the
+     column resolved to `369.388px` while `.shell` itself was 360px wide, so the
+     last 9px of every card sat outside the viewport, and because `html`/`body`
+     clip `overflow-x` it was cut rather than scrollable. Identical 369 on
+     promotions, discounts, discounts/new, an order list, customers, products and
+     settings, which is the proof the cause is the shell and not any table.
+     Clamping the floor to 0 keeps the page in the viewport and lets the pieces
+     that are meant to scroll — `.main`, `.abar__cells`, `.ttabs` — scroll. */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: var(--topbar-h) 1fr;
   height: 100%;
   background: var(--topbar-bg);
@@ -50,12 +63,14 @@
      the same word. Without this the pill squeezes the field to a magnifier in an
      empty box.
 
-     Measured in a browser at this file's own output: the row bottoms out at
-     363px of content with the install offer showing, 327px without it (the pill
-     is 134, the three icon controls 32 each, the search handle 50, the burger 32,
-     plus gaps and padding). `html`/`body` clip overflow-x, so below that floor
-     the account disc is cut rather than pushed into a scrollbar — 320px screens
-     are the only ones that meet it, and they already lost the wordmark. */
+     Measured again in a real 360px device viewport, with the install offer
+     showing: the row's floor is 369px, not the 363 an earlier pass recorded —
+     burger 32, search handle 50, era pill 140, three 32px icon controls, plus
+     gaps and padding. So a 360px phone DOES meet it, and used to lose the right
+     edge of the whole page, not just of this row: see the `minmax(0, 1fr)` on
+     `.shell` above, which keeps the shortfall inside the topbar. What is left
+     here is the cosmetic half — the bar is 9px tight on 360px screens, so the
+     trailing padding is what gives way, and the account disc stays reachable. */
   .top__ghost {
     display: none;
   }
