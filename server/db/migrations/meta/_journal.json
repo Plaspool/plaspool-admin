@@ -610,6 +610,13 @@
                         "when":  1798123300677,
                         "tag":  "1460_travella_provider",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  87,
+                        "version":  "7",
+                        "when":  1798209600000,
+                        "tag":  "1480_discount_scope",
+                        "breakpoints":  true
                     }
                 ]
 }

@@ -1,7 +1,14 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { TicketPercent } from 'lucide-react';
-import { moneyRefusalMessage, parseMajor, type MoneyParse } from '../../data/api-shop';
+import {
+  moneyRefusalMessage,
+  parseMajor,
+  shopApi,
+  type MoneyParse,
+  type ShopCategory,
+  type ShopTag,
+} from '../../data/api-shop';
 import {
   CODE_PATTERN,
   discountsApi,
@@ -9,13 +16,16 @@ import {
   parsePercentToBps,
   parseWhen,
   randomCode,
+  scopeWords,
   SHIPPING_CAP_MINOR_MAX,
   type DiscountDraft,
 } from '../data/discounts';
+import { useAsync } from '../lib/useAsync';
 import { money } from '../lib/format';
 import { PageHeader } from '../ui/Page';
 import { Banner, Button } from '../ui/primitives';
 import { AffixField, Checkbox, MoneyField, Segmented, SelectField, TextArea, TextField } from '../ui/Field';
+import { TagInput } from '../ui/TagInput';
 import { useToast } from '../ui/Toast';
 
 /**
@@ -90,8 +100,26 @@ export default function DiscountNew() {
   const [capped, setCapped] = useState(false);
   const [maxRedemptions, setMaxRedemptions] = useState('100');
   const [note, setNote] = useState('');
+  const [scopeCategories, setScopeCategories] = useState<string[]>([]);
+  const [scopeTags, setScopeTags] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+
+  /*
+   * The catalogue's own vocabulary, so a scope is chosen rather than spelled —
+   * `TagInput` adopts the stored casing off these lists, which is the same fold the
+   * engine matches on (`compute.ts#lineInScope`). Both fail soft to an empty list:
+   * not being able to read the vocabulary is no reason to refuse the form, and a
+   * name can still be typed. Same guard `Inventory.tsx` / `Products.tsx` carry.
+   */
+  const { data: categoryVocab } = useAsync(
+    (signal) => shopApi.listCategories(signal).catch(() => [] as ShopCategory[]),
+    [],
+  );
+  const { data: tagVocab } = useAsync(
+    (signal) => shopApi.listTags(signal).catch(() => [] as ShopTag[]),
+    [],
+  );
 
   /* ── validation ───────────────────────────────────────────────────────── */
 
@@ -144,6 +172,11 @@ export default function DiscountNew() {
 
   /* ── the request, built once and used by both the summary and the save ── */
 
+  /** Nothing named is the whole cart, which is what an empty pair of boxes has
+   *  always meant. Kept as ONE flag so the draft, the summary and the card cannot
+   *  disagree about whether this code is scoped. */
+  const scoped = kind !== 'free_shipping' && (scopeCategories.length > 0 || scopeTags.length > 0);
+
   function buildDraft(): DiscountDraft | null {
     if (invalid) return null;
     const common = {
@@ -153,8 +186,15 @@ export default function DiscountNew() {
       maxRedemptions: capped ? capValue : null,
       note: note.trim() ? note.trim() : null,
     };
+    /*
+     * Sent only when something was actually named, so an unrestricted code posts
+     * the same body it posted before migration 1480 — the absent key and the empty
+     * list both mean "whole cart" on the server, and not sending a pair of empty
+     * arrays keeps every code written before the columns in sight identical.
+     */
+    const scope = scoped ? { scopeCategories, scopeTags } : {};
     if (kind === 'percent') {
-      return { ...common, kind: 'percent', percentBps: bps! };
+      return { ...common, ...scope, kind: 'percent', percentBps: bps! };
     }
     if (kind === 'free_shipping') {
       if (capMinor === null) return { ...common, kind: 'free_shipping' };
@@ -167,6 +207,7 @@ export default function DiscountNew() {
     }
     return {
       ...common,
+      ...scope,
       kind: 'fixed_amount',
       amountMinor: parsedAmount && parsedAmount.ok ? parsedAmount.minor : 0,
       currency: currency.toUpperCase(),
@@ -217,6 +258,16 @@ export default function DiscountNew() {
       : kind === 'fixed_amount'
         ? 'Fixed amount off the order'
         : 'Free delivery';
+
+  /* Derived from the same state the draft is built from, like every other line in
+     the panel — a summary that says "the whole cart" beside a narrowed code is the
+     failure this panel exists to prevent. */
+  const appliesLine =
+    kind === 'free_shipping'
+      ? 'Applies to the delivery charge'
+      : scoped
+        ? `Applies to ${scopeWords(scopeCategories, scopeTags)}`
+        : 'Applies to the whole cart';
 
   return (
     <div className="page">
@@ -308,9 +359,20 @@ export default function DiscountNew() {
               <SelectField
                 label="Type"
                 value={kind}
-                onChange={(e) =>
-                  setKind(e.target.value as 'percent' | 'fixed_amount' | 'free_shipping')
-                }
+                onChange={(e) => {
+                  const next = e.target.value as 'percent' | 'fixed_amount' | 'free_shipping';
+                  setKind(next);
+                  /*
+                   * Cleared rather than merely hidden. A scope the card no longer shows
+                   * but the state still holds would be sent against a delivery waiver,
+                   * which the route refuses with a 400 naming a field the person cannot
+                   * see — and the `free_shipping` draft type has no key for it either.
+                   */
+                  if (next === 'free_shipping') {
+                    setScopeCategories([]);
+                    setScopeTags([]);
+                  }
+                }}
                 hint="A code's value cannot be changed after it is created — the server refuses it. To change one, disable it and create another."
               >
                 <option value="percent">Percentage</option>
@@ -359,6 +421,40 @@ export default function DiscountNew() {
               )}
             </div>
           </section>
+
+          {/* ── applies to ───────────────────────────────────────────── */}
+          {kind === 'free_shipping' ? null : (
+            <section className="card">
+              <div className="card__head">
+                <h2 className="card__title">Applies to</h2>
+              </div>
+              <div className="card__body stack">
+                <p className="muted" style={{ fontSize: 'var(--t-md)', lineHeight: 1.5 }}>
+                  Leave both boxes empty and the code reduces the whole cart. Naming
+                  something narrows it: only the items that match come down, the rest pay
+                  full price, and the receipt says which items the code was worth anything
+                  on. A product has to satisfy <strong>both</strong> boxes when both are
+                  filled.
+                </p>
+                <TagInput
+                  label="Categories"
+                  value={scopeCategories}
+                  onChange={setScopeCategories}
+                  suggestions={categoryVocab ?? []}
+                  placeholder="Add a category"
+                  hint="Matches the category on the product. Any category if this box is empty."
+                />
+                <TagInput
+                  label="Tags"
+                  value={scopeTags}
+                  onChange={setScopeTags}
+                  suggestions={tagVocab ?? []}
+                  placeholder="Add a tag"
+                  hint="Matches any tag on the product. Any tag if this box is empty."
+                />
+              </div>
+            </section>
+          )}
 
           {/* ── window ────────────────────────────────────────────────── */}
           <section className="card">
@@ -440,9 +536,7 @@ export default function DiscountNew() {
               <h3 style={{ marginTop: 'var(--s3)', fontSize: 'var(--t-md)' }}>Details</h3>
               <ul className="summary">
                 <li>{valueLine}</li>
-                <li>
-                  {kind === 'free_shipping' ? 'Applies to the delivery charge' : 'Applies to the whole cart'}
-                </li>
+                <li>{appliesLine}</li>
                 <li>{startMs ? `Starts ${new Date(startMs).toLocaleString()}` : 'Active from today'}</li>
                 <li>{endMs ? `Ends ${new Date(endMs).toLocaleString()}` : 'No end date'}</li>
                 <li>{capped ? `Can be used ${capValue} times` : 'No usage limits'}</li>

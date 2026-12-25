@@ -834,6 +834,13 @@ export interface Discount {
   amountMinor: number | null;
   currency: string | null;
   shippingCapMinor: number | null;
+  /**
+   * What the code narrows itself to (migration 1480). Optional because a read that
+   * crossed a deploy could predate the columns; an empty list and an absent field
+   * mean the same thing — the whole cart. `free_shipping` always carries neither.
+   */
+  scopeCategories?: string[];
+  scopeTags?: string[];
   status: 'active' | 'disabled';
   startsAt: number | null;
   endsAt: number | null;

@@ -455,6 +455,9 @@ async function view(
     qty: line.qty,
     unit: quote ? quote.price : null,
     bulkTiers: quote?.bulkTiers ?? [],
+    // So the basket preview and the freeze scope a code the same way.
+    category: quote?.category ?? '',
+    tags: quote?.tags ?? [],
   }));
 
   const computed = computeTotals({

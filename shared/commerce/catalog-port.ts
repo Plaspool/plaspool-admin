@@ -182,6 +182,23 @@ export interface VariantQuote {
    * ═══════════════════════════════════════════════════════════════════════════
    */
   bulkTiers: BulkTier[];
+  /**
+   * The product's free-text category and its tags, for a scoped discount code
+   * (migration 1480).
+   *
+   * OPTIONAL, so every quote built before this field existed stays valid and an
+   * unrestricted code — the only kind that existed — prices exactly as it did
+   * yesterday. They ride the quote rather than being fetched by Cart because
+   * `shop_products` is Catalog's table: a cart that reached for it would be a
+   * second module reading the catalogue directly, which is the dependency this port
+   * exists to prevent. Costs nothing to produce — `quote`'s own statement already
+   * joins `shop_products` to read the title and the status.
+   *
+   * `category` is `''` for an uncategorised product, the sentinel the column
+   * itself uses; `tags` is empty when there are none.
+   */
+  category?: string;
+  tags?: readonly string[];
 }
 
 export interface ReservationRequest {

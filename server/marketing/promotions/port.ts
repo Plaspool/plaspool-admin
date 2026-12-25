@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { MAX_PROMOTION_CANDIDATES } from '../../../shared/marketing/promotions';
-import { discountRule } from '../discounts/port';
+import { codeTextList, discountRule } from '../discounts/port';
 import type { Db } from '../../db/client';
 import type { PromotionCandidate, PromotionPort } from '../../../shared/marketing/promotions';
 import type { CodeRow } from '../discounts/port';
@@ -53,6 +53,7 @@ export function promotionPort(db: Db): PromotionPort {
         SELECT p.id AS promotion_id, p.key AS promotion_key, p.purpose,
                d.id AS discount_id, d.code, d.kind, d.percent_bps, d.amount_minor,
                d.currency, d.shipping_cap_minor, d.status, d.apply_mode,
+               d.scope_categories, d.scope_tags,
                d.starts_at, d.ends_at, d.max_redemptions, d.redeemed_count
           FROM marketing_promotion_grants g
           JOIN marketing_promotions p ON p.id = g.promotion_id
@@ -97,6 +98,12 @@ export function promotionPort(db: Db): PromotionPort {
             raw.shipping_cap_minor == null ? null : Number(raw.shipping_cap_minor),
           status: String(raw.status),
           applyMode: String(raw.apply_mode),
+          /* Read here as well, or an educator rate scoped to one category would
+             silently become a store-wide one — the promotion resolves through the
+             same `discountRule` a typed code does, so it inherits the scope and has
+             to supply the columns the same way (migration 1480). */
+          scopeCategories: codeTextList(raw.scope_categories),
+          scopeTags: codeTextList(raw.scope_tags),
           /* `Number`, never a bare comparison: `bigint` comes back as a STRING from
              the Neon driver and PGlite is configured to imitate it, so the window
              test below would be a string comparison and a campaign would open on the

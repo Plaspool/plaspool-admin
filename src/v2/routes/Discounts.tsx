@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ChevronRight, Package, Percent, Receipt, TicketPercent, Truck } from 'lucide-react';
 import type { Discount } from '../../data/api-marketing';
-import { discountsApi } from '../data/discounts';
+import { discountsApi, scopeWords } from '../data/discounts';
 import { promotionsApi, type Promotion } from '../data/promotions';
 import { useAsync } from '../lib/useAsync';
 import { money, shortDate } from '../lib/format';
@@ -75,13 +75,25 @@ function derive(d: Discount, now: number): { label: string; tone: 'ok' | 'warn' 
 }
 
 function valueOf(d: Discount): string {
-  if (d.kind === 'percent') return `${((d.percentBps ?? 0) / 100).toFixed(((d.percentBps ?? 0) % 100) === 0 ? 0 : 2)}% off`;
+  /*
+   * The scope rides on the value, in the same words the frozen receipt label uses
+   * (`server/marketing/discounts/port.ts#offWords`), because "10% off" in a list is a
+   * claim about the whole cart. A code worth 10% on one category is not a 10% code,
+   * and a Value column that leaves that out is the row disagreeing with the checkout.
+   */
+  const categories = d.scopeCategories ?? [];
+  const tags = d.scopeTags ?? [];
+  const words =
+    d.kind === 'free_shipping' || (categories.length === 0 && tags.length === 0)
+      ? ''
+      : ` ${scopeWords(categories, tags)}`;
+  if (d.kind === 'percent') return `${((d.percentBps ?? 0) / 100).toFixed(((d.percentBps ?? 0) % 100) === 0 ? 0 : 2)}% off${words}`;
   if (d.kind === 'free_shipping') {
     return d.shippingCapMinor === null
       ? 'Free delivery'
       : `Up to ${money(d.shippingCapMinor, d.currency ?? 'NGN')} off delivery`;
   }
-  return `${money(d.amountMinor ?? 0, d.currency ?? 'NGN')} off`;
+  return `${money(d.amountMinor ?? 0, d.currency ?? 'NGN')} off${words}`;
 }
 
 export default function Discounts() {
