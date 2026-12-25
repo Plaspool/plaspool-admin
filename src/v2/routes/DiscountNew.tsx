@@ -72,7 +72,7 @@ type Method = 'code' | 'automatic';
 const KIND_OPTIONS: { value: Kind; label: string; description: string }[] = [
   { value: 'percent', label: 'Percentage', description: 'A share of the order — 10%, 25%' },
   { value: 'fixed_amount', label: 'Fixed amount', description: 'A sum off — ₦2,000, $5' },
-  { value: 'free_shipping', label: 'Free delivery', description: 'Waves the delivery charge' },
+  { value: 'free_shipping', label: 'Free delivery', description: 'Waives the delivery charge' },
 ];
 
 const PURPOSE_OPTIONS: { value: PromotionPurpose; label: string; description: string }[] = [
