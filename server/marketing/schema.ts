@@ -915,6 +915,19 @@ export const marketingDiscountCodes = pgTable(
      *  `marketing_discount_codes_auto_link_ck` below is what stops that state
      *  being written. */
     applyMode: text('apply_mode').$type<'code' | 'auto'>().notNull().default('code'),
+    /** Which basket lines the code may reduce (migration 1480). Two NAME lists
+     *  rather than a third kind, and an EMPTY array means unrestricted — which is
+     *  what every row written before the column existed already meant, so the
+     *  migration backfills nothing and changes no existing answer. Names, because
+     *  `shop_products.category` is denormalised `text` and `tags` a `text[]`; the
+     *  managed category table from 0200 is a URL registry, not this. Read by
+     *  `discounts/port.ts` into `DiscountScope`, which the totals engine applies per
+     *  line. */
+    scopeCategories: text('scope_categories')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    scopeTags: text('scope_tags').array().notNull().default(sql`'{}'::text[]`),
     note: text('note'),
     revision: integer('revision').notNull().default(1),
     createdAt: epochMs('created_at').notNull(),
@@ -975,6 +988,33 @@ export const marketingDiscountCodes = pgTable(
     check(
       'marketing_discount_codes_auto_link_ck',
       sql`${t.applyMode} = 'code' OR ${t.promotionId} IS NOT NULL`,
+    ),
+    /* A bounded list of names, with no empty string and no NULL element. Twenty is
+     * the ceiling 1480 chose and the admin's scope picker counts against, so the
+     * form cannot offer what the row refuses; `''` would be a name that matches no
+     * product, i.e. an unrestricted code that silently discounts nothing.
+     * `array_position(…, NULL)` is the only test that sees a NULL element, because
+     * `&&` and `= ANY` both ignore them. */
+    check(
+      'marketing_discount_codes_scope_categories_ck',
+      sql`cardinality(${t.scopeCategories}) <= 20
+          AND NOT (${t.scopeCategories} && ARRAY['']::text[])
+          AND array_position(${t.scopeCategories}, NULL) IS NULL`,
+    ),
+    check(
+      'marketing_discount_codes_scope_tags_ck',
+      sql`cardinality(${t.scopeTags}) <= 20
+          AND NOT (${t.scopeTags} && ARRAY['']::text[])
+          AND array_position(${t.scopeTags}, NULL) IS NULL`,
+    ),
+    /* `free_shipping` reduces the delivery charge and reads no basket line, so a
+     * scope on it is a promise nothing can honour. The database is the only place
+     * this can be caught: a code is create-only, so a row that exists was never
+     * edited into the combination and no UPDATE path has to refuse it. */
+    check(
+      'marketing_discount_codes_scope_kind_ck',
+      sql`${t.kind} <> 'free_shipping'
+          OR (${t.scopeCategories} = '{}'::text[] AND ${t.scopeTags} = '{}'::text[])`,
     ),
     check('marketing_discount_codes_revision_ck', sql`${t.revision} > 0`),
   ],
