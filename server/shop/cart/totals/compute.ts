@@ -5,6 +5,7 @@ import type {
   Adjustment,
   BulkTier,
   CodeDiscount,
+  DiscountScope,
   FrozenAddOn,
   FrozenPromotion,
   FrozenTotals,
@@ -157,6 +158,45 @@ export interface TotalsInputLine {
    * lines it describes.
    */
   bulkTiers?: readonly BulkTier[];
+  /**
+   * The product's category and tags, for a scoped discount code (migration 1480).
+   *
+   * BOTH OPTIONAL, and an absent field reads as "uncategorised / untagged" rather
+   * than as a bug. That is what lets every caller written before this field existed
+   * keep compiling and keep pricing unrestricted codes exactly as it priced them
+   * yesterday — a scoped code simply never matches a line that names nothing.
+   *
+   * NOT frozen onto the line. What the code actually took off each line is already
+   * recorded as `codeDiscount` below, and the rule itself is snapshotted on
+   * `discount.scope`, so the receipt holds both the promise and its outcome without
+   * this input being stored anywhere.
+   */
+  category?: string;
+  tags?: readonly string[];
+}
+
+/** Case-fold one catalogue name. Same primitive as SQL's `lower()`. */
+const foldName = (value: string): string => value.trim().toLowerCase();
+
+/**
+ * Whether a line sits inside a code's scope (migration 1480).
+ *
+ * OR WITHIN A LIST, AND ACROSS THE TWO: an empty list is not a filter, so a code
+ * that names nothing restricts nothing and every line stays eligible. A line whose
+ * category is `''` — the uncategorised sentinel `shop_products.category` carries —
+ * matches no named category, which is right: the picker cannot even offer `''`.
+ */
+function lineInScope(scope: DiscountScope | null, line: TotalsInputLine): boolean {
+  if (!scope) return true;
+  if (scope.categories.length > 0) {
+    const mine = foldName(line.category ?? '');
+    if (!scope.categories.some((name) => foldName(name) === mine)) return false;
+  }
+  if (scope.tags.length > 0) {
+    const mine = (line.tags ?? []).map(foldName);
+    if (!scope.tags.some((name) => mine.includes(foldName(name)))) return false;
+  }
+  return true;
 }
 
 export interface TotalsInput {
@@ -363,15 +403,35 @@ export function computeTotals(input: TotalsInput): TotalsResult {
   // narrowing of one into a callback.
   const discount = input.discount ?? null;
   const goods = priced.map((line) => line.lineTotal.amount);
-  const goodsTotal = goods.reduce((a, b) => a + b, 0);
+  /*
+   * THE SCOPE, IF THE CODE CARRIES ONE (migration 1480). It costs one boolean per
+   * line and changes no arithmetic: an ineligible line is simply given weight 0,
+   * and `allocate` returns 0 for a 0 weight by construction — its exact share is 0,
+   * its remainder is 0, and the leftover top-ups are handed only to lines with a
+   * positive remainder, so an ineligible line can never collect a kobo. Which is why
+   * there is no `eligible[i] ? v : 0` guard after the call below; adding one would
+   * imply the allocation is not already safe.
+   *
+   * The `fixed_amount` clamp moves from `goodsTotal` to the ELIGIBLE subtotal, so a
+   * ₦5,000 code on ₦2,000 of qualifying goods gives ₦2,000 and not ₦5,000. The
+   * engine's total identity is untouched either way, because `discountTotal` is
+   * whatever the parts sum to, not what the code promised.
+   */
+  const scope = discount && discount.kind !== 'free_shipping' ? discount.scope ?? null : null;
+  const eligible = input.lines.map((line) => lineInScope(scope, line));
+  const eligibleGoods = goods.map((amount, i) => (eligible[i] ? amount : 0));
+  const eligibleTotal = eligibleGoods.reduce((a, b) => a + b, 0);
   const codeDiscounts: number[] = !discount
     ? priced.map(() => 0)
     : discount.kind === 'percent'
       ? priced.map(
-          (line) => scale(line.lineTotal, discount.percentBps, BPS, TOTALS_ROUNDING).amount,
+          (line, i) =>
+            eligible[i]
+              ? scale(line.lineTotal, discount.percentBps, BPS, TOTALS_ROUNDING).amount
+              : 0,
         )
       : discount.kind === 'fixed_amount'
-        ? allocate(Math.min(discount.amount.amount, goodsTotal), goods)
+        ? allocate(Math.min(discount.amount.amount, eligibleTotal), eligibleGoods)
         : priced.map(() => 0);
 
   // 2 — the tax, per line, on the line as BOTH discounts left it.
@@ -506,11 +566,39 @@ function rebuildDiscount(value: unknown, m: (v: unknown) => Money): CodeDiscount
   const raw = value as Record<string, unknown>;
   const code = String(raw.code);
   const label = String(raw.label);
+  /*
+   * Spelled only when there is a scope to name, so a payload frozen before
+   * migration 1480 round-trips to the SAME object it parsed to yesterday. That is
+   * the compatibility seam the field is built on: an absent scope means the whole
+   * cart, which is what every older order was charged as. Reading it as `null`
+   * rather than refusing is deliberate — an order that was priced and paid for must
+   * not render as corrupt because the rule that priced it predated the field.
+   */
+  const scope = rebuildScope(raw.scope);
   return raw.kind === 'fixed_amount'
-    ? { code, label, kind: 'fixed_amount', amount: m(raw.amount) }
+    ? { code, label, kind: 'fixed_amount', amount: m(raw.amount), ...(scope ? { scope } : {}) }
     : raw.kind === 'free_shipping'
       ? { code, label, kind: 'free_shipping', cap: raw.cap == null ? null : m(raw.cap) }
-      : { code, label, kind: 'percent', percentBps: Number(raw.percentBps) };
+      : { code, label, kind: 'percent', percentBps: Number(raw.percentBps), ...(scope ? { scope } : {}) };
+}
+
+/**
+ * Rebuild a stored scope, lenient where `rebuildDiscount` is not.
+ *
+ * No money rides here, so nothing malformed can change what anybody is charged:
+ * a scope that is absent, not an object, or holds a list of nothing readable reads
+ * as unrestricted, which is the same answer "we do not know the rule" has to give
+ * for an order the shop already honoured. Two empty lists collapse to null so the
+ * common case costs no key in the jsonb at all.
+ */
+function rebuildScope(value: unknown): DiscountScope | null {
+  if (value === null || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+  const list = (v: unknown): string[] =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x !== '') : [];
+  const categories = list(raw.categories);
+  const tags = list(raw.tags);
+  return categories.length === 0 && tags.length === 0 ? null : { categories, tags };
 }
 
 /**

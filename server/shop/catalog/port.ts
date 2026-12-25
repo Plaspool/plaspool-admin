@@ -44,6 +44,11 @@ async function quote(db: Db, variantId: string): Promise<VariantQuote | null> {
            -- numbers: shipping_weight_grams when set, else the displayed one.
            coalesce(v.shipping_weight_grams, v.weight_grams) AS shipping_weight_grams,
            p.title,
+           -- Migration 1480, for a scoped discount code. Read off the join that
+           -- already exists to fetch the title, so scoping costs no extra query
+           -- anywhere in a checkout.
+           p.category,
+           coalesce(p.tags, '{}'::text[]) AS tags,
            pr.amount, pr.currency,
            i.on_hand - i.reserved AS available,
            i.backorderable
@@ -106,6 +111,15 @@ async function quote(db: Db, variantId: string): Promise<VariantQuote | null> {
      * here and no extra column on the select above.
      */
     bulkTiers: await resolveTiersFor(db, String(row.product_id)),
+    /*
+     * The catalogue's free-text vocabulary (migration 1480). `category` is `''`
+     * for an uncategorised product because that is what the NOT NULL column
+     * itself stores, and a malformed or absent `tags` reads as none rather than
+     * throwing: a quote whose tags cannot be parsed is still a sellable variant,
+     * and a scoped code that fails to match it is the conservative answer.
+     */
+    category: row.category == null ? '' : String(row.category),
+    tags: Array.isArray(row.tags) ? row.tags.map(String) : [],
   };
 }
 

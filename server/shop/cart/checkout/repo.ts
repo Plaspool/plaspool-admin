@@ -1124,6 +1124,12 @@ async function priceCart(
     /* Frozen with the totals, so the ladder that applied at checkout is the one
        on the invoice even if the admin edits it an hour later. */
     bulkTiers: quote?.bulkTiers ?? [],
+    /* The catalogue names a scoped code matches against (migration 1480). Read off
+       the same quote that produced the price, so freezing a scoped code needs no
+       second Catalog call. Not stored on the frozen line: which lines the code
+       actually reduced is already recorded as their `codeDiscount`. */
+    category: quote?.category ?? '',
+    tags: quote?.tags ?? [],
   }));
 
   /*

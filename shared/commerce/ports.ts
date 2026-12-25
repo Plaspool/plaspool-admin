@@ -225,12 +225,37 @@ export interface TotalsLine {
  * parts sum to the target rather than to the target minus a kobo. A
  * `free_shipping` touches no line at all: it reduces the delivery charge, and it
  * is the only arm whose value never appears in `discountTotal`.
+ *
+ * OPTIONAL SCOPE, AND THAT WORDING IS THE DESIGN. Absent means "the whole cart",
+ * which is what every code written before migration 1480 meant and what every
+ * code with two empty lists means now — so the unrestricted path is not a branch
+ * that has to be kept in step with the scoped one, it is the arithmetic that
+ * already ships. Only the two arms that read basket lines carry it.
  */
 export type CodeDiscount =
-  | { code: string; label: string; kind: 'percent'; percentBps: number }
-  | { code: string; label: string; kind: 'fixed_amount'; amount: Money }
+  | { code: string; label: string; kind: 'percent'; percentBps: number; scope?: DiscountScope | null }
+  | { code: string; label: string; kind: 'fixed_amount'; amount: Money; scope?: DiscountScope | null }
   /** `cap` null waives the whole delivery quote, else it is the most taken off. */
   | { code: string; label: string; kind: 'free_shipping'; cap: Money | null };
+
+/**
+ * The names a code is willing to reduce money on (migration 1480).
+ *
+ * TWO LISTS, OR WITHIN EACH AND AND ACROSS THE TWO: a line qualifies when its
+ * category is one of `categories` (or that list is empty) AND it carries one of
+ * `tags` (or that list is empty). `free_shipping` has no field for it because
+ * there is no line to test — the pair is refused by a CHECK and by the form.
+ *
+ * NAMES AND NOT IDS, because `shop_products.category` is a denormalised `text`
+ * and `tags` a `text[]`; migration 0200's managed table registers URLs, it is not
+ * where a product's category lives. Comparison folds case the way
+ * `0010_catalogue_case_fold.sql` folds it everywhere else — `toLowerCase()` here
+ * is SQL's `lower()`, the same primitive on both sides on purpose.
+ */
+export interface DiscountScope {
+  categories: readonly string[];
+  tags: readonly string[];
+}
 
 /**
  * An automatic promotion frozen onto an order (spec 2026-12-24 §5).
@@ -619,6 +644,11 @@ export interface VariantQuote {
   available: number;
   /** When true, `available <= 0` does not refuse a reservation. */
   backorderable: boolean;
+  /** The product's category / tags, for a scoped discount code (migration 1480).
+   *  Both optional; an absent field reads as uncategorised, untagged. See
+   *  `catalog-port.ts`, the declaration Catalog actually implements against. */
+  category?: string;
+  tags?: readonly string[];
 }
 
 export interface ReservationRequest {
