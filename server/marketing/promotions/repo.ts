@@ -360,6 +360,26 @@ const GRANT_COLUMNS = sql.raw(
    g.created_at, g.updated_at`,
 );
 
+/**
+ * The same list without the `g.` prefix, for a `RETURNING` clause.
+ *
+ * WHY A WRITE READS ITS OWN OUTPUT RATHER THAN RE-SCANNING THE TABLE. A data-modifying
+ * statement inside `WITH` runs under the snapshot the parent query reads too, so the
+ * parent CANNOT see the row its own sub-statement just wrote: an INSERT leaves nothing
+ * to find, and an UPDATE finds the pre-write version. Measured on the live staging
+ * database, where both grant writers were doing exactly that and both therefore
+ * refused their own success — `applyForGrant` answered `AlreadyGrantedError` after
+ * inserting the row, and `decideGrant` answered
+ * `StaleMarketingWriteError: based on revision 1, store is at 1` after bumping the row
+ * to revision 2. `RETURNING` is the only read in such a statement that can see the
+ * write, which is the shape every other writer here already uses (`createDiscount`,
+ * `patchPromotion`), and the row it hands back is the row the database agreed to.
+ */
+const GRANT_RETURN_COLUMNS = sql.raw(
+  `promotion_id, customer_email, status, source, evidence, decision_note,
+   decided_at, decided_by, bound_by_email, bound_at, revision, created_at, updated_at`,
+);
+
 /** Grants are always read beside the promotion they belong to, because a grant on
  *  its own answers "what happened to this person" but not "under which programme",
  *  and every surface that lists them shows both. */
@@ -917,6 +937,22 @@ export async function getGrant(
  * THE EVENT IS INSERTED FROM THE WRITTEN ROW, so a write that was refused by the
  * policy leaves no history — an audit trail that records a decision the database
  * rejected is worse than no trail.
+ *
+ * AN APPROVED LANDING CARRIES ITS DECISION, AND THAT IS A CONSTRAINT RATHER THAN A
+ * CONVENTION. `marketing_promotion_grants_decision_ck` states
+ * `(status IN ('approved','rejected')) = (decided_at IS NOT NULL AND decided_by IS NOT
+ * NULL)`, so an `approved` row written with a NULL decider is not a row the database
+ * will hold — it is a 23514 and a 500. `status = 'approved'` therefore sets the pair
+ * to this write's clock and `opts.actorId`, exactly as `decideGrant` does for a review
+ * that reaches the same status later, and no other status writes them.
+ *
+ * WHO THE DECIDER IS ON AN AUTO JOIN IS THE OTHER HALF, and the honest answer is the
+ * shopper. `join_mode = 'auto'` means the promotion decided in advance and the
+ * customer's own apply was the act that closed it, so `opts.actorId` is their customer
+ * id — the same value the event row records as its actor. A sentinel like `'self'` was
+ * rejected: it is a non-null value that no other `decided_by` in this schema can be
+ * joined back to an identity, and it would make the audit column unqueryable for the
+ * one join mode where it is written most.
  */
 export async function applyForGrant(
   db: Db,
@@ -944,6 +980,11 @@ export async function applyForGrant(
   }
 
   const eventId = newId(ID.promotionEvent);
+  /* Read once, used in both the VALUES list and the conflict update, so the insert
+     and the re-apply cannot disagree about whether a decision happened. */
+  const decided = input.status === 'approved';
+  const decidedAt = decided ? sql`${opts.now}::bigint` : sql`NULL::bigint`;
+  const decidedBy = decided ? sql`${opts.actorId}::text` : sql`NULL::text`;
   const res = await db.execute(sql`
     WITH gate AS (
       SELECT id, join_mode, reapply_policy FROM marketing_promotions p
@@ -954,13 +995,13 @@ export async function applyForGrant(
          decision_note, decided_at, decided_by, revision, created_at, updated_at)
       SELECT gate.id, lower(${input.email}), ${input.status}, ${input.source},
              ${JSON.stringify(input.evidence)}::jsonb,
-             NULL, NULL, NULL, 1, ${opts.now}, ${opts.now}
+             NULL, ${decidedAt}, ${decidedBy}, 1, ${opts.now}, ${opts.now}
         FROM gate
       ON CONFLICT (promotion_id, customer_email) DO UPDATE
         SET status = EXCLUDED.status,
             source = EXCLUDED.source,
             evidence = EXCLUDED.evidence,
-            decision_note = NULL, decided_at = NULL, decided_by = NULL,
+            decision_note = NULL, decided_at = ${decidedAt}, decided_by = ${decidedBy},
             revision = marketing_promotion_grants.revision + 1,
             updated_at = ${opts.now}
        WHERE marketing_promotion_grants.status = 'rejected'
@@ -973,7 +1014,7 @@ export async function applyForGrant(
                         AND marketing_promotion_grants.decided_at IS NOT NULL
                         AND marketing_promotion_grants.decided_at
                             + p.reapply_cooldown_days * 86400000::bigint < ${opts.now})))
-      RETURNING promotion_id, customer_email
+      RETURNING ${GRANT_RETURN_COLUMNS}
     ), ev AS (
       INSERT INTO marketing_promotion_events
         (id, promotion_id, customer_email, type, actor_type, actor_id, note, data, occurred_at)
@@ -983,11 +1024,14 @@ export async function applyForGrant(
              '{}'::jsonb, ${opts.now}
         FROM written
     )
+    /* THE WRITE'S OWN ROW, not a re-scan: see GRANT_RETURN_COLUMNS above. When the gate
+       or the re-apply policy refused the write, written is empty, this answers zero
+       rows, and the refusal below is reached — which is the behaviour the re-read
+       after it exists to name. */
     SELECT ${GRANT_COLUMNS}, p.key AS promotion_key, p.name AS promotion_name,
            p.purpose AS purpose
-      FROM marketing_promotion_grants g
-      JOIN marketing_promotions p ON p.id = g.promotion_id
-     WHERE (g.promotion_id, g.customer_email) IN (SELECT promotion_id, customer_email FROM written)`);
+      FROM written g
+      JOIN marketing_promotions p ON p.id = g.promotion_id`);
 
   if (res.rows.length === 0) {
     /* Nothing was written. Re-read to say WHICH thing stopped it, because the
@@ -1062,7 +1106,7 @@ export async function decideGrant(
          AND g.customer_email = lower(${input.email})
          AND g.revision = ${input.expectedRevision}
          AND g.status IN (${sql.raw(rule.from.map((s) => `'${s}'`).join(','))})
-      RETURNING g.promotion_id, g.customer_email, g.status
+      RETURNING ${GRANT_RETURN_COLUMNS}
     ), projected AS (
       /* D3, and the ONLY write to a shop column anywhere in this subsystem.
          Approving turns the flag on, revoking or rejecting turns it off, and only
@@ -1082,11 +1126,25 @@ export async function decideGrant(
              ${opts.actorId}, ${input.note}, '{}'::jsonb, ${opts.now}
         FROM written w
     )
+    /* THE UPDATED ROW COMES OUT OF THE UPDATE — see GRANT_RETURN_COLUMNS above for why
+       a re-scan of the table cannot answer here: it returns the pre-write version, so
+       a decision that WAS applied read back as a stale one. */
+    SELECT ${GRANT_COLUMNS}, p.key AS promotion_key, p.name AS promotion_name,
+           p.purpose AS purpose
+      FROM written g
+      JOIN marketing_promotions p ON p.id = g.promotion_id
+    UNION ALL
+    /* Nothing was updated: the CAS lost, or the transition is illegal from the stored
+       status. That row was NOT touched by this statement, so reading it back is both
+       visible and the point — the queue screen renders the state the operator's tab
+       disagrees with rather than guessing it (D7). Zero rows here too means the grant
+       does not exist. */
     SELECT ${GRANT_COLUMNS}, p.key AS promotion_key, p.name AS promotion_name,
            p.purpose AS purpose
       FROM marketing_promotion_grants g
       JOIN marketing_promotions p ON p.id = g.promotion_id
-     WHERE g.promotion_id = ${input.promotionId}
+     WHERE NOT EXISTS (SELECT 1 FROM written)
+       AND g.promotion_id = ${input.promotionId}
        AND g.customer_email = lower(${input.email})`);
 
   const row = res.rows[0];

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { TicketPercent } from 'lucide-react';
 import {
@@ -263,6 +263,12 @@ export default function DiscountNew() {
 
   const [method, setMethod] = useState<Method>('code');
   const [code, setCode] = useState('');
+  /** Whether the offer-code box still holds the app's suggestion. While it does, the
+   *  box follows the programme name and the percentage; the moment somebody types, the
+   *  code is theirs and stops moving. Without this, choosing Automatic before naming
+   *  the programme baked `PROMO-10` — the suggestion for an empty name at the default
+   *  10% — into the row, and a naming rule like `ZZ-…` could not be honoured. */
+  const [codeSuggested, setCodeSuggested] = useState(true);
   const [programmeName, setProgrammeName] = useState('');
   const [keyDraft, setKeyDraft] = useState('');
   const [purpose, setPurpose] = useState<PromotionPurpose>('campaign');
@@ -337,6 +343,14 @@ export default function DiscountNew() {
     : null;
 
   const bps = kind === 'percent' ? parsePercentToBps(percent) : null;
+
+  /* One direction only: the suggestion follows the inputs, never the other way round,
+     and `code` is deliberately NOT a dependency so typing cannot loop. */
+  useEffect(() => {
+    if (!automatic || !codeSuggested) return;
+    setCode(suggestOfferCode(derivedKey, bps));
+  }, [automatic, codeSuggested, derivedKey, bps]);
+
   const percentError =
     kind === 'percent' && bps === null ? 'Enter a percentage between 0.01 and 100.' : null;
 
@@ -492,7 +506,10 @@ export default function DiscountNew() {
 
   function chooseMethod(next: Method) {
     setMethod(next);
-    if (next === 'automatic' && !code.trim()) setCode(suggestOfferCode(derivedKey, bps));
+    /* An untouched box goes back to being the suggestion above, so switching to
+       Automatic fills it with a code named after the programme however late the name
+       arrives; a code somebody typed stays theirs in either direction. */
+    if (next === 'automatic' && !code.trim()) setCodeSuggested(true);
   }
 
   /* Errors are hidden until the field has been touched or Save pressed —
@@ -645,9 +662,12 @@ export default function DiscountNew() {
                     type="button"
                     className="btn btn--plain"
                     style={{ height: '1.5rem', padding: '0 var(--s2)', color: 'var(--accent)' }}
-                    onClick={() =>
-                      setCode(automatic ? suggestOfferCode(derivedKey, bps) : randomCode())
-                    }
+                    onClick={() => {
+                      setCode(automatic ? suggestOfferCode(derivedKey, bps) : randomCode());
+                      /* A code the app just offered keeps tracking the name; a random one
+                         is a finished answer and must not be rewritten later. */
+                      setCodeSuggested(automatic);
+                    }}
                   >
                     {automatic ? 'Suggest from the programme' : 'Generate random code'}
                   </button>
@@ -668,6 +688,7 @@ export default function DiscountNew() {
                   }
                   onChange={(e) => {
                     setCode(e.target.value);
+                    setCodeSuggested(false);
                     setRefusal(null);
                   }}
                 />
