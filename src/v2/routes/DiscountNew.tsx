@@ -9,6 +9,7 @@ import {
   type ShopCategory,
   type ShopTag,
 } from '../../data/api-shop';
+import { ApiError } from '../../data/errors';
 import {
   CODE_PATTERN,
   discountsApi,
@@ -32,7 +33,7 @@ import {
 import { useAsync } from '../lib/useAsync';
 import { money } from '../lib/format';
 import { PageHeader } from '../ui/Page';
-import { Button } from '../ui/primitives';
+import { Banner, Button } from '../ui/primitives';
 import { AffixField, Checkbox, MoneyField, Segmented, TextArea, TextField } from '../ui/Field';
 import { Disclosure } from '../ui/Card';
 import { MultiPicker, Picker } from '../ui/Picker';
@@ -95,6 +96,132 @@ const JOIN_OPTIONS: { value: PromotionJoinMode; label: string; description: stri
   { value: 'staff', label: 'Only you add people', description: 'Nobody can join; you type in the list' },
 ];
 
+/**
+ * What the SELECTED mode means, told where the closed trigger shows it.
+ *
+ * This used to be one static sentence — "You add and approve people on the
+ * programme page once this is saved" — which is the `staff` story glued under a
+ * control that defaults to `apply`. So the line under the trigger contradicted
+ * the option inside it: it promised nobody would arrive until you acted, on a
+ * mode whose whole point is a pending queue. Derived from `joinMode` instead, so
+ * the two cannot drift apart again. The WHERE is kept because the option
+ * descriptions omit it, and an operator who approves people needs to know that
+ * the queue is on the programme page rather than here.
+ */
+const JOIN_HINT: Record<PromotionJoinMode, string> = {
+  apply: 'They land in a pending queue on the programme page, and you approve them there.',
+  auto: 'They are approved the moment they ask on the storefront — nothing waits for you.',
+  staff: 'Nobody can join themselves; you add and approve people on the programme page.',
+};
+
+/* ── the server's refusal, in the operator's words ──────────────────────── */
+
+type Refusal = { words: string; field: string | null };
+
+/**
+ * The wire's codes, spelled out.
+ *
+ * `server/marketing/wire.ts` sends NO message on purpose — its own comment on
+ * `program_type_mismatch` reads "the wire carries no message BY DESIGN — spec
+ * §Error catalogue makes the copy the client's, keyed on the code". This map IS
+ * that client half. Skip it and `src/data/errors.ts:71` falls back to the bare
+ * token, so a refusal reaches an operator as the word `duplicate_code`, which
+ * names a database row rather than the box to fix. `PromotionNew.tsx` pays the
+ * same debt as `SERVER_CODE`; these are the two codes a CREATE can meet — the
+ * other rows there (`invalid_promotion_status`) need a PATCH, which this form
+ * never sends, so they are deliberately absent rather than parked here unused.
+ */
+const REFUSAL: Record<string, { field: string; named: string; words: string }> = {
+  duplicate_code: {
+    field: 'code',
+    named: 'code',
+    words: 'is already a code in the shop, so this one cannot be created twice. Change it and save again.',
+  },
+  duplicate_promotion_key: {
+    field: 'key',
+    named: 'key',
+    words: 'already belongs to another programme, and keys are permanent. Use a different one.',
+  },
+};
+
+/**
+ * A rejected field path, in the words this form uses for its own boxes.
+ *
+ * `readJson` names the FIELD and never the value — `zodDetail` in
+ * `server/middleware/errors.ts` is built that way because a body that failed a
+ * rule can fail one with a password in it — so the path is safe to echo. The
+ * LEAF is used because an offer field arrives as `offer.code`.
+ *
+ * Reaching a 400 here means the local mirror in `src/v2/data/discounts.ts` and
+ * the route disagree; naming the box is what turns that into a fixable report
+ * instead of a mystery refusal.
+ */
+const FIELD_LABEL: Record<string, string> = {
+  code: 'Discount code',
+  key: 'Programme key',
+  name: 'Programme name',
+  kind: 'Type',
+  percentBps: 'Percentage',
+  amountMinor: 'Amount',
+  shippingCapMinor: 'Delivery cap',
+  currency: 'Currency',
+  startsAt: 'Starts',
+  endsAt: 'Ends',
+  maxRedemptions: 'Usage limit',
+  note: 'Internal note',
+  scopeCategories: 'Categories',
+  scopeTags: 'Tags',
+  purpose: 'Purpose',
+  joinMode: 'Who gets it',
+};
+
+function describeRefusal(cause: unknown, automatic: boolean): Refusal {
+  const fallback = automatic ? 'Couldn’t create that programme.' : 'Couldn’t create that discount.';
+  if (!(cause instanceof ApiError)) {
+    return { words: cause instanceof Error && cause.message ? cause.message : fallback, field: null };
+  }
+
+  const coded = REFUSAL[cause.code];
+  if (coded) {
+    const rec = (cause.body ?? {}) as Record<string, unknown>;
+    const value = typeof rec[coded.named] === 'string' ? (rec[coded.named] as string) : null;
+    return { words: `${value ?? 'That'} ${coded.words}`, field: coded.field };
+  }
+
+  if (cause.code === 'bad_request') {
+    const leaf = (cause.detail ?? '').split('.').pop() ?? '';
+    const label = FIELD_LABEL[leaf];
+    return {
+      words: label
+        ? `The server will not take the ${label} as written — that box is the one to change.`
+        : 'The server refused that answer. Nothing was saved.',
+      field: label ? leaf : null,
+    };
+  }
+
+  /*
+   * A 500's body is `{error:'internal', requestId}` and NOTHING else, on purpose
+   * (`server/middleware/errors.ts`): the detail goes to the log beside the same
+   * id, which makes that id the whole of what turns "it broke" into a traceable
+   * incident. Printing the bare token dropped it, so the one failure an operator
+   * cannot fix alone was also the one that left them with nothing to quote.
+   *
+   * It does not say "nothing was saved", because we do not know that — a request
+   * can die after the INSERT. Sending them back to the list first is what stops
+   * the retry creating a second row.
+   */
+  if (cause.status >= 500 || cause.code === 'internal') {
+    return {
+      words: `The server could not save that${cause.requestId ? ` — reference ${cause.requestId}` : ''}. Reload the list before saving again, in case it arrived anyway.`,
+      field: null,
+    };
+  }
+
+  // Subclasses that carry their own sentence (`StaleWriteError`, `NotFoundError`)
+  // are already operator-facing and stay as written.
+  return { words: cause.message || fallback, field: null };
+}
+
 function CurrencyPicker({
   currency,
   onChange,
@@ -154,6 +281,9 @@ export default function DiscountNew() {
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  /* Durable, unlike a toast: this is the surface that has to still be holding the
+     reference id while somebody copies it out. */
+  const [refusal, setRefusal] = useState<Refusal | null>(null);
 
   /*
    * The catalogue's own vocabulary, so a scope is CHOSEN rather than spelled. Both
@@ -327,6 +457,7 @@ export default function DiscountNew() {
 
   async function save() {
     setSubmitted(true);
+    setRefusal(null);
     if (invalid && advancedError) setAdvancedOpen(true);
     const offer = automatic ? buildOffer() : null;
     const draft = automatic ? null : buildDraft();
@@ -354,11 +485,8 @@ export default function DiscountNew() {
       toast.show(`${created.code} created`);
       navigate('/promotions/discounts');
     } catch (cause) {
-      toast.show(
-        cause instanceof Error && cause.message ? cause.message : "Couldn’t create that discount.",
-        'critical',
-      );
       setSaving(false);
+      setRefusal(describeRefusal(cause, automatic));
     }
   }
 
@@ -371,6 +499,9 @@ export default function DiscountNew() {
      a form that opens already red is a form telling somebody off for not having
      typed yet. */
   const show = (error: string | null, touched: boolean) => (submitted || touched ? error : null);
+
+  /** A server refusal lands beside the box it named, when this form renders one. */
+  const refusalOn = (field: string) => (refusal?.field === field ? refusal.words : null);
 
   const valueLine =
     kind === 'percent'
@@ -435,6 +566,12 @@ export default function DiscountNew() {
         }
       />
 
+      {refusal ? (
+        <Banner tone="critical" title="The server refused that">
+          {refusal.words}
+        </Banner>
+      ) : null}
+
       <div className="form2">
         <div className="form2__main">
           {/* ── method + code ─────────────────────────────────────────── */}
@@ -473,9 +610,12 @@ export default function DiscountNew() {
                         label="Programme key"
                         value={derivedKey}
                         spellCheck={false}
-                        error={show(keyError, keyDraft.length > 0)}
+                        error={show(keyError, keyDraft.length > 0) ?? refusalOn('key')}
                         hint="Lowercase, for links and reports. Clears back to the name."
-                        onChange={(e) => setKeyDraft(normaliseKey(e.target.value))}
+                        onChange={(e) => {
+                          setKeyDraft(normaliseKey(e.target.value));
+                          setRefusal(null);
+                        }}
                       />
                     </div>
                     <Picker
@@ -491,7 +631,7 @@ export default function DiscountNew() {
                     value={joinMode}
                     options={JOIN_OPTIONS}
                     onChange={setJoinMode}
-                    hint="You add and approve people on the programme page once this is saved."
+                    hint={JOIN_HINT[joinMode]}
                   />
                 </div>
               ) : null}
@@ -520,13 +660,16 @@ export default function DiscountNew() {
                   spellCheck={false}
                   placeholder={automatic ? 'SUMMERSALE-10' : 'SUMMER20'}
                   className="input mono"
-                  error={show(codeError, code.length > 0)}
+                  error={show(codeError, code.length > 0) ?? refusalOn('code')}
                   hint={
                     automatic
                       ? 'Nobody types this — the shop applies it for a member. It is what support reads back and what a grant email prints.'
                       : 'Customers type this at checkout. It is saved in capitals.'
                   }
-                  onChange={(e) => setCode(e.target.value)}
+                  onChange={(e) => {
+                    setCode(e.target.value);
+                    setRefusal(null);
+                  }}
                 />
               </div>
             </div>
