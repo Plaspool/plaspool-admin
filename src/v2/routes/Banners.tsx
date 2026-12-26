@@ -23,7 +23,7 @@ import { Modal } from '../ui/Modal';
 import { useToast } from '../ui/Toast';
 
 /**
- * BANNERS — `/content/banners`. The promotional strips the storefront shows.
+ * BANNERS — `/promotions/banners`. The promotional strips the storefront shows.
  *
  * WHAT A ROW'S STATUS MEANS: the stored intent is draft/live/archived, and
  * what the site actually shows is that intent CROSSED WITH THE CLOCK —
@@ -50,31 +50,31 @@ const PLACEMENT_LABEL: Record<MarketingBanner['placement'], string> = {
 };
 
 const PLACEMENT_HINT: Record<MarketingBanner['placement'], string> = {
-  top_bar: 'A strip across the top of every page. One line, read in passing — keep it short.',
+  top_bar: 'A strip across the top of every page. Keep it short.',
   popup: 'A card over a dimmed page, dismissable. The loudest one you have; spend it carefully.',
   section:
-    'A card in the flow of a page — but no storefront page renders this placement yet, so it shows to nobody.',
+    'The shop does not show this yet.',
 };
 
 const NO_AIM_LINE: Record<Exclude<MarketingBanner['placement'], 'popup'>, string> = {
-  top_bar: 'A top bar goes to everyone who opens the site; only a popup can be aimed at a saved bucket.',
+  top_bar: 'Everyone sees the top bar. Only a popup can have an audience.',
   section:
-    'No storefront page renders an in-page section yet, and only a popup can be aimed at a saved bucket.',
+    'The shop does not show sections yet. Use a top bar or a popup.',
 };
 
 const IMAGE_ACCEPT = 'image/png,image/jpeg,image/webp,image/gif,image/avif';
 
 /** The refusals the server answers with a field name instead of a sentence. */
 const FIELD_MESSAGE: Record<string, string> = {
-  audienceId: 'That audience no longer exists — pick another, or set it back to Everyone.',
+  audienceId: 'That audience no longer exists. Pick another, or choose Everyone.',
   imageId: 'That picture was not accepted.',
 };
 
 function audienceLine(audienceId: string | null, aimed: Audience | null): string {
   if (audienceId === null)
-    return 'Anyone signed in can see it — no bucket is required. A popup never shows to a visitor who is not signed in, and only the highest-priority popup shows at a time.';
+    return 'Everyone who is signed in. Only one popup shows at a time.';
   if (aimed === null)
-    return 'It is aimed at a saved bucket this page couldn’t name. Check the bucket still exists before you switch this on.';
+    return 'We can’t find this audience. Pick another.';
   return KIND_COPY[aimed.kind].help;
 }
 
@@ -132,10 +132,10 @@ export default function Banners() {
         setBuckets(null);
         setBucketProblem(
           cause instanceof ApiError && cause.status === 403
-            ? 'Your account can read banners but not the audience buckets, so only “Everyone” can be picked.'
+            ? 'You can’t see audiences, so only Everyone can be picked.'
             : cause instanceof Error && cause.message
               ? cause.message
-              : 'The audience buckets didn’t load.',
+              : 'Your audiences didn’t load.',
         );
       });
     return () => ac.abort();
@@ -175,7 +175,7 @@ export default function Banners() {
       adopt(next);
       toast.show(
         status === 'live'
-          ? `“${banner.title}” is on — its dates decide when it shows`
+          ? `“${banner.title}” is on for its dates`
           : status === 'draft'
             ? `“${banner.title}” back to draft`
             : `“${banner.title}” archived`,
@@ -202,8 +202,8 @@ export default function Banners() {
     },
     {
       key: 'placement',
-      header: 'Placement',
-      label: 'Placement',
+      header: 'Where',
+      label: 'Where',
       tight: true,
       render: ({ banner: b }) => <Badge>{PLACEMENT_LABEL[b.placement]}</Badge>,
     },
@@ -217,7 +217,7 @@ export default function Banners() {
           <span className="muted">Everyone</span>
         ) : (
           <Badge tone={b.placement === 'popup' ? 'info' : 'critical'}>
-            {names.get(b.audienceId) ?? 'an unnamed bucket'}
+            {names.get(b.audienceId) ?? 'Not found'}
           </Badge>
         ),
     },
@@ -230,8 +230,8 @@ export default function Banners() {
     },
     {
       key: 'window',
-      header: 'Window',
-      label: 'Window',
+      header: 'Dates',
+      label: 'Dates',
       render: ({ banner: b }) => <span className="muted">{windowLabel(b)}</span>,
     },
     {
@@ -255,7 +255,7 @@ export default function Banners() {
       <PageHeader
         icon={<LayoutTemplate />}
         title="Banners"
-        subtitle="Promotional strips in your shop. Their dates decide which ones actually appear."
+        subtitle="Messages customers see in your shop."
         actions={
           <Button tone="primary" size="lg" onClick={() => setEditing('new')}>
             <Plus aria-hidden="true" />
@@ -449,7 +449,7 @@ function BannerModal({
     try {
       const stored = await storeImageFile(file);
       setImageId(stored.id);
-      toast.show('Picture uploaded — save the banner to keep it');
+      toast.show('Picture added. Save the banner to keep it.');
     } catch (cause) {
       toast.show(
         cause instanceof ImageError ? cause.message : 'That image could not be added.',
@@ -549,10 +549,10 @@ function BannerModal({
       <div className="stack">
         <TextField label="Title" value={title} placeholder="Free Abuja delivery this week" autoFocus onChange={(e) => setTitle(e.target.value)} />
         <TextArea
-          label="Body"
+          label="Message"
           rows={2}
           value={body}
-          hint="Keep it to one sentence. A banner is a thin strip, not a page."
+          hint="Keep it to one sentence."
           onChange={(e) => setBody((e.target as HTMLTextAreaElement).value)}
         />
         <div className="row" style={{ alignItems: 'flex-start', gap: 'var(--s3)' }}>
@@ -573,7 +573,7 @@ function BannerModal({
         <div className="row" style={{ alignItems: 'flex-start', gap: 'var(--s3)' }}>
           <div style={{ flex: 1 }}>
             <SelectField
-              label="Placement"
+              label="Where it shows"
               value={placement}
               hint={PLACEMENT_HINT[placement]}
               onChange={(e) => choosePlacement(e.target.value as MarketingBanner['placement'])}
@@ -590,7 +590,7 @@ function BannerModal({
               min={0}
               step={1}
               value={priority}
-              hint="If two banners run at once, the higher number shows first."
+              hint="Higher numbers show first."
               onChange={(e) => setPriority(e.target.value)}
             />
           </div>
@@ -610,7 +610,7 @@ function BannerModal({
                   </option>
                 ))}
                 {audienceId !== null && aimed === null ? (
-                  <option value={audienceId}>A bucket this page can’t name</option>
+                  <option value={audienceId}>Audience not found</option>
                 ) : null}
               </SelectField>
               <span className="field__hint">{bucketProblem ?? audienceLine(audienceId, aimed)}</span>
@@ -651,9 +651,9 @@ function BannerModal({
           <span className="field__hint">
             {NO_AIM_LINE[placement]}
             {carriedAim
-              ? ' This banner carries an aim set elsewhere, and saving it here drops it.'
+              ? ' Saving removes the audience this banner had.'
               : imageId !== null
-                ? ' Only a popup shows a picture. The one this banner has is kept, and comes back if it moves to a popup.'
+                ? ' Only a popup shows a picture.'
                 : ''}
           </span>
         )}
@@ -663,7 +663,7 @@ function BannerModal({
               label="Starts"
               type="datetime-local"
               value={startsAt}
-              hint="Leave empty to start as soon as you turn it on."
+              hint="Empty means now."
               onChange={(e) => setStartsAt(e.target.value)}
             />
           </div>
@@ -672,7 +672,7 @@ function BannerModal({
               label="Ends"
               type="datetime-local"
               value={endsAt}
-              hint="Leave empty to keep it running until you turn it off."
+              hint="Empty means no end."
               onChange={(e) => setEndsAt(e.target.value)}
             />
           </div>

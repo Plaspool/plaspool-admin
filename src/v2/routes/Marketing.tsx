@@ -22,7 +22,7 @@ import {
   useRevealPanel,
   type Metric,
 } from '../ui/Page';
-import { Badge, Banner, Button, ButtonLink, EmptyState } from '../ui/primitives';
+import { Badge, Banner, Button, EmptyState } from '../ui/primitives';
 import { Card } from '../ui/Card';
 import { DataTable, IdCell, type Column } from '../ui/DataTable';
 import { Defs } from '../ui/Defs';
@@ -123,7 +123,7 @@ export default function Marketing() {
   const columns: Column<Program>[] = [
     {
       key: 'program',
-      header: 'Programme',
+      header: 'Reason',
       primary: true,
       render: (p) => (
         <IdCell
@@ -204,7 +204,7 @@ export default function Marketing() {
      these are standings, not a window, and a fabricated sparkline under a
      real number is the thing the bar must never do. */
   const metrics: Metric[] = [
-    { label: 'Programmes', value: String(manual.length) },
+    { label: 'Reasons', value: String(manual.length) },
     {
       label: 'Active',
       value: String(manual.filter((p) => p.status === 'active').length),
@@ -227,8 +227,8 @@ export default function Marketing() {
     <div className="page">
       <PageHeader
         icon={<Megaphone />}
-        title="Marketing"
-        subtitle="Points you give out by hand, and what a point is worth at checkout."
+        title="Points"
+        subtitle="Give customers points and set what a point is worth."
         menu={(close) => (
           <>
             <AnalyticsMenuItem shown={barShown} onToggle={toggleBar} close={close} />
@@ -244,7 +244,7 @@ export default function Marketing() {
           isOwner ? (
             <Button tone="primary" size="lg" onClick={() => setEditing('new')}>
               <Plus aria-hidden="true" />
-              New programme
+              New points reason
             </Button>
           ) : undefined
         }
@@ -253,24 +253,15 @@ export default function Marketing() {
       {barShown ? <AnalyticsBar range="Store total" metrics={metrics} /> : null}
 
       {loadError ? (
-        <Banner tone="critical" title="Couldn’t load marketing" action={<Button onClick={() => void load()}>Retry</Button>}>
+        <Banner tone="critical" title="Couldn’t load points" action={<Button onClick={() => void load()}>Retry</Button>}>
           {loadError}
         </Banner>
       ) : null}
 
-      <Banner
-        tone="info"
-        title="Looking for the programme that pays for items sent back?"
-        action={<ButtonLink to="/spools/rates">Open Points and costs</ButtonLink>}
-      >
-        It moved to the Spools section, next to the pickups it pays for — along with what each
-        item costs us and what a pickup costs in each district.
-      </Banner>
-
       <div className="form2">
         <div className="form2__main">
           <DataTable
-            caption="Manual points programmes"
+            caption="Reasons for giving points"
             columns={columns}
             rows={manual}
             rowKey={(p) => p.id}
@@ -279,8 +270,8 @@ export default function Marketing() {
             empty={
               <EmptyState
                 icon={<BadgePercent />}
-                title="No manual points programmes"
-                body="A manual points programme lets you add points to a customer by hand — goodwill, a prize, a thank-you."
+                title="No reasons yet"
+                body="Add a reason for giving points, like a prize or a thank-you."
               />
             }
             footer={null}
@@ -373,8 +364,7 @@ export default function Marketing() {
                   ]}
                 />
                 <span className="field__hint">
-                  This is what points are worth at checkout. Changing it doesn’t change anyone’s
-                  points — only what those points can buy.
+                  Changing this does not change anyone’s points.
                 </span>
               </>
             )}
@@ -382,14 +372,13 @@ export default function Marketing() {
 
           <Card title="Add points by hand">
             <p className="muted" style={{ fontSize: 'var(--t-md)', lineHeight: 1.5 }}>
-              Add or take away points yourself, with a reason. An email you don’t recognise
-              simply starts at zero, so you can credit a walk-in customer too.
+              Add or take away points for any email.
             </p>
             {isOwner ? (
               <div>
                 <Button onClick={() => setCrediting(true)}>
                   <Coins aria-hidden="true" />
-                  Credit a customer…
+                  Add points
                 </Button>
               </div>
             ) : (
@@ -430,7 +419,7 @@ export default function Marketing() {
           onDone={(result) => {
             setCrediting(false);
             void load();
-            toast.show(`Done — their balance is now ${result.balance}`);
+            toast.show(`Done. Their balance is now ${result.balance}`);
           }}
         />
       ) : null}
@@ -723,8 +712,8 @@ function CreditModal({
             />
           </div>
           <div style={{ flex: 1.3 }}>
-            <SelectField label="Programme" value={programId} onChange={(e) => setProgramId(e.target.value)}>
-              <option value="">None — general balance</option>
+            <SelectField label="Reason type" value={programId} onChange={(e) => setProgramId(e.target.value)}>
+              <option value="">None</option>
               {programs.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}

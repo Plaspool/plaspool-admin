@@ -3,18 +3,16 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   ArrowRight,
+  Coins,
   GraduationCap,
   Megaphone,
-  Sparkles,
-  Sprout,
   Ticket,
   TicketPercent,
-  Users,
 } from 'lucide-react';
 import { moneyRefusalMessage, parseMajor } from '../../data/api-shop';
 import { marketingApi, type Audience } from '../../data/api-marketing';
 import { ApiError, serverWords } from '../../data/errors';
-import { KIND_COPY } from '../../routes/marketing/audience-kinds';
+import { audienceWords, dateWords, percentWords } from '../data/promotion-words';
 import {
   blankDraft,
   CODE_PATTERN,
@@ -42,10 +40,13 @@ import {
 import { money } from '../lib/format';
 import { useAsync } from '../lib/useAsync';
 import { PageHeader } from '../ui/Page';
-import { Banner, Button, ButtonLink } from '../ui/primitives';
+import { Card } from '../ui/Card';
+import { Defs } from '../ui/Defs';
+import { Banner, Button } from '../ui/primitives';
 import { AffixField, Checkbox, MoneyField, Segmented, SelectField, TextArea, TextField } from '../ui/Field';
 import { Advanced, useAdvanced, WizardRail, type WizardStep } from '../ui/Wizard';
-import { EvidenceBuilder, evidenceProblems } from './PromotionEvidence';
+import { WhoFields } from './PromotionWho';
+import { evidenceProblems } from './PromotionEvidence';
 import { useToast } from '../ui/Toast';
 
 /**
@@ -78,6 +79,7 @@ import { useToast } from '../ui/Toast';
 
 interface Draft {
   template: string;
+  /** Empty means one is made from the name. */
   key: string;
   name: string;
   description: string;
@@ -122,36 +124,29 @@ interface Draft {
 }
 
 const STEPS: WizardStep[] = [
-  { id: 'template', label: 'Start', hint: 'Pick a shape' },
-  { id: 'identity', label: 'Name it', hint: 'Key and words' },
-  { id: 'offer', label: 'Buyer offer', hint: 'What comes off' },
-  { id: 'members', label: 'Members', hint: 'Who can join' },
-  { id: 'reward', label: 'Member reward', hint: 'What they earn' },
-  { id: 'when', label: 'Schedule', hint: 'When it runs' },
-  { id: 'review', label: 'Review', hint: 'Check and create' },
+  { id: 'template', label: 'Start' },
+  { id: 'offer', label: 'Discount' },
+  { id: 'members', label: 'Who gets it' },
+  { id: 'when', label: 'Dates' },
+  { id: 'review', label: 'Review' },
 ];
 
 /** The fields each step owns, so `Next` can refuse for the right reasons and the review
  *  step can send somebody back to the step that holds the blank box. */
 const STEP_FIELDS: Record<string, string[]> = {
-  identity: ['key', 'name', 'description'],
-  offer: ['offerCode', 'offerPercent', 'offerAmount', 'shippingCap', 'discountCodeId', 'offerStarts', 'offerEnds', 'maxRedemptions'],
-  members: ['reapplyCooldownDays', 'evidence'],
-  reward: ['rewardPercent', 'rewardPoints', 'rewardAmount', 'rewardDelayDays'],
+  offer: ['key', 'name', 'description', 'note', 'offerCode', 'offerPercent', 'offerAmount', 'shippingCap', 'discountCodeId', 'offerStarts', 'offerEnds', 'maxRedemptions'],
+  members: ['reapplyCooldownDays', 'evidence', 'letterNote', 'rewardPercent', 'rewardPoints', 'rewardAmount', 'rewardDelayDays'],
   when: ['startsAt', 'endsAt'],
 };
 
 const CURRENCIES = ['NGN', 'USD', 'GBP', 'EUR'];
 
-/** 1,000.00 in minor units — a round basket to show the offer arithmetic against, so the
- *  example reads in whatever currency the programme pays in. */
-const SAMPLE_MINOR = 100_000;
 
 function draftFromTemplate(t: PromotionTemplate | null): Draft {
   const p = t?.prefill ?? blankDraft();
   return {
     template: t?.id ?? 'blank',
-    key: p.key ?? '',
+    key: '',
     name: p.name ?? '',
     description: p.description ?? '',
     note: '',
@@ -202,6 +197,14 @@ interface CodeOption {
   via: string;
 }
 
+function keyFromName(name: string, taken: string[]): string {
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 28).replace(/-+$/, '');
+  const base = slug.length >= 3 ? slug : `promo${slug ? `-${slug}` : ''}`;
+  let key = base;
+  for (let n = 2; taken.includes(key); n += 1) key = `${base}-${n}`;
+  return key;
+}
+
 /* ═══════════════════════════════════════════════════════════════════ COMPILE ══ */
 
 /** The reward arms, without `rewardType`. Kept off `Partial<PromotionCreateBody>` on
@@ -225,14 +228,13 @@ function compile(d: Draft, takenKeys: string[]): { body: PromotionCreateBody | n
     if (!errors[field]) errors[field] = message;
   };
 
-  const key = normaliseKey(d.key);
-  if (!key) say('key', 'Give the programme a key — a short slug like `educator`.');
-  else if (!KEY_PATTERN.test(key))
-    say('key', 'Use 3–32 characters: a lowercase letter or number first, then letters, numbers, - or _.');
-  else if (takenKeys.includes(key)) say('key', 'A programme with this key already exists. Keys are permanent.');
+  const key = normaliseKey(d.key) || keyFromName(d.name, takenKeys);
+  if (!KEY_PATTERN.test(key))
+    say('key', 'Use 3 to 32 small letters, numbers, - or _.');
+  else if (takenKeys.includes(key)) say('key', 'Another promotion already has this ID.');
 
   const name = d.name.trim();
-  if (!name) say('name', 'Name the programme — this is the name a member sees.');
+  if (!name) say('name', 'Give the promotion a name.');
   else if (name.length > 200) say('name', 'That name is over 200 characters.');
 
   if (d.description.trim().length > 2000) say('description', 'That description is over 2000 characters.');
@@ -242,17 +244,18 @@ function compile(d: Draft, takenKeys: string[]): { body: PromotionCreateBody | n
   let offer: PromotionCreateBody['offer'] = undefined;
   let discountCodeId: string | null = null;
   if (d.offerMode === 'new') {
-    const code = normaliseCode(d.offerCode);
-    if (!code) say('offerCode', 'Give the automatic offer a name, like `EDUCATOR-15`.');
-    else if (!CODE_PATTERN.test(code))
-      say('offerCode', 'Use 3–32 characters: a letter or number first, then letters, numbers, - or _.');
+    const code =
+      normaliseCode(d.offerCode) ||
+      suggestOfferCode(key, d.offerKind === 'percent' ? parsePercentToBps(d.offerPercent) : null);
+    if (!CODE_PATTERN.test(code))
+      say('offerCode', 'Use 3 to 32 letters, numbers, - or _.');
 
     const startMs = parseWhen(d.offerStarts);
     const endMs = parseWhen(d.offerEnds);
     if (d.offerStarts && startMs === null) say('offerStarts', 'That start date is not readable.');
     if (d.offerEnds && endMs === null) say('offerEnds', 'That end date is not readable.');
     if (startMs !== null && endMs !== null && endMs <= startMs)
-      say('offerEnds', 'The offer must stop after it starts.');
+      say('offerEnds', 'The end date must be after the start date.');
 
     let cap: number | null = null;
     if (d.capped) {
@@ -264,7 +267,7 @@ function compile(d: Draft, takenKeys: string[]): { body: PromotionCreateBody | n
     const window = { startsAt: startMs, endsAt: endMs, maxRedemptions: cap };
     if (d.offerKind === 'percent') {
       const bps = parsePercentToBps(d.offerPercent);
-      if (bps === null) say('offerPercent', 'Enter a percentage between 0.01 and 100.');
+      if (bps === null) say('offerPercent', 'Enter a number from 0.01 to 100.');
       else offer = { kind: 'percent', code, percentBps: bps, ...window };
     } else if (d.offerKind === 'fixed_amount') {
       const parsed = parseMajor(d.offerAmount, d.offerCurrency);
@@ -281,7 +284,7 @@ function compile(d: Draft, takenKeys: string[]): { body: PromotionCreateBody | n
       const parsed = typed ? parseMajor(d.shippingCap, d.offerCurrency) : null;
       if (parsed && !parsed.ok) say('shippingCap', moneyRefusalMessage(parsed.reason, d.offerCurrency));
       else if (parsed && parsed.ok && parsed.minor === 0)
-        say('shippingCap', 'Enter an amount above zero, or leave the box empty to waive the whole delivery charge.');
+        say('shippingCap', 'Enter an amount above zero, or leave it empty.');
       else if (parsed && parsed.ok)
         offer = {
           kind: 'free_shipping',
@@ -294,7 +297,7 @@ function compile(d: Draft, takenKeys: string[]): { body: PromotionCreateBody | n
         offer = { kind: 'free_shipping', code, ...window };
     }
   } else if (d.offerMode === 'existing') {
-    if (!d.discountCodeId) say('discountCodeId', 'Pick which automatic offer this programme hands out.');
+    if (!d.discountCodeId) say('discountCodeId', 'Choose a promotion.');
     discountCodeId = d.discountCodeId || null;
   }
 
@@ -305,7 +308,7 @@ function compile(d: Draft, takenKeys: string[]): { body: PromotionCreateBody | n
   const audienceId = d.audienceId.trim() || null;
 
   const letterNote = d.letterNote.trim();
-  if (letterNote.length > 500) say('letterNote', 'That line is over 500 characters.');
+  if (letterNote.length > 500) say('letterNote', 'Keep the message under 500 characters.');
 
   let cooldown: number | null = null;
   if (d.reapplyPolicy === 'cooldown_days') {
@@ -332,7 +335,7 @@ function compile(d: Draft, takenKeys: string[]): { body: PromotionCreateBody | n
 
     if (d.rewardMode === 'percent_of_base') {
       const bps = parsePercentToBps(d.rewardPercent);
-      if (bps === null) say('rewardPercent', 'Enter a percentage between 0.01 and 100.');
+      if (bps === null) say('rewardPercent', 'Enter a number from 0.01 to 100.');
       else reward = { ...reward, rewardMode: 'percent_of_base', rewardBps: bps, ...timing };
     } else if (d.rewardType === 'points') {
       const n = Number(d.rewardPoints);
@@ -358,7 +361,7 @@ function compile(d: Draft, takenKeys: string[]): { body: PromotionCreateBody | n
   if (d.startsAt && startMs === null) say('startsAt', 'That start date is not readable.');
   if (d.endsAt && endMs === null) say('endsAt', 'That end date is not readable.');
   if (startMs !== null && endMs !== null && endMs <= startMs)
-    say('endsAt', 'The programme must end after it starts.');
+    say('endsAt', 'The end date must be after the start date.');
 
   if (Object.keys(errors).length > 0) return { body: null, errors };
 
@@ -391,10 +394,10 @@ function compile(d: Draft, takenKeys: string[]): { body: PromotionCreateBody | n
 /** Which step owns a refused field, so a server 400 can send the reader back to it and
  *  open the panel the field lives behind. */
 const FIELD_STEP: Record<string, string> = {
-  key: 'identity',
-  name: 'identity',
-  description: 'identity',
-  note: 'identity',
+  key: 'offer',
+  name: 'offer',
+  description: 'offer',
+  note: 'offer',
   offerCode: 'offer',
   offerPercent: 'offer',
   offerAmount: 'offer',
@@ -408,79 +411,73 @@ const FIELD_STEP: Record<string, string> = {
   audienceId: 'members',
   notifyEmail: 'members',
   letterNote: 'members',
-  rewardPercent: 'reward',
-  rewardPoints: 'reward',
-  rewardAmount: 'reward',
-  rewardDelayDays: 'reward',
+  rewardPercent: 'members',
+  rewardPoints: 'members',
+  rewardAmount: 'members',
+  rewardDelayDays: 'members',
   startsAt: 'when',
   endsAt: 'when',
 };
 
 const ADVANCED_FIELDS = new Set([
   'offerCode',
-  'offerStarts',
-  'offerEnds',
-  'maxRedemptions',
-  'discountCodeId',
-  'reapplyCooldownDays',
-  'rewardDelayDays',
   'memberCodeTemplateId',
+  'letterNote',
+  'key',
   'note',
 ]);
 
 /** Which step's Advanced panel a field lives behind, so opening the box the server
  *  complained about is automatic rather than something the reader has to deduce. */
-type Panel = 'identity' | 'offer' | 'members' | 'reward';
+type Panel = 'offer' | 'members';
 
 const SERVER_FIELD: Record<string, { step: string; panel?: Panel }> = {
-  key: { step: 'identity' },
-  name: { step: 'identity' },
-  description: { step: 'identity' },
-  note: { step: 'identity', panel: 'identity' },
+  key: { step: 'offer', panel: 'offer' },
+  name: { step: 'offer' },
+  description: { step: 'offer' },
+  note: { step: 'offer', panel: 'offer' },
   code: { step: 'offer', panel: 'offer' },
   percentBps: { step: 'offer' },
   amountMinor: { step: 'offer' },
-  currency: { step: 'offer', panel: 'offer' },
+  currency: { step: 'offer' },
   startsAt: { step: 'when' },
   endsAt: { step: 'when' },
   status: { step: 'when' },
   evidenceFields: { step: 'members' },
-  reapplyCooldownDays: { step: 'members', panel: 'members' },
+  reapplyCooldownDays: { step: 'members' },
   joinMode: { step: 'members' },
   audienceId: { step: 'members' },
   notifyEmail: { step: 'members' },
-  letterNote: { step: 'members' },
-  rewardMode: { step: 'reward' },
-  rewardBps: { step: 'reward' },
-  rewardPoints: { step: 'reward' },
-  rewardMinor: { step: 'reward' },
-  rewardTrigger: { step: 'reward', panel: 'reward' },
-  rewardDelayDays: { step: 'reward', panel: 'reward' },
+  letterNote: { step: 'members', panel: 'members' },
+  rewardMode: { step: 'members' },
+  rewardBps: { step: 'members' },
+  rewardPoints: { step: 'members' },
+  rewardMinor: { step: 'members' },
+  rewardTrigger: { step: 'members' },
+  rewardDelayDays: { step: 'members' },
 };
 
 /** The wire's own codes, for the refusals that arrive as a 409 with no field path. */
 const SERVER_CODE: Record<string, { field: string; words: string }> = {
   duplicate_promotion_key: {
     field: 'key',
-    words: 'That key already belongs to another programme. Keys are permanent, so use a different one.',
+    words: 'Another promotion already has this ID. Use a different one.',
   },
   duplicate_code: {
     field: 'code',
-    words: 'That offer name is already taken. Every code in the shop is unique, whether anybody can type it or not.',
+    words: 'That name on receipts is already used. Use a different one.',
   },
   invalid_promotion_status: {
     field: 'status',
-    words: 'That status cannot be reached from where the programme stands now.',
+    words: 'That can’t be done right now.',
   },
 };
 
 /** Where the server's refusal on the current step might be hiding, so a local refusal
  *  inside a closed panel opens it rather than reporting an invisible field. */
 const STEP_PANEL: Record<string, Panel> = {
-  identity: 'identity',
   offer: 'offer',
   members: 'members',
-  reward: 'reward',
 };
 
 /* ═════════════════════════════════════════════════════════════════════ PAGE ══ */
@@ -494,25 +491,12 @@ export default function PromotionNew() {
   const template = PROMOTION_TEMPLATES.find((t) => t.id === seeded) ?? null;
 
   const [d, setDraft] = useState<Draft>(() => draftFromTemplate(template));
-  const [step, setStep] = useState(template ? 'identity' : 'template');
+  const [step, setStep] = useState(template ? 'offer' : 'template');
   const [tried, setTried] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
 
-  /* Every panel starts open if it is already holding an answer the template put there.
-     A disclosure that hides a value the owner can see was set is a disclosure that
-     appears to have lost it. */
-  const adv = {
-    identity: useAdvanced(false),
-    offer: useAdvanced(
-      Boolean(template && (template.prefill.offerKind ?? 'none') !== 'none') &&
-        d.offerMode === 'new' &&
-        (d.offerCode !== '' || d.offerStarts !== '' || d.offerEnds !== '' || d.capped),
-    ),
-    members: useAdvanced(Boolean(template && template.prefill.reapplyCooldownDays)),
-    reward: useAdvanced(Boolean(template && template.prefill.rewardTrigger === 'at_fulfillment_plus_days')),
-    when: useAdvanced(false),
-  };
+  const adv = { offer: useAdvanced(false), members: useAdvanced(false) };
 
   /* The programmes already in the system, read once. Two uses, both about permanence:
      the form refuses a duplicate key locally instead of round-tripping to a 409, and it
@@ -531,17 +515,12 @@ export default function PromotionNew() {
     [existing],
   );
 
-  /* The saved audience buckets, read once. A programme may aim at one of these in
-     addition to its own member list (migration 1500) — the checkout resolver offers the
-     discount to `EXISTS(grant) OR audienceMatch(audience_id, viewer)`, so the picker here
-     widens who benefits without granting anyone anything. Same loading rules as
-     `Banners.tsx`: a 403 means the operator can manage promotions but not read the
-     buckets, and only the “member list only” answer is selectable. */
-  const { data: buckets, error: bucketError } = useAsync(
+  const { data: audiences, error: audienceError } = useAsync(
     (signal) => marketingApi.listAudiences(signal),
     [],
   );
 
+  const autoKey = useMemo(() => keyFromName(d.name, takenKeys), [d.name, takenKeys]);
   const { body, errors } = useMemo(() => compile(d, takenKeys), [d, takenKeys]);
 
   const stepHasError = (id: string) => (STEP_FIELDS[id] ?? []).some((f) => errors[f]);
@@ -591,7 +570,7 @@ export default function PromotionNew() {
     if (!known) return message;
     goTo(known.step);
     if (known.panel) adv[known.panel].reveal();
-    return coded ? coded.words : `${message} — the answer above is the one to change.`;
+    return coded ? coded.words : message;
   }
 
   async function create() {
@@ -604,7 +583,7 @@ export default function PromotionNew() {
         if (panel && Object.keys(errors).some((f) => ADVANCED_FIELDS.has(f) && FIELD_STEP[f] === firstBadStep.id)) {
           adv[panel].reveal();
         }
-        toast.show('One step still needs an answer.', 'critical');
+        toast.show('Something still needs an answer.', 'critical');
       }
       return;
     }
@@ -615,53 +594,37 @@ export default function PromotionNew() {
       navigate(`/promotions/${created.id}`);
     } catch (cause) {
       setSaving(false);
-      const message = serverWords(cause, 'Couldn’t create that programme');
+      const message = serverWords(cause, 'Couldn’t create the promotion');
       setFailure(routeRefusal(cause, message));
     }
   }
 
   const pick = (t: PromotionTemplate | null) => {
     setDraft(draftFromTemplate(t));
-    setStep('identity');
+    setStep('offer');
   };
 
   return (
-    <div className="page">
+    <div className="page po__new">
       <PageHeader
-        icon={<Sprout />}
+        icon={<Megaphone />}
         title="New promotion"
         backTo="/promotions"
         backLabel="Promotions"
-        subtitle={`${STEPS.findIndex((s) => s.id === step) + 1} of ${STEPS.length} · ${STEPS.find((s) => s.id === step)?.label}`}
-        actions={
-          <>
-            <Button size="lg" onClick={() => navigate('/promotions')}>
-              Discard
-            </Button>
-            <Button
-              tone="primary"
-              size="lg"
-              busy={saving}
-              onClick={() => void create()}
-            >
-              Create promotion
-            </Button>
-          </>
-        }
+        actions={<Button onClick={() => navigate('/promotions')}>Cancel</Button>}
       />
 
       <WizardRail steps={STEPS} current={step} done={done} onJump={goTo} />
 
       {failure ? (
-        <Banner tone="critical" title="The server refused that">
+        <Banner tone="critical" title="Not saved">
           {failure}
         </Banner>
       ) : null}
 
       {step === 'template' ? <StepTemplate onPick={pick} /> : null}
-      {step === 'identity' ? <StepIdentity d={d} set={set} err={err} adv={adv.identity} /> : null}
       {step === 'offer' ? (
-        <StepOffer d={d} set={set} err={err} adv={adv.offer} codes={codeOptions} />
+        <StepOffer d={d} set={set} err={err} adv={adv.offer} codes={codeOptions} autoKey={autoKey} />
       ) : null}
       {step === 'members' ? (
         <StepMembers
@@ -670,13 +633,12 @@ export default function PromotionNew() {
           err={err}
           adv={adv.members}
           codes={codeOptions}
-          buckets={buckets ?? []}
-          bucketError={bucketError}
+          audiences={audiences ?? []}
+          audienceError={audienceError}
         />
       ) : null}
-      {step === 'reward' ? <StepReward d={d} set={set} err={err} adv={adv.reward} /> : null}
       {step === 'when' ? <StepWhen d={d} set={set} err={err} /> : null}
-      {step === 'review' ? <StepReview d={d} errors={errors} buckets={buckets ?? []} /> : null}
+      {step === 'review' ? <StepReview d={d} body={body} errors={errors} audiences={audiences ?? []} /> : null}
 
       {step !== 'template' ? (
         <div className="row" style={{ justifyContent: 'space-between', marginTop: 'var(--s4)' }}>
@@ -702,8 +664,6 @@ export default function PromotionNew() {
   );
 }
 
-/* ══════════════════════════════════════════════════════════════════ THE STEPS ══ */
-
 interface StepProps {
   d: Draft;
   set: <K extends keyof Draft>(field: K, value: Draft[K]) => void;
@@ -711,353 +671,216 @@ interface StepProps {
   adv: { open: boolean; onToggle: () => void; reveal: () => void };
 }
 
-function StepHead({ title, sub }: { title: string; sub: string }) {
+function CurrencyField({ value, onChange }: { value: string; onChange: (next: string) => void }) {
   return (
-    <section className="card">
-      <div className="card__head">
-        <h2 className="card__title">{title}</h2>
-      </div>
-      <div className="card__body">
-        <p className="muted" style={{ margin: 0, fontSize: 'var(--t-md)' }}>
-          {sub}
-        </p>
-      </div>
-    </section>
+    <SelectField label="Currency" value={value} onChange={(e) => onChange(e.target.value)}>
+      {CURRENCIES.map((c) => (
+        <option key={c} value={c}>
+          {c}
+        </option>
+      ))}
+    </SelectField>
   );
 }
 
-/** Step 1. A template is a prefill: whichever card is pressed, every field on every
- *  later step is still adjustable, including the ones the template left at default. */
 function StepTemplate({ onPick }: { onPick: (t: PromotionTemplate | null) => void }) {
   const ICONS = {
     graduation: <GraduationCap />,
     megaphone: <Megaphone />,
     ticket: <Ticket />,
-    sparkles: <Sparkles />,
+    sparkles: <Coins />,
   } as const;
 
   return (
-    <>
-      <StepHead
-        title="Start from a shape, or from nothing"
-        sub="These are prefilled answers, not programme types — the rate, the joining rule and the reward can all be changed on the steps that follow, and a blank start can be made to match any of them."
-      />
-      <div className="card">
-        <div className="card__body stack stack--tight">
-          {PROMOTION_TEMPLATES.map((t) => (
-            <button key={t.id} className="pick" type="button" onClick={() => onPick(t)}>
-              <span className="pick__icon">{ICONS[t.icon]}</span>
-              <span>
-                <span className="pick__title">{t.title}</span>
-                <span className="pick__body">{t.body}</span>
-              </span>
-              <span className="pick__chev">
-                <ArrowRight />
-              </span>
-            </button>
-          ))}
-          <button className="pick" type="button" onClick={() => onPick(null)}>
-            <span className="pick__icon">
-              <TicketPercent />
-            </span>
-            <span>
-              <span className="pick__title">Blank programme</span>
-              <span className="pick__body">
-                Nothing prefilled except a safe default: apply-to-join, 10% off, no reward, saved as a draft.
-              </span>
-            </span>
-            <span className="pick__chev">
-              <ArrowRight />
-            </span>
-          </button>
-        </div>
-      </div>
-    </>
+    <Card title="What kind of promotion?" flush>
+      {PROMOTION_TEMPLATES.map((t) => (
+        <button key={t.id} className="pick" type="button" onClick={() => onPick(t)}>
+          <span className="pick__icon">{ICONS[t.icon]}</span>
+          <span>
+            <span className="pick__title">{t.title}</span>
+            <span className="pick__body">{t.body}</span>
+          </span>
+          <span className="pick__chev">
+            <ArrowRight />
+          </span>
+        </button>
+      ))}
+      <button className="pick" type="button" onClick={() => onPick(null)}>
+        <span className="pick__icon">
+          <TicketPercent />
+        </span>
+        <span>
+          <span className="pick__title">Start from blank</span>
+          <span className="pick__body">Choose everything yourself.</span>
+        </span>
+        <span className="pick__chev">
+          <ArrowRight />
+        </span>
+      </button>
+    </Card>
   );
 }
 
-function StepIdentity({ d, set, err, adv }: StepProps) {
+function StepOffer({ d, set, err, adv, codes, autoKey }: StepProps & { codes: CodeOption[]; autoKey: string }) {
   return (
     <>
-      <StepHead
-        title="What is it called?"
-        sub="The name is what a member and an invoice both see. The key is what a report and an application's audit trail use, and it never changes again."
-      />
-      <section className="card">
-        <div className="card__body stack">
-          <TextField
-            label="Name"
-            value={d.name}
-            placeholder="Educator discount"
-            error={err('name')}
-            hint="Shown on the storefront's programme card."
-            onChange={(e) => set('name', e.target.value)}
-          />
-          <TextField
-            label="Key"
-            value={d.key}
-            className="input mono"
-            autoCapitalize="none"
-            spellCheck={false}
-            placeholder="educator"
-            error={err('key')}
-            hint={`Lowercase, 3–32 characters, permanent. Saved as “${normaliseKey(d.key) || '—'}”.`}
-            onChange={(e) => set('key', e.target.value)}
-          />
-          <TextArea
-            label="What the member is being offered, in one or two sentences"
-            rows={3}
-            value={d.description}
-            error={err('description')}
-            placeholder="15% off every order for someone who teaches."
-            hint="This is the promise shown at join, so write it as the customer reads it."
-            onChange={(e) => set('description', (e.target as HTMLTextAreaElement).value)}
-          />
-          <Segmented
-            label="Analytics purpose"
-            value={d.purpose}
-            onChange={(v) => set('purpose', v)}
-            options={[
-              { value: 'educator', label: 'Educator' },
-              { value: 'affiliate', label: 'Affiliate' },
-              { value: 'campaign', label: 'Campaign' },
-            ]}
-            hint="Groups this programme in analytics, and decides the storefront's wording. It cannot be changed after creation — a report that re-labelled history is not a report."
-          />
-        </div>
-      </section>
-      <Advanced
-        id="adv-identity"
-        sub="An internal note: who agreed to this, what it replaces, anything a colleague needs in a year."
-        open={adv.open}
-        onToggle={adv.onToggle}
-      >
+      <Card title="Name and description">
+        <TextField
+          label="Name"
+          value={d.name}
+          placeholder="Back to school sale"
+          error={err('name')}
+          hint="Customers see this."
+          onChange={(e) => set('name', e.target.value)}
+        />
         <TextArea
-          label="Internal note"
-          rows={3}
+          label="Description (optional)"
+          rows={2}
+          value={d.description}
+          error={err('description')}
+          placeholder="What they get and who it is for"
+          onChange={(e) => set('description', (e.target as HTMLTextAreaElement).value)}
+        />
+      </Card>
+
+      <Card title="Discount">
+        <SelectField
+          label="Type"
+          value={d.offerMode === 'new' ? d.offerKind : d.offerMode}
+          onChange={(e) => {
+            const next = e.target.value as Draft['offerKind'] | 'existing' | 'none';
+            if (next === 'existing' || next === 'none') set('offerMode', next);
+            else {
+              set('offerMode', 'new');
+              set('offerKind', next);
+            }
+          }}
+        >
+          <option value="percent">Percentage off</option>
+          <option value="fixed_amount">Fixed amount off</option>
+          <option value="free_shipping">Free delivery</option>
+          {codes.length > 0 ? <option value="existing">Same discount as another promotion</option> : null}
+          <option value="none">No discount</option>
+        </SelectField>
+
+        {d.offerMode === 'new' && d.offerKind === 'percent' ? (
+          <AffixField
+            label="Percentage off"
+            suffix="%"
+            inputMode="decimal"
+            value={d.offerPercent}
+            error={err('offerPercent')}
+            onChange={(e) => set('offerPercent', e.target.value)}
+          />
+        ) : null}
+        {d.offerMode === 'new' && d.offerKind === 'fixed_amount' ? (
+          <div className="grid2">
+            <MoneyField
+              label="Amount off"
+              currency={d.offerCurrency}
+              placeholder="0.00"
+              value={d.offerAmount}
+              error={err('offerAmount')}
+              onChange={(e) => set('offerAmount', e.target.value)}
+            />
+            <CurrencyField value={d.offerCurrency} onChange={(c) => set('offerCurrency', c)} />
+          </div>
+        ) : null}
+        {d.offerMode === 'new' && d.offerKind === 'free_shipping' ? (
+          <div className="grid2">
+            <MoneyField
+              label="Most you will cover (optional)"
+              currency={d.offerCurrency}
+              placeholder="0.00"
+              value={d.shippingCap}
+              error={err('shippingCap')}
+              hint="Leave empty to cover all of the delivery."
+              onChange={(e) => set('shippingCap', e.target.value)}
+            />
+            <CurrencyField value={d.offerCurrency} onChange={(c) => set('offerCurrency', c)} />
+          </div>
+        ) : null}
+        {d.offerMode === 'existing' ? (
+          <SelectField
+            label="Which promotion?"
+            value={d.discountCodeId}
+            error={err('discountCodeId')}
+            onChange={(e) => set('discountCodeId', e.target.value)}
+          >
+            <option value="">Choose one</option>
+            {codes.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.via} ({c.code})
+              </option>
+            ))}
+          </SelectField>
+        ) : null}
+
+        {d.offerMode === 'new' ? (
+          <>
+            <Checkbox
+              label="Limit how many orders can use it"
+              checked={d.capped}
+              onChange={(next) => set('capped', next)}
+            />
+            {d.capped ? (
+              <TextField
+                label="Number of orders"
+                type="number"
+                min={1}
+                step={1}
+                value={d.maxRedemptions}
+                error={err('maxRedemptions')}
+                onChange={(e) => set('maxRedemptions', e.target.value)}
+              />
+            ) : null}
+          </>
+        ) : null}
+      </Card>
+
+      <Advanced id="adv-offer" title="More options" sub="Team note, type and ID" open={adv.open} onToggle={adv.onToggle}>
+        <TextArea
+          label="Team note"
+          rows={2}
           value={d.note}
           error={err('note')}
-          hint="Never shown to a customer."
+          hint="Only your team sees this."
           onChange={(e) => set('note', (e.target as HTMLTextAreaElement).value)}
         />
-      </Advanced>
-    </>
-  );
-}
-
-function StepOffer({ d, set, err, adv, codes }: StepProps & { codes: CodeOption[] }) {
-  const bps = parsePercentToBps(d.offerPercent);
-  return (
-    <>
-      <StepHead
-        title="What comes off a member's order?"
-        sub="Nothing is typed. When an approved member checks out, the server applies this offer on its own and the basket shows the lower total — so the offer needs a name more than it needs a code."
-      />
-      <section className="card">
-        <div className="card__body stack">
-          <Segmented
-            label="The offer"
-            value={d.offerMode}
-            onChange={(v) => set('offerMode', v)}
-            options={[
-              { value: 'new', label: 'Create one' },
-              { value: 'existing', label: 'Reuse an automatic offer' },
-              { value: 'none', label: 'No discount' },
-            ]}
-            hint="A programme can also credit without discounting — a cash-back partner pays the referrer and charges the shopper nothing."
-          />
-
-          {d.offerMode === 'new' ? (
-            <>
-              <SelectField
-                label="Kind of offer"
-                value={d.offerKind}
-                onChange={(e) => set('offerKind', e.target.value as Draft['offerKind'])}
-              >
-                <option value="percent">Percentage off the order</option>
-                <option value="fixed_amount">Fixed amount off the order</option>
-                <option value="free_shipping">Delivery waived</option>
-              </SelectField>
-
-              {d.offerKind === 'percent' ? (
-                <AffixField
-                  label="Percentage off"
-                  suffix="%"
-                  inputMode="decimal"
-                  value={d.offerPercent}
-                  error={err('offerPercent')}
-                  hint={
-                    bps !== null
-                      // Worked in minor units and printed through the app's own money
-                      // formatter, so the example is in the shop's currency rather than a
-                      // hardcoded naira sign that would be a lie for a USD programme.
-                      ? `On ${money(SAMPLE_MINOR, d.offerCurrency)} of goods, ${money(Math.round((SAMPLE_MINOR * bps) / 10_000), d.offerCurrency)} comes off, before delivery.`
-                      : undefined
-                  }
-                  onChange={(e) => set('offerPercent', e.target.value)}
-                />
-              ) : d.offerKind === 'fixed_amount' ? (
-                <div className="row" style={{ alignItems: 'flex-start', gap: 'var(--s3)' }}>
-                  <div style={{ flex: 1 }}>
-                    <MoneyField
-                      label="Amount off"
-                      currency={d.offerCurrency}
-                      placeholder="0.00"
-                      value={d.offerAmount}
-                      error={err('offerAmount')}
-                      onChange={(e) => set('offerAmount', e.target.value)}
-                    />
-                  </div>
-                  <div style={{ width: '7.5rem' }}>
-                    <SelectField
-                      label="Currency"
-                      value={d.offerCurrency}
-                      onChange={(e) => set('offerCurrency', e.target.value)}
-                    >
-                      {CURRENCIES.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </SelectField>
-                  </div>
-                </div>
-              ) : (
-                <div className="row" style={{ alignItems: 'flex-start', gap: 'var(--s3)' }}>
-                  <div style={{ flex: 1 }}>
-                    <MoneyField
-                      label="Only waive up to (optional)"
-                      currency={d.offerCurrency}
-                      placeholder="0.00"
-                      value={d.shippingCap}
-                      error={err('shippingCap')}
-                      hint="Leave empty to waive the whole delivery charge."
-                      onChange={(e) => set('shippingCap', e.target.value)}
-                    />
-                  </div>
-                  <div style={{ width: '7.5rem' }}>
-                    <SelectField
-                      label="Currency"
-                      value={d.offerCurrency}
-                      onChange={(e) => set('offerCurrency', e.target.value)}
-                    >
-                      {CURRENCIES.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </SelectField>
-                  </div>
-                </div>
-              )}
-            </>
-          ) : null}
-
-          {d.offerMode === 'existing' ? (
-            <SelectField
-              label="Automatic offer to hand out"
-              value={d.discountCodeId}
-              error={err('discountCodeId')}
-              hint={
-                codes.length === 0
-                  ? 'No automatic offers exist yet — create one here instead.'
-                  : 'Only offers created by a programme can be reused: a code from the Discounts screen is typable, and a typable code can never be resolved automatically at checkout.'
-              }
-              onChange={(e) => set('discountCodeId', e.target.value)}
-            >
-              <option value="">Choose an offer…</option>
-              {codes.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.code} — from {c.via}
-                </option>
-              ))}
-            </SelectField>
-          ) : null}
-
-          {d.offerMode === 'none' ? (
-            <Banner tone="info" title="No discount">
-              Members still earn a reward and still appear in the programme, but nothing comes off
-              the order. Use this for a cash-back or referral arrangement.
-            </Banner>
-          ) : null}
-        </div>
-      </section>
-
-      {d.offerMode === 'new' ? (
-        <Advanced
-          id="adv-offer"
-          sub="The literal itself, how long the money is on the table for, and how many times it may be spent."
-          open={adv.open}
-          onToggle={adv.onToggle}
+        <SelectField
+          label="Type"
+          value={d.purpose}
+          hint="Can’t be changed later. Members of an educator promotion are marked as educators."
+          onChange={(e) => set('purpose', e.target.value as PromotionPurpose)}
         >
-          <div className="stack stack--tight">
-            <div className="row" style={{ justifyContent: 'space-between' }}>
-              <span className="field__label">Automatic offer name</span>
-              <button
-                type="button"
-                className="btn btn--plain"
-                style={{ height: '1.5rem', padding: '0 var(--s2)', color: 'var(--accent)' }}
-                onClick={() =>
-                  set('offerCode', suggestOfferCode(d.key || 'promo', d.offerKind === 'percent' ? bps : null))
-                }
-              >
-                Suggest a name
-              </button>
-            </div>
-            <TextField
-              label="Automatic offer name"
-              hiddenLabel
-              value={d.offerCode}
-              autoCapitalize="characters"
-              spellCheck={false}
-              placeholder="EDUCATOR-15"
-              className="input mono"
-              error={err('offerCode')}
-              hint="Nobody can type this — it is what a member's order is discounted under, and what support reads back."
-              onChange={(e) => set('offerCode', e.target.value)}
-            />
-          </div>
-          <div className="row" style={{ alignItems: 'flex-start', gap: 'var(--s3)' }}>
-            <div style={{ flex: 1 }}>
-              <TextField
-                label="Offer starts"
-                type="datetime-local"
-                value={d.offerStarts}
-                error={err('offerStarts')}
-                hint="Usually left empty: the programme's own schedule below is what an operator reads."
-                onChange={(e) => set('offerStarts', e.target.value)}
-              />
-            </div>
-            <div style={{ flex: 1 }}>
-              <TextField
-                label="Offer ends"
-                type="datetime-local"
-                value={d.offerEnds}
-                error={err('offerEnds')}
-                hint="A date here stops the money even while the programme stays open."
-                onChange={(e) => set('offerEnds', e.target.value)}
-              />
-            </div>
-          </div>
-          <Checkbox
-            label="Cap how many orders may use this offer"
-            checked={d.capped}
-            hint="Counted on the code, so a reused offer shares its count with the programme it came from."
-            onChange={(next) => set('capped', next)}
+          <option value="campaign">Campaign</option>
+          <option value="educator">Educator</option>
+          <option value="affiliate">Affiliate</option>
+        </SelectField>
+        <TextField
+          label="ID"
+          value={d.key}
+          className="input mono"
+          autoCapitalize="none"
+          spellCheck={false}
+          placeholder={autoKey}
+          error={err('key')}
+          hint="Used in reports. Leave empty and we make one."
+          onChange={(e) => set('key', e.target.value)}
+        />
+        {d.offerMode === 'new' ? (
+          <TextField
+            label="Name on receipts"
+            value={d.offerCode}
+            autoCapitalize="characters"
+            spellCheck={false}
+            className="input mono"
+            error={err('offerCode')}
+            hint="Leave empty and we make one."
+            onChange={(e) => set('offerCode', e.target.value)}
           />
-          {d.capped ? (
-            <TextField
-              label="Orders"
-              type="number"
-              min={1}
-              step={1}
-              value={d.maxRedemptions}
-              error={err('maxRedemptions')}
-              onChange={(e) => set('maxRedemptions', e.target.value)}
-            />
-          ) : null}
-        </Advanced>
-      ) : null}
+        ) : null}
+      </Advanced>
     </>
   );
 }
@@ -1068,253 +891,157 @@ function StepMembers({
   err,
   adv,
   codes,
-  buckets,
-  bucketError,
+  audiences,
+  audienceError,
 }: StepProps & {
   codes: CodeOption[];
-  buckets: Audience[];
-  bucketError: string | null;
+  audiences: Audience[];
+  audienceError: string | null;
 }) {
-  const setEvidence = (next: EvidenceField[]) => set('evidence', next);
-  const aimed = d.audienceId === '' ? null : buckets.find((b) => b.id === d.audienceId) ?? null;
-
+  const pays = d.rewardType !== 'none';
+  const showReward = pays || d.purpose === 'affiliate';
+  const reward = <RewardFields d={d} set={set} err={err} />;
   return (
     <>
-      <StepHead
-        title="Who can join, and how?"
-        sub="This is the setting that decides what the storefront does with the programme: instant join, an application you review, or staff-added only."
-      />
-      <section className="card">
-        <div className="card__body stack">
-          <Segmented
-            label="Joining"
-            value={d.joinMode}
-            onChange={(v) => set('joinMode', v)}
-            options={[
-              { value: 'apply', label: 'They apply' },
-              { value: 'auto', label: 'Instant' },
-              { value: 'staff', label: 'Staff add them' },
-            ]}
-            hint="An application lands in this programme's queue and nothing is granted until you approve it. Instant join grants on the spot — use it where the badge is marketing rather than a verification."
-          />
+      <Card title="Who gets it">
+        <WhoFields
+          value={{ ...d, cooldown: d.reapplyCooldownDays }}
+          audiences={audiences}
+          loadError={audienceError}
+          paysReward={pays}
+          errors={{ evidence: err('evidence'), cooldown: err('reapplyCooldownDays') }}
+          onChange={({ cooldown, ...rest }) => {
+            for (const [k, v] of Object.entries(rest)) set(k as keyof Draft, v as never);
+            if (cooldown !== undefined) set('reapplyCooldownDays', cooldown);
+          }}
+        />
+      </Card>
 
-          {d.joinMode === 'apply' ? (
-            <EvidenceBuilder fields={d.evidence} onChange={setEvidence} error={err('evidence')} />
-          ) : null}
-
-          {/* Aim vs. permission: the member list answers "did we promise this person",
-              the bucket answers "who is this campaign for". Both are consulted at
-              checkout (`promotions/port.ts`), and neither overrides the other, so this
-              picker can widen a programme beyond its queue without approving anybody. */}
-          <SelectField
-            label="Who else gets it, without applying?"
-            value={d.audienceId}
-            error={err('audienceId')}
-            onChange={(e) => set('audienceId', e.target.value)}
-          >
-            <option value="">Only the members — everyone must join first</option>
-            {buckets.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name} · {KIND_COPY[b.kind].label} · {b.memberCount.toLocaleString()}{b.promotionCount > 0 ? ` · aimed by ${b.promotionCount} programme${b.promotionCount === 1 ? '' : 's'}` : ''}
-              </option>
-            ))}
-            {d.audienceId !== '' && aimed === null ? (
-              <option value={d.audienceId}>A bucket this page can’t name</option>
-            ) : null}
-          </SelectField>
-          <span className="field__hint">
-            {bucketError
-              ? 'The audience buckets didn’t load, so only “Only the members” can be picked.'
-              : aimed === null
-                ? d.audienceId === ''
-                  ? 'Nobody outside the member list gets the offer automatically.'
-                  : 'Check the bucket still exists before you switch this on.'
-                : KIND_COPY[aimed.kind].help}
-          </span>
-          <div>
-            <ButtonLink to="/content/audiences">
-              <Users aria-hidden="true" />
-              Name specific people instead
-            </ButtonLink>
-            <span className="field__hint">
-              A bucket can also be a list you typed by hand — add the addresses there, then pick it above.
-            </span>
-          </div>
-
-          <Checkbox
-            label="Email these people when it goes out"
-            checked={d.notifyEmail}
-            onChange={(notifyEmail) => set('notifyEmail', notifyEmail)}
-            hint="The letter carries the code, what it takes off and the day it stops working. Nothing is mailed from this wizard — you press send on the programme page once it exists, and pressing it twice doesn't write to anybody twice."
-          />
-          {d.notifyEmail ? (
-            <TextArea
-              label="A line for the letter"
-              rows={2}
-              value={d.letterNote}
-              error={err('letterNote')}
-              onChange={(e) => set('letterNote', e.target.value)}
-              hint="Optional, 500 characters. Leave it blank and the letter uses a plain standing sentence instead."
-            />
-          ) : null}
-        </div>
-      </section>
+      {showReward ? <Card title="Member reward">{reward}</Card> : null}
 
       <Advanced
         id="adv-members"
-        sub="What happens after a rejection or a revocation, how an order is credited, and which existing automatic offer a member's own code should copy."
+        title="More options"
+        sub={showReward ? 'Email and personal codes' : 'Email and member reward'}
         open={adv.open}
         onToggle={adv.onToggle}
       >
-        <SelectField
-          label="May somebody who was refused apply again?"
-          value={d.reapplyPolicy}
-          onChange={(e) => set('reapplyPolicy', e.target.value as PromotionReapplyPolicy)}
-          hint="A cooldown keeps the door open but not on the same afternoon. “Locked until reopened” is the strict one: nothing re-applies until you change this back."
-        >
-          <option value="free">Always — apply as often as they like</option>
-          <option value="cooldown_days">Only after a cooldown</option>
-          <option value="final_until_reopened">No — until I reopen it</option>
-        </SelectField>
-        {d.reapplyPolicy === 'cooldown_days' ? (
-          <TextField
-            label="Days before they may apply again"
-            type="number"
-            min={1}
-            max={COOLDOWN_DAYS_MAX}
-            step={1}
-            value={d.reapplyCooldownDays}
-            error={err('reapplyCooldownDays')}
-            onChange={(e) => set('reapplyCooldownDays', e.target.value)}
+        <Checkbox
+          label="Email people about this promotion"
+          checked={d.notifyEmail}
+          hint="Nothing goes out until you press Send on the promotion page."
+          onChange={(notifyEmail) => set('notifyEmail', notifyEmail)}
+        />
+        {d.notifyEmail ? (
+          <TextArea
+            label="Your message (optional)"
+            rows={2}
+            value={d.letterNote}
+            error={err('letterNote')}
+            hint="We add the discount and end date for you."
+            onChange={(e) => set('letterNote', e.target.value)}
           />
         ) : null}
-        <SelectField
-          label="How does an order get credited to a member?"
-          value={d.attributionMode}
-          onChange={(e) => set('attributionMode', e.target.value as PromotionAttributionMode)}
-          hint="Set at creation and never afterwards: it is part of the promise made to the people who already joined. A code is what the member shares; a binding is a link tied to their account."
-        >
-          <option value="code">By the offer code</option>
-          <option value="binding">By a link tied to their account</option>
-          <option value="both">Either</option>
-        </SelectField>
-        <SelectField
-          label="Template for each member's own code"
-          value={d.memberCodeTemplateId}
-          hint="For affiliate programmes where every member gets a personal code: new codes copy their rate from the automatic offer you pick here. Leave empty to hand out the programme's own offer instead."
-          onChange={(e) => set('memberCodeTemplateId', e.target.value)}
-        >
-          <option value="">No personal codes</option>
-          {codes.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.code} — {c.via}
-            </option>
-          ))}
-        </SelectField>
+        {showReward ? (
+          <>
+            <SelectField
+              label="How do we know a member brought an order?"
+              value={d.attributionMode}
+              hint="Can’t be changed later."
+              onChange={(e) => set('attributionMode', e.target.value as PromotionAttributionMode)}
+            >
+              <option value="code">Their discount was used</option>
+              <option value="binding">The customer is linked to them</option>
+              <option value="both">Either one</option>
+            </SelectField>
+            {codes.length > 0 ? (
+              <SelectField
+                label="Give each member their own code"
+                value={d.memberCodeTemplateId}
+                hint="Saved for later. Personal codes are not made yet."
+                onChange={(e) => set('memberCodeTemplateId', e.target.value)}
+              >
+                <option value="">No</option>
+                {codes.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    Same as {c.via}
+                  </option>
+                ))}
+              </SelectField>
+            ) : null}
+          </>
+        ) : (
+          reward
+        )}
       </Advanced>
     </>
   );
 }
 
-function StepReward({ d, set, err, adv }: StepProps) {
+function RewardFields({ d, set, err }: Omit<StepProps, 'adv'>) {
   return (
     <>
-      <StepHead
-        title="What does the member earn?"
-        sub="A discount is a cost; a reward is a debt the business owes. Nothing is paid out here — the reward is written when the order lands and released on the schedule below."
+      <Segmented
+        label="What members earn on each order"
+        value={d.rewardType}
+        onChange={(v) => set('rewardType', v)}
+        options={[
+          { value: 'none', label: 'Nothing' },
+          { value: 'points', label: 'SpoolPoints' },
+          { value: 'cash', label: 'Cash' },
+        ]}
+        hint={d.rewardType === 'cash' ? 'We keep count. You pay them yourself for now.' : undefined}
       />
-      <section className="card">
-        <div className="card__body stack">
-          <Segmented
-            label="Reward"
-            value={d.rewardType}
-            onChange={(v) => set('rewardType', v)}
-            options={[
-              { value: 'none', label: 'Nothing' },
-              { value: 'points', label: 'SpoolPoints' },
-              { value: 'cash', label: 'Money' },
-            ]}
-            hint="An educator discount earns its holder nothing — that is the whole point of it. Points is the wallet that already exists; money accrues into a balance you settle by hand for now."
-          />
-
-          {d.rewardType !== 'none' ? (
-            <>
-              <Segmented
-                label="How much"
-                value={d.rewardMode}
-                onChange={(v) => set('rewardMode', v)}
-                options={[
-                  { value: 'percent_of_base', label: 'A share of the order' },
-                  { value: 'fixed_per_order', label: 'A flat amount per order' },
-                ]}
-                hint="The share is measured on the goods total — after this programme's own discount, and before delivery and VAT."
-              />
-              {d.rewardMode === 'percent_of_base' ? (
-                <AffixField
-                  label="Share of the goods total"
-                  suffix="%"
-                  inputMode="decimal"
-                  value={d.rewardPercent}
-                  error={err('rewardPercent')}
-                  onChange={(e) => set('rewardPercent', e.target.value)}
-                />
-              ) : d.rewardType === 'points' ? (
-                <AffixField
-                  label="Points per order"
-                  suffix="pts"
-                  inputMode="numeric"
-                  value={d.rewardPoints}
-                  error={err('rewardPoints')}
-                  onChange={(e) => set('rewardPoints', e.target.value)}
-                />
-              ) : (
-                <div className="row" style={{ alignItems: 'flex-start', gap: 'var(--s3)' }}>
-                  <div style={{ flex: 1 }}>
-                    <MoneyField
-                      label="Per order"
-                      currency={d.rewardCurrency}
-                      placeholder="0.00"
-                      value={d.rewardAmount}
-                      error={err('rewardAmount')}
-                      onChange={(e) => set('rewardAmount', e.target.value)}
-                    />
-                  </div>
-                  <div style={{ width: '7.5rem' }}>
-                    <SelectField
-                      label="Currency"
-                      value={d.rewardCurrency}
-                      onChange={(e) => set('rewardCurrency', e.target.value)}
-                    >
-                      {CURRENCIES.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </SelectField>
-                  </div>
-                </div>
-              )}
-            </>
-          ) : null}
-        </div>
-      </section>
-
       {d.rewardType !== 'none' ? (
-        <Advanced
-          id="adv-reward"
-          sub="Exactly when the reward becomes payable — paid for, delivered, or delivered and then some days."
-          open={adv.open}
-          onToggle={adv.onToggle}
-        >
+        <>
           <SelectField
-            label="Earned when"
+            label="How much"
+            value={d.rewardMode}
+            onChange={(e) => set('rewardMode', e.target.value as PromotionRewardMode)}
+          >
+            <option value="percent_of_base">A percentage of the order</option>
+            <option value="fixed_per_order">The same amount every order</option>
+          </SelectField>
+          {d.rewardMode === 'percent_of_base' ? (
+            <AffixField
+              label="Percentage"
+              suffix="%"
+              inputMode="decimal"
+              value={d.rewardPercent}
+              error={err('rewardPercent')}
+              hint="Counted after the discount, without delivery and tax."
+              onChange={(e) => set('rewardPercent', e.target.value)}
+            />
+          ) : d.rewardType === 'points' ? (
+            <AffixField
+              label="Points per order"
+              suffix="pts"
+              inputMode="numeric"
+              value={d.rewardPoints}
+              error={err('rewardPoints')}
+              onChange={(e) => set('rewardPoints', e.target.value)}
+            />
+          ) : (
+            <div className="grid2">
+              <MoneyField
+                label="Cash per order"
+                currency={d.rewardCurrency}
+                placeholder="0.00"
+                value={d.rewardAmount}
+                error={err('rewardAmount')}
+                onChange={(e) => set('rewardAmount', e.target.value)}
+              />
+              <CurrencyField value={d.rewardCurrency} onChange={(c) => set('rewardCurrency', c)} />
+            </div>
+          )}
+          <SelectField
+            label="When they earn it"
             value={d.rewardTrigger}
             onChange={(e) => set('rewardTrigger', e.target.value as PromotionRewardTrigger)}
-            hint="Holding until delivery is the safe default: a refund of an order that already paid a commission is money that has to be chased."
           >
-            <option value="at_capture">As soon as the order is paid</option>
-            <option value="at_fulfillment">When the order is delivered</option>
-            <option value="at_fulfillment_plus_days">A few days after delivery</option>
+            <option value="at_capture">Once the order is paid</option>
+            <option value="at_fulfillment">Once the order is delivered</option>
+            <option value="at_fulfillment_plus_days">Some days after delivery</option>
           </SelectField>
           {d.rewardTrigger === 'at_fulfillment_plus_days' ? (
             <TextField
@@ -1325,11 +1052,10 @@ function StepReward({ d, set, err, adv }: StepProps) {
               step={1}
               value={d.rewardDelayDays}
               error={err('rewardDelayDays')}
-              hint="Use it to outlast the returns window."
               onChange={(e) => set('rewardDelayDays', e.target.value)}
             />
           ) : null}
-        </Advanced>
+        </>
       ) : null}
     </>
   );
@@ -1337,221 +1063,91 @@ function StepReward({ d, set, err, adv }: StepProps) {
 
 function StepWhen({ d, set, err }: Omit<StepProps, 'adv'>) {
   return (
-    <>
-      <StepHead
-        title="When does it run?"
-        sub="Draft keeps everything hidden from the storefront while you fill it in. Active opens it: instant programmes take joins, apply programmes start taking applications."
+    <Card title="Dates">
+      <div className="grid2">
+        <TextField
+          label="Starts"
+          type="datetime-local"
+          value={d.startsAt}
+          error={err('startsAt')}
+          hint="Empty means now."
+          onChange={(e) => set('startsAt', e.target.value)}
+        />
+        <TextField
+          label="Ends"
+          type="datetime-local"
+          value={d.endsAt}
+          error={err('endsAt')}
+          hint="Empty means no end."
+          onChange={(e) => set('endsAt', e.target.value)}
+        />
+      </div>
+      <Segmented
+        label="When you create it"
+        value={d.status}
+        onChange={(v) => set('status', v)}
+        options={[
+          { value: 'draft', label: 'Save as draft' },
+          { value: 'active', label: 'Turn it on' },
+        ]}
+        hint={d.status === 'draft' ? 'Customers don’t get it until you turn it on.' : 'It runs on the dates above.'}
       />
-      <section className="card">
-        <div className="card__body stack">
-          <Segmented
-            label="Status"
-            value={d.status}
-            onChange={(v) => set('status', v)}
-            options={[
-              { value: 'draft', label: 'Draft' },
-              { value: 'active', label: 'Active' },
-              { value: 'paused', label: 'Paused' },
-            ]}
-            hint="Archiving is not offered here — a programme that has never run has nothing to archive. Pausing an active one is available on the programme page at any time."
-          />
-          <div className="row" style={{ alignItems: 'flex-start', gap: 'var(--s3)' }}>
-            <div style={{ flex: 1 }}>
-              <TextField
-                label="Opens"
-                type="datetime-local"
-                value={d.startsAt}
-                error={err('startsAt')}
-                hint="Empty means as soon as it is active."
-                onChange={(e) => set('startsAt', e.target.value)}
-              />
-            </div>
-            <div style={{ flex: 1 }}>
-              <TextField
-                label="Closes"
-                type="datetime-local"
-                value={d.endsAt}
-                error={err('endsAt')}
-                hint="Empty means indefinite — which is right for an educator or affiliate programme and wrong for a sale."
-                onChange={(e) => set('endsAt', e.target.value)}
-              />
-            </div>
-          </div>
-        </div>
-      </section>
-    </>
+    </Card>
   );
 }
 
 function StepReview({
   d,
+  body,
   errors,
-  buckets,
+  audiences,
 }: {
   d: Draft;
+  body: PromotionCreateBody | null;
   errors: Record<string, string>;
-  buckets: Audience[];
+  audiences: Audience[];
 }) {
-  const bps = d.offerKind === 'percent' ? parsePercentToBps(d.offerPercent) : null;
-  const aimed = d.audienceId === '' ? null : buckets.find((b) => b.id === d.audienceId) ?? null;
-
-  /* One parse per money field, narrowed once. A half-typed amount renders as "still
-     needed" rather than as a confident 0, because the summary has to be the same truth
-     the request body is — and the body is null until it parses. */
-  const minorOf = (text: string): number | null => {
-    const parsed = parseMajor(text, d.offerCurrency);
-    return parsed.ok && parsed.minor > 0 ? parsed.minor : null;
-  };
-  const offerMinor = d.offerMode === 'new' && d.offerKind === 'fixed_amount' ? minorOf(d.offerAmount) : null;
-  const capMinor = d.offerMode === 'new' && d.offerKind === 'free_shipping' ? minorOf(d.shippingCap) : null;
-  const offerName = d.offerMode === 'new' && d.offerCode ? normaliseCode(d.offerCode) : null;
-
-  const offer =
+  if (!body) {
+    return (
+      <Banner tone="warn" title="Still to fix">
+        <ul className="summary" style={{ margin: 0 }}>
+          {Object.entries(errors).map(([field, message]) => (
+            <li key={field}>
+              <strong>{STEPS.find((s) => s.id === FIELD_STEP[field])?.label ?? 'Review'}:</strong> {message}
+            </li>
+          ))}
+        </ul>
+      </Banner>
+    );
+  }
+  const off = body.offer;
+  const discount =
     d.offerMode === 'none'
-      ? 'No discount on the order'
-      : d.offerMode === 'existing'
-        ? 'Reuses an existing automatic offer'
-        : d.offerKind === 'percent'
-          ? bps !== null
-            ? `${(bps / 100).toFixed(bps % 100 === 0 ? 0 : 2)}% off the order`
-            : 'Percentage still needed'
-          : d.offerKind === 'fixed_amount'
-            ? offerMinor !== null
-              ? `${money(offerMinor, d.offerCurrency)} off the order`
-              : 'Amount still needed'
-            : d.shippingCap.trim() === ''
-              ? 'Delivery waived in full'
-              : capMinor !== null
-                ? `Delivery waived up to ${money(capMinor, d.offerCurrency)}`
-                : 'Delivery cap still needed';
-
-  const reward =
-    d.rewardType === 'none'
-      ? 'Nothing earned'
-      : `${d.rewardMode === 'percent_of_base'
-          ? `${d.rewardPercent || '—'}% of the goods total`
-          : d.rewardType === 'points'
-            ? `${d.rewardPoints || '—'} points`
-            : `${d.rewardAmount || '—'} ${d.rewardCurrency}`} ${d.rewardType === 'cash' ? 'cash' : 'in points'}, ${
-          d.rewardTrigger === 'at_capture'
-            ? 'when paid'
-            : d.rewardTrigger === 'at_fulfillment_plus_days'
-              ? `${d.rewardDelayDays || '—'} days after delivery`
-              : 'when delivered'
-        }`;
-
-  const openFields = Object.entries(errors);
-
+      ? 'None'
+      : d.offerMode === 'existing' || !off
+        ? 'Same as another promotion'
+        : off.kind === 'percent'
+          ? `${percentWords(off.percentBps)} off everything`
+          : off.kind === 'fixed_amount'
+            ? `${money(off.amountMinor, off.currency)} off everything`
+            : off.shippingCapMinor
+              ? `Up to ${money(off.shippingCapMinor, off.currency ?? 'NGN')} off delivery`
+              : 'Free delivery';
   return (
-    <>
-      {openFields.length > 0 ? (
-        <Banner tone="warn" title="Still to fix">
-          <ul className="summary" style={{ margin: 0 }}>
-            {openFields.map(([field, message]) => (
-              <li key={field}>
-                <strong>{STEPS.find((s) => s.id === FIELD_STEP[field])?.label ?? 'Review'}</strong> — {message}
-              </li>
-            ))}
-          </ul>
-        </Banner>
-      ) : null}
-
-      <div className="form2">
-        <div className="form2__main">
-          <section className="card">
-            <div className="card__head">
-              <h2 className="card__title">What is about to be created</h2>
-            </div>
-            <div className="card__body stack stack--tight">
-              <h3 style={{ fontSize: 'var(--t-md)' }}>{d.name.trim() || 'Unnamed programme'}</h3>
-              <p className="muted" style={{ margin: 0, fontSize: 'var(--t-md)' }}>
-                {d.description.trim() || 'No description yet.'}
-              </p>
-              <ul className="summary">
-                <li>
-                  Key <span className="mono">{normaliseKey(d.key) || '—'}</span>, filed under{' '}
-                  {d.purpose}
-                </li>
-                <li>{offer}</li>
-                {offerName ? (
-                  <li>
-                    Under the automatic name <span className="mono">{offerName}</span> — nobody can
-                    type it
-                  </li>
-                ) : null}
-                <li>
-                  {d.joinMode === 'auto'
-                    ? 'Anyone can join instantly'
-                    : d.joinMode === 'staff'
-                      ? 'Only staff can add members'
-                      : `Members apply${d.evidence.length ? `, answering ${d.evidence.length} question${d.evidence.length === 1 ? '' : 's'}` : ' with no questions'}`}
-                </li>
-                <li>
-                  {aimed
-                    ? `Also aimed at “${aimed.name}” (${KIND_COPY[aimed.kind].label}) — its ${aimed.memberCount.toLocaleString()} matching people get the offer without joining`
-                    : d.audienceId === ''
-                      ? 'Only the members get the offer; nobody else is aimed at'
-                      : 'Aimed at a bucket this page can’t name — check it still exists'}
-                </li>
-                <li>
-                  {d.notifyEmail
-                    ? `A letter is queued for the members and the aimed people when you press send${d.letterNote.trim() ? ', with your line in it' : ', on the standing wording'}`
-                    : 'No letters — nobody is emailed about this programme'}
-                </li>
-                <li>
-                  {d.reapplyPolicy === 'free'
-                    ? 'A refused member may apply again straight away'
-                    : d.reapplyPolicy === 'cooldown_days'
-                      ? `A refused member may apply again after ${d.reapplyCooldownDays || '—'} days`
-                      : 'A refused member may not apply again until you reopen it'}
-                </li>
-                <li>{reward}</li>
-                <li>
-                  {d.status === 'draft'
-                    ? 'Saved as a draft — invisible to the storefront'
-                    : d.status === 'paused'
-                      ? 'Created paused; nothing takes joins until it is resumed'
-                      : 'Live as soon as it is created'}
-                </li>
-                <li>
-                  {d.startsAt ? `Opens ${new Date(d.startsAt).toLocaleString()}` : 'Opens immediately'}
-                  {' · '}
-                  {d.endsAt ? `closes ${new Date(d.endsAt).toLocaleString()}` : 'no end date'}
-                </li>
-                <li>One promotion per order; a code the shopper types always wins.</li>
-                <li>Credited by <span className="mono">{d.attributionMode === 'binding' ? 'a link tied to the account' : d.attributionMode === 'both' ? 'a code or a link' : 'the offer code'}</span></li>
-              </ul>
-            </div>
-          </section>
-        </div>
-
-        <aside className="form2__side">
-          <section className="card">
-            <div className="card__body stack stack--tight">
-              <h3 style={{ fontSize: 'var(--t-md)' }}>After you create it</h3>
-              <p className="muted" style={{ margin: 0, fontSize: 'var(--t-md)', lineHeight: 1.5 }}>
-                The programme page is where members are added and applications are decided. An
-                automatic offer never appears on the Discounts screen as something to type, but it
-                does appear there, marked as belonging to this programme.
-              </p>
-              <p className="muted" style={{ margin: 0, fontSize: 'var(--t-md)', lineHeight: 1.5 }}>
-                What a member is owed cannot be edited later — to change the rate, archive this and
-                start the next from the same template.
-              </p>
-            </div>
-          </section>
-          <section className="card">
-            <div className="card__body stack stack--tight">
-              <h3 style={{ fontSize: 'var(--t-md)' }}>Not yet built</h3>
-              <p className="muted" style={{ margin: 0, fontSize: 'var(--t-md)', lineHeight: 1.5 }}>
-                Educator discounting runs end to end today. Affiliate members' personal codes, the
-                storefront join buttons and the cash settlement screen are the next two phases, so a
-                reward created now accrues without a payout button behind it.
-              </p>
-            </div>
-          </section>
-        </aside>
-      </div>
-    </>
+    <Card title={body.name}>
+      <Defs
+        rows={[
+          { label: 'Discount', value: discount },
+          ...(off?.maxRedemptions ? [{ label: 'Limit', value: `${off.maxRedemptions} orders` }] : []),
+          { label: 'Who gets it', value: audienceWords(body.audienceId ?? null, body.joinMode, audiences) },
+          { label: 'Dates', value: dateWords(body.startsAt ?? null, body.endsAt ?? null) },
+          ...(body.rewardType !== 'none'
+            ? [{ label: 'Member reward', value: body.rewardType === 'points' ? 'SpoolPoints' : 'Cash' }]
+            : []),
+          { label: 'Email', value: body.notifyEmail ? 'On, you press Send later' : 'Off' },
+          { label: 'After you create it', value: body.status === 'active' ? 'On' : 'Saved as a draft' },
+        ]}
+      />
+    </Card>
   );
 }

@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ChevronRight, Package, Percent, Receipt, TicketPercent, Truck } from 'lucide-react';
+import { ChevronRight, Percent, Receipt, TicketPercent, Truck } from 'lucide-react';
 import type { Discount } from '../../data/api-marketing';
 import { discountsApi, scopeWords } from '../data/discounts';
+import { dateWords } from '../data/promotion-words';
 import { promotionsApi, type Promotion } from '../data/promotions';
 import { useAsync } from '../lib/useAsync';
-import { money, shortDate } from '../lib/format';
+import { money } from '../lib/format';
 import { AnalyticsBar, AnalyticsMenuItem, PageHeader, useAnalyticsBar, type Metric } from '../ui/Page';
 import { Badge, Banner, Button, EmptyState } from '../ui/primitives';
 import { CouponArt } from '../ui/illustrations';
@@ -87,15 +88,15 @@ function derive(
     return { label: 'Used up', tone: 'critical', tab: 'expired' };
   if (programme) {
     if (programme.status === 'archived')
-      return { label: 'Programme archived', tone: 'neutral', tab: 'disabled' };
+      return { label: 'Promotion archived', tone: 'neutral', tab: 'disabled' };
     if (programme.status === 'paused')
-      return { label: 'Programme paused', tone: 'warn', tab: 'disabled' };
+      return { label: 'Promotion paused', tone: 'warn', tab: 'disabled' };
     if (programme.status === 'draft')
-      return { label: 'Programme draft', tone: 'neutral', tab: 'scheduled' };
+      return { label: 'Promotion is a draft', tone: 'neutral', tab: 'scheduled' };
     if (programme.endsAt !== null && programme.endsAt < now)
-      return { label: 'Programme ended', tone: 'critical', tab: 'expired' };
+      return { label: 'Promotion ended', tone: 'critical', tab: 'expired' };
     if (programme.startsAt !== null && programme.startsAt > now)
-      return { label: 'Programme scheduled', tone: 'warn', tab: 'scheduled' };
+      return { label: 'Promotion scheduled', tone: 'warn', tab: 'scheduled' };
   }
   return { label: 'Active', tone: 'ok', tab: 'active' };
 }
@@ -194,9 +195,9 @@ export default function Discounts() {
          against the 119px the label gets, so it rendered as "Held by prog…" on
          the exact screens this metric explains. "Programme-held" fits at 106px
          and keeps the domain noun. */
-      { label: 'Programme-held', value: String(all.filter((d) => heldByProgramme(d, now, gatedBy)).length) },
+      { label: 'Paused by promo', value: String(all.filter((d) => heldByProgramme(d, now, gatedBy)).length) },
       { label: 'Scheduled', value: String(all.filter((d) => derive(d, now, gatedBy.get(d.id)).tab === 'scheduled').length) },
-      { label: 'Redemptions', value: String(redemptions) },
+      { label: 'Times used', value: String(redemptions) },
       { label: 'Percent codes', value: String(all.filter((d) => d.kind === 'percent').length) },
     ];
   }, [all, now, owners, gatedBy]);
@@ -240,8 +241,8 @@ export default function Discounts() {
             meta={
               owner
                 ? owner.role === 'offer'
-                  ? `Automatic — ${owner.promotion.name} applies it to its members; nobody can type it`
-                  : `Automatic — a copy source for ${owner.promotion.name}’s member codes; nobody can type it`
+                  ? `Applied automatically by ${owner.promotion.name}`
+                  : `Used by ${owner.promotion.name}`
                 : d.note ?? undefined
             }
           />
@@ -260,10 +261,10 @@ export default function Discounts() {
     { key: 'value', header: 'Value', render: (d) => <strong>{valueOf(d)}</strong> },
     {
       key: 'window',
-      header: 'Active dates',
+      header: 'Dates',
       render: (d) => (
         <span className="muted">
-          {d.startsAt ? shortDate(d.startsAt) : 'Immediately'} → {d.endsAt ? shortDate(d.endsAt) : 'No end'}
+          {dateWords(d.startsAt, d.endsAt)}
         </span>
       ),
     },
@@ -323,8 +324,8 @@ export default function Discounts() {
     <div className="page">
       <PageHeader
         icon={<TicketPercent />}
-        title="Discounts"
-        subtitle="Codes customers type at checkout, and the automatic offers a programme applies for its members."
+        title="Discount codes"
+        subtitle="Codes customers type at checkout."
         actions={
           <Button tone="primary" size="lg" onClick={() => setPicking(true)}>
             Create discount
@@ -359,7 +360,7 @@ export default function Discounts() {
               }
               body={
                 all.length === 0
-                  ? 'Create a code a customer can type at checkout — either a percentage or a flat amount off, with an optional window and usage cap.'
+                  ? 'Make a code customers type at checkout.'
                   : 'Try another tab or clear the search.'
               }
               actions={
@@ -408,14 +409,14 @@ export default function Discounts() {
  */
 function TypePicker({ onClose, onPick }: { onClose: () => void; onPick: (kind: 'percent' | 'fixed_amount' | 'free_shipping') => void }) {
   return (
-    <Modal title="Select discount type" onClose={onClose} flush wide>
+    <Modal title="What kind of discount?" onClose={onClose} flush wide>
       <button className="pick" type="button" onClick={() => onPick('percent')}>
         <span className="pick__icon">
           <Percent />
         </span>
         <span>
-          <span className="pick__title">Percentage off the order</span>
-          <span className="pick__body">Take a share off the whole cart — 10%, 25%.</span>
+          <span className="pick__title">Percentage off</span>
+          <span className="pick__body">Like 10% off.</span>
         </span>
         <span className="pick__chev">
           <ChevronRight />
@@ -427,8 +428,8 @@ function TypePicker({ onClose, onPick }: { onClose: () => void; onPick: (kind: '
           <Receipt />
         </span>
         <span>
-          <span className="pick__title">Fixed amount off the order</span>
-          <span className="pick__body">Take a flat sum off the whole cart — ₦2,000 off.</span>
+          <span className="pick__title">Fixed amount off</span>
+          <span className="pick__body">Like ₦2,000 off.</span>
         </span>
         <span className="pick__chev">
           <ChevronRight />
@@ -442,7 +443,7 @@ function TypePicker({ onClose, onPick }: { onClose: () => void; onPick: (kind: '
         <span>
           <span className="pick__title">Free delivery</span>
           <span className="pick__body">
-            Take the delivery charge off the order — or cap the waiver at an amount.
+            Cover all or part of the delivery.
           </span>
         </span>
         <span className="pick__chev">
@@ -450,14 +451,6 @@ function TypePicker({ onClose, onPick }: { onClose: () => void; onPick: (kind: '
         </span>
       </button>
 
-      <p className="pick__foot">
-        <Package />
-        <span>
-          A percentage or a fixed amount can be narrowed to <strong>categories</strong> or{" "}
-          <strong>tags</strong> under Advanced settings on the next screen. Either kind can also
-          be made <strong>automatic</strong> — applied to a member list instead of typed.
-        </span>
-      </p>
     </Modal>
   );
 }

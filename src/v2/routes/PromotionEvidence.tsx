@@ -39,72 +39,38 @@ const KIND_LABEL: Record<EvidenceField['kind'], string> = {
  */
 export function evidenceProblems(fields: EvidenceField[]): string[] {
   const out: string[] = [];
-  if (fields.length > EVIDENCE_MAX) {
-    out.push(`${EVIDENCE_MAX} questions is the most a programme can ask.`);
-  }
-  const seen = new Set<string>();
+  if (fields.length > EVIDENCE_MAX) out.push(`You can ask ${EVIDENCE_MAX} questions at most.`);
   fields.forEach((f, i) => {
-    if (!EVIDENCE_KEY_PATTERN.test(f.key)) {
-      out.push(
-        `Question ${i + 1}: the internal name must be 2–40 characters, starting with a lowercase letter (letters, numbers and _ after that).`,
-      );
-    }
-    if (!f.label.trim()) out.push(`Question ${i + 1}: write the wording the applicant sees.`);
-    if (seen.has(f.key)) out.push(`Two questions are stored under “${f.key}”. Give them different names.`);
-    seen.add(f.key);
+    if (!f.label.trim()) out.push(`Write question ${i + 1}, or remove it.`);
+    else if (!EVIDENCE_KEY_PATTERN.test(f.key)) out.push(`Remove question ${i + 1} and add it again.`);
   });
   return out;
 }
+
+/** Answers are stored under the key, so it is fixed when the question is made. */
+const newKey = () => `q_${Math.random().toString(36).slice(2, 8)}`;
 
 export function EvidenceBuilder({
   fields,
   onChange,
   error,
-  addLabel = 'Add a question',
 }: {
   fields: EvidenceField[];
   onChange: (next: EvidenceField[]) => void;
   error?: string | null;
-  /** The programme page calls it "Add a field" because there the questions are the
-   *  paperwork an application arrives with, not a step being filled in. */
-  addLabel?: string;
 }) {
   const patch = (i: number, next: Partial<EvidenceField>) =>
     onChange(fields.map((f, j) => (j === i ? { ...f, ...next } : f)));
 
   return (
     <div className="po__evid">
-      <div className="row" style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
-        <span className="field__label">What must they show you?</span>
-        {fields.length < EVIDENCE_MAX ? (
-          <Button
-            onClick={() => onChange([...fields, { key: '', label: '', kind: 'text', required: true }])}
-          >
-            <Plus aria-hidden="true" />
-            {addLabel}
-          </Button>
-        ) : null}
-      </div>
-      <p className="muted" style={{ margin: 0, fontSize: 'var(--t-sm)' }}>
-        Ask for what a decision actually needs. Every answer is stored under the question's
-        internal name, so reword a label freely — renaming the name orphans the answers already
-        given.
-      </p>
+      <span className="field__label">Questions to ask them</span>
       {fields.map((f, i) => (
-        <div className="po__evid-row" key={i}>
+        <div className="po__evid-row" key={f.key || i}>
           <TextField
-            label="Internal name"
-            value={f.key}
-            autoCapitalize="none"
-            spellCheck={false}
-            className="input mono"
-            placeholder="school"
-            onChange={(e) => patch(i, { key: e.target.value })}
-          />
-          <TextField
-            label="Question wording"
+            label={`Question ${i + 1}`}
             value={f.label}
-            placeholder="School, club or class name"
+            placeholder="Which school do you teach at?"
             onChange={(e) => patch(i, { label: e.target.value })}
           />
           <SelectField
@@ -118,18 +84,10 @@ export function EvidenceBuilder({
               </option>
             ))}
           </SelectField>
-          {/* `Checkbox` renders its own `<label>`, so the cell around it is a `<span>`:
-              a label inside a label is not a second control, it is a second click target
-              for the first. */}
           <span className="po__evid-keep">
-            <Checkbox
-              label="Required"
-              checked={f.required}
-              onChange={(required) => patch(i, { required })}
-            />
-          </span>
-          <span className="po__evid-keep">
+            <Checkbox label="Required" checked={f.required} onChange={(required) => patch(i, { required })} />
             <Button
+              tone="plain"
               iconOnly
               aria-label={`Remove question ${i + 1}`}
               onClick={() => onChange(fields.filter((_, j) => j !== i))}
@@ -139,11 +97,15 @@ export function EvidenceBuilder({
           </span>
         </div>
       ))}
-      {fields.length === 0 ? (
-        <p className="muted" style={{ margin: 0, fontSize: 'var(--t-sm)' }}>
-          No questions means an application is just an email address. Fine for a goodwill
-          programme where a name is proof enough; add one if approval needs evidence.
-        </p>
+      {fields.length < EVIDENCE_MAX ? (
+        <div>
+          <Button
+            onClick={() => onChange([...fields, { key: newKey(), label: '', kind: 'text', required: true }])}
+          >
+            <Plus aria-hidden="true" />
+            Add a question
+          </Button>
+        </div>
       ) : null}
       {error ? (
         <span className="field__error">

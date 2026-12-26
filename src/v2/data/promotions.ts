@@ -394,13 +394,13 @@ export const PROMOTION_TEMPLATES: PromotionTemplate[] = [
   {
     id: 'educator',
     title: 'Educator discount',
-    body: 'Someone who teaches takes 15% off their own orders. They apply, you approve.',
+    body: '15% off for teachers. You approve each one.',
     icon: 'graduation',
     purpose: 'educator',
     prefill: {
       key: 'educator',
       name: 'Educator discount',
-      description: '15% off every order for someone who teaches. A goodwill programme: no commission, no expiry.',
+      description: '15% off every order for teachers.',
       joinMode: 'apply',
       reapplyPolicy: 'cooldown_days',
       reapplyCooldownDays: 30,
@@ -419,12 +419,12 @@ export const PROMOTION_TEMPLATES: PromotionTemplate[] = [
   {
     id: 'affiliate',
     title: 'Affiliate partners',
-    body: 'Join instantly, share a code. Shoppers take 5% off and the partner earns 10% in SpoolPoints.',
+    body: 'Shoppers get 5% off. The partner earns 10% in SpoolPoints.',
     icon: 'megaphone',
     purpose: 'affiliate',
     prefill: {
       key: 'affiliate',
-      name: 'Affiliate programme',
+      name: 'Affiliate partners',
       description: 'Join instantly, share your code. Shoppers who buy with it take 5% off and you earn 10% of the goods total in SpoolPoints.',
       joinMode: 'auto',
       reapplyPolicy: 'free',
@@ -441,8 +441,8 @@ export const PROMOTION_TEMPLATES: PromotionTemplate[] = [
   },
   {
     id: 'campaign',
-    title: 'Seasonal campaign',
-    body: 'A limited window with a usage cap — a sale, a launch, a fair. Discount only, no reward.',
+    title: 'Sale or campaign',
+    body: 'A discount for a sale, a launch or a holiday.',
     icon: 'ticket',
     purpose: 'campaign',
     prefill: {
@@ -462,7 +462,7 @@ export const PROMOTION_TEMPLATES: PromotionTemplate[] = [
   {
     id: 'wholesale',
     title: 'Cash-back partner',
-    body: 'A referrer earns money per delivered order instead of points. Nothing off for the buyer.',
+    body: 'The partner earns cash on each delivered order. No discount for the shopper.',
     icon: 'sparkles',
     purpose: 'affiliate',
     prefill: {
@@ -490,7 +490,7 @@ export function blankDraft(): PromotionTemplate['prefill'] {
     key: '',
     name: '',
     description: '',
-    joinMode: 'apply',
+    joinMode: 'staff',
     reapplyPolicy: 'free',
     reapplyCooldownDays: null,
     attributionMode: 'code',

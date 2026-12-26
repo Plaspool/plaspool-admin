@@ -180,6 +180,10 @@ a:hover {
   padding: var(--s4);
 }
 
+.card__head + .card__body {
+  padding-top: 0;
+}
+
 /* ── text helpers ───────────────────────────────────────────────────────── */
 .muted {
   color: var(--ink-sub);

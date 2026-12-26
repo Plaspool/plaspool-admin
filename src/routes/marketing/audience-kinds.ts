@@ -30,37 +30,22 @@ import type { AudienceKind } from '../../data/api-marketing';
  * a filename that carries a banned word cannot be used to cite itself.
  */
 export const KIND_COPY: Record<AudienceKind, { label: string; help: string }> = {
-  everyone: {
-    label: 'Everyone',
-    help: 'Every visitor, signed in or not. The same as aiming at nothing, and reads clearer in a list.',
-  },
-  signed_in: {
-    label: 'Signed in',
-    help: 'Only visitors whose session resolves to a shop account. A guest browsing is not in it.',
-  },
+  everyone: { label: 'Everyone', help: 'Every visitor, signed in or not.' },
+  signed_in: { label: 'Signed in', help: 'Customers who are signed in.' },
   signed_in_not_educator: {
     label: 'Signed in, not an educator',
-    help: 'Signed in, and NOT yet marked as an educator. This is the offer-everybody-sees-but-them bucket: nobody is marked yet, so today it is every signed-in customer.',
+    help: 'Signed-in customers who are not approved educators.',
   },
-  subscribed: {
-    label: 'Subscribed to email',
-    help: 'Anyone holding a live newsletter subscription. The check needs an address to look up, so an account with none is not in it.',
-  },
+  subscribed: { label: 'Newsletter subscribers', help: 'People who get your newsletter.' },
   not_subscribed: {
     label: 'Not subscribed',
-    help: 'The opposite half, and the one that surprises people: a visitor with no address on file is NOT here either, because there is nothing to check. Signed in, no subscription, is the row this catches.',
+    help: 'People whose email we know but who do not get your newsletter.',
   },
-  has_basket: {
-    label: 'Has an open basket',
-    help: 'Anyone with a basket that is still open and holds at least one line — by account, or by an email already typed into one. Empty baskets do not count.',
-  },
-  has_ordered: {
-    label: 'Has ordered before',
-    help: 'Anyone with at least one paid, fulfilled or partially refunded order — matched by account, or by an address that already appears on one, so a guest who has bought before is in it.',
-  },
+  has_basket: { label: 'Has items in the basket', help: 'People with something in their basket now.' },
+  has_ordered: { label: 'Has bought before', help: 'People with at least one paid order, guests included.' },
   has_basket_not_ordered: {
     label: 'Basket, never bought',
-    help: 'An open basket holding at least one line AND no paid order yet — the cart-abandonment bucket. Not the same people as “Has an open basket”: a returning customer with something in their basket is in that one and not this one.',
+    help: 'People with something in their basket who have never bought.',
   },
 };
 

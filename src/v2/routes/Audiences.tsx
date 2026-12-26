@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, Users } from 'lucide-react';
+import { MoreHorizontal, Plus, Users } from 'lucide-react';
 import {
   marketingApi,
   type Audience,
@@ -7,28 +7,14 @@ import {
 } from '../../data/api-marketing';
 import { ApiError } from '../../data/errors';
 import { KIND_COPY, KIND_OPTIONS } from '../../routes/marketing/audience-kinds';
-import { humanise, shortDate } from '../lib/format';
+import { shortDate } from '../lib/format';
 import { PageHeader } from '../ui/Page';
-import { Badge, Banner, Button, EmptyState } from '../ui/primitives';
+import { Banner, Button, EmptyState } from '../ui/primitives';
 import { DataTable, IdCell, type Column } from '../ui/DataTable';
 import { SelectField, TextArea, TextField } from '../ui/Field';
 import { MenuItem, MenuSeparator, Menu } from '../ui/Menu';
 import { Modal } from '../ui/Modal';
 import { useToast } from '../ui/Toast';
-
-/**
- * AUDIENCES — `/content/audiences`. The saved buckets a popup can be aimed at.
- *
- * A bucket is a RULE, and the named addresses are a handful added on top of it.
- * `memberCount` counts only the named ones, so a rule bucket that reaches every
- * signed-in customer reads `0` here. That is the one thing on this screen an
- * operator can get wrong and then aim a campaign at nobody, so every surface
- * that shows the number says which half it is.
- *
- * THE EDITOR LOADS THE LIST, NOT THE ROW. `listAudiences` omits `members` — a
- * list carrying every address in every bucket is a customer directory handed to
- * a browser — so opening a row fetches that row's detail.
- */
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
@@ -37,6 +23,14 @@ function splitMembers(text: string): string[] {
     .split(/[\s,;]+/)
     .map((line) => line.trim())
     .filter((line) => line !== '');
+}
+
+function usedBy(a: Audience): string {
+  const bits = [
+    a.promotionCount > 0 ? `${a.promotionCount} promotion${a.promotionCount === 1 ? '' : 's'}` : '',
+    a.bannerCount > 0 ? `${a.bannerCount} banner${a.bannerCount === 1 ? '' : 's'}` : '',
+  ].filter(Boolean);
+  return bits.join(', ') || 'Nothing yet';
 }
 
 export default function Audiences() {
@@ -91,7 +85,7 @@ export default function Audiences() {
     } catch (cause) {
       toast.show(
         cause instanceof ApiError && cause.status === 409
-          ? 'Banners still aim at this bucket. Un-aim them first.'
+          ? 'A promotion or banner still uses this audience. Change that first.'
           : cause instanceof Error && cause.message
             ? cause.message
             : 'Something went wrong.',
@@ -105,37 +99,27 @@ export default function Audiences() {
   const columns: Column<Audience>[] = [
     {
       key: 'audience',
-      header: 'Bucket',
+      header: 'Audience',
       primary: true,
       render: (a) => (
         <IdCell
           thumb={<Users aria-hidden="true" />}
           title={a.name}
-          meta={`${KIND_COPY[a.kind].label} — ${KIND_COPY[a.kind].help}`}
+          meta={KIND_COPY[a.kind].help}
         />
       ),
     },
     {
-      key: 'kind',
+      key: 'used',
       mobile: 'keep',
-      header: 'Rule',
-      label: 'Rule',
-      tight: true,
-      render: (a) => <Badge tone="info">{humanise(a.kind)}</Badge>,
+      header: 'Used by',
+      render: (a) => <span className="muted">{usedBy(a)}</span>,
     },
     {
       key: 'named',
-      header: 'Named',
-      label: 'Named',
+      header: 'Emails added',
       numeric: true,
       render: (a) => <span className="num">{a.memberCount}</span>,
-    },
-    {
-      key: 'banners',
-      header: 'Banners',
-      label: 'Banners',
-      numeric: true,
-      render: (a) => <span className="num">{a.bannerCount}</span>,
     },
     {
       key: 'updated',
@@ -155,7 +139,7 @@ export default function Audiences() {
           buttonLabel={`Actions for ${a.name}`}
           label={
             <span className="btn btn--plain btn--icon" style={{ display: 'inline-grid', placeItems: 'center' }}>
-              <Users aria-hidden="true" />
+              <MoreHorizontal aria-hidden="true" />
             </span>
           }
         >
@@ -167,7 +151,7 @@ export default function Audiences() {
                   setEditing(a);
                 }}
               >
-                Edit bucket…
+                Edit
               </MenuItem>
               <MenuSeparator />
               <MenuItem
@@ -191,11 +175,11 @@ export default function Audiences() {
       <PageHeader
         icon={<Users />}
         title="Audiences"
-        subtitle="Saved buckets of shoppers. Only a popup can be aimed at one."
+        subtitle="Groups of customers. Use them for promotions and popups."
         actions={
           <Button tone="primary" size="lg" onClick={() => setEditing('new')}>
             <Plus aria-hidden="true" />
-            Create bucket
+            New audience
           </Button>
         }
       />
@@ -203,7 +187,7 @@ export default function Audiences() {
       {loadError ? (
         <Banner
           tone="critical"
-          title="Couldn’t load buckets"
+          title="Couldn’t load audiences"
           action={<Button onClick={() => void load()}>Retry</Button>}
         >
           {loadError}
@@ -211,21 +195,21 @@ export default function Audiences() {
       ) : null}
 
       <DataTable
-        caption="Audience buckets"
+        caption="Audiences"
         columns={columns}
         rows={shown}
         rowKey={(a) => a.id}
         onRowClick={(a) => setEditing(a)}
         loading={rows === null && !loadError}
-        search={{ value: search, placeholder: 'Filter buckets', onChange: setSearch }}
+        search={{ value: search, placeholder: 'Search audiences', onChange: setSearch }}
         empty={
           <EmptyState
             icon={<Users />}
-            title={search ? 'No buckets match' : 'No buckets yet'}
+            title={search ? 'No audiences match' : 'No audiences yet'}
             body={
               search
                 ? undefined
-                : 'A bucket is a rule — signed in, subscribed, has an open basket — plus any addresses you name on top of it.'
+                : 'An audience is a group, like people who bought before. You can add emails to it too.'
             }
             actions={
               search ? (
@@ -233,7 +217,7 @@ export default function Audiences() {
               ) : (
                 <Button tone="primary" onClick={() => setEditing('new')}>
                   <Plus aria-hidden="true" />
-                  Create bucket
+                  New audience
                 </Button>
               )
             }
@@ -243,7 +227,7 @@ export default function Audiences() {
       />
 
       {editing !== 'closed' ? (
-        <BucketModal
+        <AudienceModal
           audience={editing === 'new' ? null : editing}
           onClose={() => setEditing('closed')}
           onDone={(next) => {
@@ -261,19 +245,18 @@ export default function Audiences() {
             <>
               <Button onClick={() => setRemoving(null)}>Keep it</Button>
               <Button tone="critical" onClick={() => void remove(removing)}>
-                Delete bucket
+                Delete
               </Button>
             </>
           }
         >
           <div className="stack">
             <p>
-              The rule and any addresses named on it go with it. Banners that were aimed at it stay
-              aimed at nothing.
+              This can’t be undone. Your customers are not affected.
             </p>
-            {removing.bannerCount > 0 ? (
-              <Banner tone="warn" title={`${removing.bannerCount} banner(s) aim at this bucket`}>
-                Delete will be refused until each one is set back to Everyone or archived.
+            {removing.bannerCount + removing.promotionCount > 0 ? (
+              <Banner tone="warn" title={`Used by ${usedBy(removing)}`}>
+                Pick another audience there first.
               </Banner>
             ) : null}
           </div>
@@ -283,7 +266,7 @@ export default function Audiences() {
   );
 }
 
-function BucketModal({
+function AudienceModal({
   audience,
   onClose,
   onDone,
@@ -315,7 +298,7 @@ function BucketModal({
       })
       .catch((cause: unknown) => {
         if (stale) return;
-        setLoadError(cause instanceof Error && cause.message ? cause.message : 'The bucket didn’t load.');
+        setLoadError(cause instanceof Error && cause.message ? cause.message : 'The audience didn’t load.');
       });
     return () => {
       stale = true;
@@ -329,19 +312,19 @@ function BucketModal({
     setError(null);
     const trimmed = name.trim();
     if (trimmed === '') {
-      setError('Give the bucket a name.');
+      setError('Give the audience a name.');
       return;
     }
     if (trimmed.length > 120) {
-      setError('A bucket name is at most 120 characters.');
+      setError('Keep the name under 120 characters.');
       return;
     }
     if (listed.length > 500) {
-      setError('Five hundred addresses is the most one bucket holds.');
+      setError('You can add 500 emails at most.');
       return;
     }
     if (suspects.length > 0) {
-      setError(`These lines aren’t email addresses: ${suspects.slice(0, 3).join(', ')}`);
+      setError(`These are not emails: ${suspects.slice(0, 3).join(', ')}`);
       return;
     }
 
@@ -373,25 +356,25 @@ function BucketModal({
 
   return (
     <Modal
-      title={creating ? 'Create bucket' : `Edit “${audience.name}”`}
+      title={creating ? 'New audience' : `Edit “${audience.name}”`}
       onClose={onClose}
       wide
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button tone="primary" busy={busy} onClick={() => void commit()}>
-            {creating ? 'Create bucket' : 'Save bucket'}
+            {creating ? 'New audience' : 'Save'}
           </Button>
         </>
       }
     >
       <div className="stack">
-        {loadError ? <Banner tone="critical" title="Couldn’t load this bucket">{loadError}</Banner> : null}
+        {loadError ? <Banner tone="critical" title="Couldn’t load this audience">{loadError}</Banner> : null}
         <TextField
           label="Name"
           value={name}
           maxLength={120}
-          placeholder="Educators — not yet verified"
+          placeholder="Repeat customers"
           autoFocus
           onChange={(e) => setName(e.target.value)}
         />
@@ -404,11 +387,11 @@ function BucketModal({
         </SelectField>
         <span className="field__hint">{KIND_COPY[kind].help}</span>
         <TextArea
-          label="Named addresses"
+          label="Also include these emails (optional)"
           rows={5}
           value={members}
           spellCheck={false}
-          hint={`One per line, added on top of the rule. ${listed.length} entered, 500 is the most.`}
+          hint={listed.length > 0 ? `${listed.length} of 500` : 'One per line.'}
           onChange={(e) => setMembers((e.target as HTMLTextAreaElement).value)}
         />
         {error ? (
