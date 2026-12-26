@@ -93,7 +93,7 @@ function Assistant({ area }: { area: RefObject<HTMLDivElement | null> }) {
               else show();
             }}
           >
-            <Loopy size={26} busy={assistant.busy} />
+            <Loopy size={32} busy={assistant.busy} />
             <input
               value={draft.text}
               maxLength={QUESTION_MAX}
