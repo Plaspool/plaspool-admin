@@ -631,6 +631,13 @@
                         "when":  1798382400000,
                         "tag":  "1520_promotion_letters",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  90,
+                        "version":  "7",
+                        "when":  1798468800000,
+                        "tag":  "1540_promotion_choice",
+                        "breakpoints":  true
                     }
                 ]
 }

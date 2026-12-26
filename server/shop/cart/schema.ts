@@ -128,6 +128,18 @@ export const shopCarts = pgTable(
     discountCode: text('discount_code'),
     /** { "<addOnId>": "accepted" | "declined" } (migration 0940). NULL = nothing answered. */
     addOnChoices: jsonb('add_on_choices').$type<Record<string, 'accepted' | 'declined'>>(),
+    /**
+     * WHICH AUTOMATIC OFFER the shopper wants (migration 1540).
+     *
+     * THREE STATES AND NOT TWO. NULL means never asked, so the shop gives them its
+     * best; `'none'` means asked and declined. Collapsing them would let a reprice
+     * hand a refused discount back to the person who refused it.
+     *
+     * Read by `priceCart`, written by `PUT /checkout/promotion`, and deliberately
+     * NOT frozen onto the order — `frozen_totals.promotion` already names whichever
+     * programme was actually charged.
+     */
+    promotionChoice: text('promotion_choice'),
     createdAt: epochMs('created_at').notNull(),
     updatedAt: epochMs('updated_at').notNull(),
     expiresAt: epochMs('expires_at').notNull(),
@@ -149,6 +161,12 @@ export const shopCarts = pgTable(
           OR (${t.redemptionPoints} > 0 AND ${t.redemptionEmail} <> '')`,
     ),
     check('shop_carts_currency_ck', sql`${t.currency} ~ '^[A-Z]{3}$'`),
+    check(
+      'shop_carts_promotion_choice_ck',
+      sql`${t.promotionChoice} IS NULL
+          OR ${t.promotionChoice} = 'none'
+          OR (${t.promotionChoice} <> '' AND ${t.promotionChoice} ~ '^prm_')`,
+    ),
     check(
       'shop_carts_frozen_ck',
       sql`(${t.frozenTotals} IS NULL AND ${t.frozenLines} IS NULL AND ${t.frozenAt} IS NULL)
