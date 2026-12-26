@@ -4,30 +4,110 @@
   z-index: 100;
   pointer-events: none;
 }
+@property --spot-turn {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
 .spot__hole {
   position: absolute;
   border-radius: var(--r-lg);
-  box-shadow: 0 0 0 2px var(--accent), 0 0 0 200vmax rgb(26 26 26 / 0.45);
+  box-shadow: 0 0 0 200vmax rgb(16 13 38 / 0.5);
+  animation: spot-in 320ms var(--ease-out);
 }
+/* The ring: a band of light going round, cut out of a turning gradient. */
+.spot__hole::before {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  padding: 4px;
+  border-radius: calc(var(--r-lg) + 4px);
+  background: conic-gradient(from var(--spot-turn), #1f1a5c, #3a2fb0 18%, #8f7bff 32%, #d9d0ff 38%, #6a55f0 46%, #2a2180 62%, #1f1a5c 78%, #5a45d6 90%, #1f1a5c);
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  animation: spot-turn 2.4s linear infinite;
+}
+.spot__hole::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border: 2px solid #8f7bff;
+  border-radius: calc(var(--r-lg) + 4px);
+  animation: spot-ping 1.8s var(--ease-out) infinite;
+}
+@keyframes spot-turn { to { --spot-turn: 360deg; } }
+@keyframes spot-ping { from { opacity: 0.8; transform: none; } 70%, to { opacity: 0; inset: -14px; } }
+@keyframes spot-in { from { opacity: 0; transform: scale(1.08); } }
+.spot__pointer {
+  position: absolute;
+  z-index: 1;
+  top: calc(50% - 2px);
+  left: calc(100% - 6px);
+  fill: #4a3bd0;
+  stroke: #fff;
+  stroke-width: 1.75;
+  animation: spot-tap 1.2s var(--ease) infinite;
+}
+.spot__pointer.is-left { left: auto; right: calc(100% - 6px); scale: -1 1; }
+@keyframes spot-tap { 0%, 100% { transform: translate(5px, 5px); } 45%, 60% { transform: none; } }
+
 .spot__card {
   position: absolute;
   display: grid;
   gap: var(--s2);
-  padding: var(--s4);
-  border-radius: var(--r-lg);
-  background: var(--surface);
-  box-shadow: var(--shadow-float);
+  padding: var(--s3) var(--s3) var(--s4) var(--s4);
+  border-radius: 1rem;
+  background: linear-gradient(#352c8a, #282069);
+  color: #fff;
+  box-shadow: 0 -2px 0 0 #171142 inset, 0 0 0 1px #171142 inset, 0 1px 0 1.5px rgb(255 255 255 / 0.2) inset;
   pointer-events: auto;
 }
-.spot__count {
-  color: var(--ink-sub);
-  font-size: var(--t-sm);
+.spot__card::before {
+  position: absolute;
+  left: var(--at);
+  width: 0.9rem;
+  height: 0.9rem;
+  border-radius: 3px;
+  transform: translateX(-50%) rotate(45deg);
 }
+.spot__card.has-top::before { content: ''; top: -0.35rem; background: #352c8a; }
+.spot__card.has-bottom::before { content: ''; bottom: -0.35rem; background: #171142; }
+.spot__head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #cfc8ff;
+  font-size: var(--t-sm);
+  font-weight: var(--w-medium);
+}
+.spot__stop {
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-full);
+  background: none;
+  color: #cfc8ff;
+  cursor: pointer;
+}
+.spot__stop:hover, .spot__quiet:hover { background: rgb(255 255 255 / 0.12); color: #fff; }
+.spot__card button:focus-visible { outline: 2px solid #fff; outline-offset: 1px; box-shadow: none; }
+.spot__say { display: grid; gap: 2px; padding-right: var(--s1); animation: spot-say 240ms var(--ease-out); }
+@keyframes spot-say { from { opacity: 0; transform: translateY(4px); } }
 .spot__title {
-  font-size: var(--t-xl);
+  color: #fff;
+  font-size: var(--t-lg);
   font-weight: var(--w-semi);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 .spot__body {
+  color: #dcd7ff;
+  font-size: var(--t-md);
+  line-height: 1.45;
   overflow-wrap: anywhere;
 }
 .spot__value {
@@ -35,16 +115,18 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--s2);
-  padding: var(--s2) var(--s3);
-  border: 1px solid var(--accent-line);
+  margin-right: var(--s1);
+  padding: 6px var(--s3);
+  border: 1px dashed rgb(255 255 255 / 0.45);
   border-radius: var(--r-md);
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: rgb(255 255 255 / 0.1);
+  color: #fff;
   font-family: var(--font-mono);
   text-align: left;
   overflow-wrap: anywhere;
   cursor: pointer;
 }
+.spot__value:hover { background: rgb(255 255 255 / 0.18); }
 .spot__value svg {
   flex: none;
   width: 1rem;
@@ -52,12 +134,29 @@
 }
 .spot__foot {
   display: flex;
-  justify-content: flex-end;
-  gap: var(--s2);
+  align-items: center;
+  gap: 2px;
+  min-height: 2rem;
+  margin-right: var(--s1);
 }
-.spot__foot > :first-child {
-  margin-right: auto;
+.spot__foot > :last-child { margin-left: auto; }
+.spot__cue { color: #cfc8ff; font-size: var(--t-sm); }
+.spot__quiet, .spot__next {
+  padding: 5px var(--s3) 6px;
+  border: 0;
+  border-radius: var(--r-md);
+  background: none;
+  color: #dcd7ff;
+  font: inherit;
+  font-size: var(--t-md);
+  font-weight: var(--w-medium);
+  cursor: pointer;
 }
+.spot__quiet:first-child { margin-left: calc(var(--s3) * -1); }
+.spot__next { background: linear-gradient(#fff, #f1efff); color: #282069; box-shadow: 0 -2px 0 0 #b9b2e6 inset; }
+.spot__next:active { transform: translateY(1px); }
+.spot__bar { position: absolute; right: 1rem; bottom: 7px; left: 1rem; height: 3px; border-radius: 2px; background: rgb(255 255 255 / 0.16); overflow: hidden; }
+.spot__bar i { display: block; height: 100%; border-radius: inherit; background: #a99bff; transition: width 320ms var(--ease-out); }
 .mcp__apps {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));

@@ -1,18 +1,26 @@
 import { createContext, useContext, useMemo } from 'react';
-import { Footprints } from 'lucide-react';
+import { Check, Footprints } from 'lucide-react';
 import type { AssistantBlock, DaysBlock, DonutBlock, LoopyGuide } from '../../../shared/assistant';
+import { useGuideDone } from '../shell/guides-done';
 import { EChart } from '../ui/EChart';
 import { BarList, cssColour, dayAxes, dayLabel, esc, naira, plural, tooltipRow } from '../ui/analytics';
 
 const STEPS_LISTED = 6;
 
 /** Starts a guide on the page, and gets the panel out of its way where the two would overlap. */
-export const StartGuide = createContext<(guide: LoopyGuide) => void>(() => undefined);
+export const StartGuide = createContext<(id: string, guide: LoopyGuide) => void>(() => undefined);
 
-function ShowMe({ guide }: { guide: LoopyGuide }) {
+function ShowMe({ id, guide }: { id: string; guide: LoopyGuide }) {
   const start = useContext(StartGuide);
+  if (useGuideDone(id)) {
+    return (
+      <button type="button" className="lp-show is-done" disabled>
+        <Check size={15} aria-hidden="true" /> Done
+      </button>
+    );
+  }
   return (
-    <button type="button" className="lp-show" onClick={() => start(guide)}>
+    <button type="button" className="lp-show" onClick={() => start(id, guide)}>
       <Footprints size={15} aria-hidden="true" /> Show me
     </button>
   );
@@ -92,7 +100,7 @@ function Donut({ block }: { block: DonutBlock }) {
   );
 }
 
-function Body({ block }: { block: AssistantBlock }) {
+function Body({ id, block }: { id: string; block: AssistantBlock }) {
   switch (block.kind) {
     case 'days':
       return <Days block={block} />;
@@ -137,7 +145,7 @@ function Body({ block }: { block: AssistantBlock }) {
               ))}
             </ol>
           ) : null}
-          <ShowMe guide={block.guide} />
+          <ShowMe id={id} guide={block.guide} />
           <span className="lp-guide__promise">{plural(block.guide.steps.length, 'step')}. You make the change yourself.</span>
         </div>
       );
@@ -150,7 +158,7 @@ function Body({ block }: { block: AssistantBlock }) {
                 <strong>{r.title}</strong>
                 {r.detail}
               </span>
-              {r.guide ? <ShowMe guide={r.guide} /> : null}
+              {r.guide ? <ShowMe id={`${id}:${r.title}`} guide={r.guide} /> : null}
             </li>
           ))}
         </ul>
@@ -172,12 +180,12 @@ function Body({ block }: { block: AssistantBlock }) {
   }
 }
 
-export function Block({ block }: { block: AssistantBlock }) {
+export function Block({ id, block }: { id: string; block: AssistantBlock }) {
   return (
     <section className="lp-block">
       <h3>{block.title}</h3>
       {block.period ? <p className="lp-block__period">{block.period}</p> : null}
-      <Body block={block} />
+      <Body id={id} block={block} />
       {block.note ? <p className="lp-block__note">{block.note}</p> : null}
     </section>
   );

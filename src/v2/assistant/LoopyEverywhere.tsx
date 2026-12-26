@@ -43,10 +43,10 @@ export function LoopyEverywhere() {
     if (window.matchMedia(COVERS).matches) setOpen(false);
   }, [pathname]);
 
-  const guide = useCallback((steps: LoopyGuide) => {
+  const guide = useCallback((id: string, steps: LoopyGuide) => {
     setWide(false);
     if (window.matchMedia(COVERS).matches) setOpen(false);
-    startGuide({ id: steps.title, ...steps });
+    startGuide({ id, ...steps });
   }, []);
 
   if (!assistant.usage?.enabled) return null;
