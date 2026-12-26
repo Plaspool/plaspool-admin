@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { ArrowLeft, ArrowUp, Check, Copy, History, Maximize2, Minimize2, SquarePen, ThumbsDown, ThumbsUp, Trash2, X } from 'lucide-react';
-import { ASSISTANT_NAME, QUESTIONS_PER_CHAT, QUESTION_MAX, type AssistantChat, type AssistantMessage } from '../../../shared/assistant';
+import { ASSISTANT_NAME, QUESTIONS_PER_CHAT, QUESTION_MAX, type AssistantBlock, type AssistantChat, type AssistantMessage } from '../../../shared/assistant';
 import { assistantApi } from '../../data/api-assistant';
 import { Answer } from './Answer';
 import { Block } from './blocks';
@@ -178,7 +178,7 @@ function Composer({
     el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
   }, [draft.text, input]);
   const blocked = assistant.full || assistant.spent;
-  const hint = assistant.spent ? 'Today’s questions are used up' : assistant.full ? 'This chat is full. Start a new one' : `Ask ${ASSISTANT_NAME} about your sales`;
+  const hint = assistant.spent ? 'Today’s questions are used up' : assistant.full ? 'This chat is full. Start a new one' : `Ask ${ASSISTANT_NAME}`;
   return (
     <form
       className="lp-composer"
@@ -204,7 +204,7 @@ function Composer({
         }}
       />
       <div className="lp-composer__foot">
-        <Loopy size={24} busy={assistant.busy} />
+        <Loopy size={22} busy={assistant.busy} />
         <Limits assistant={assistant} />
         <button type="submit" className="lp-send" aria-label="Send" disabled={blocked || assistant.busy || (!draft.text.trim() && !draft.quote)}>
           <ArrowUp size={16} aria-hidden="true" />
@@ -214,11 +214,47 @@ function Composer({
   );
 }
 
+function Status({ text }: { text: string }) {
+  return (
+    <div className="lp-bubble lp-status">
+      <Loopy size={20} busy />
+      <span key={text}>{text}</span>
+    </div>
+  );
+}
+
+function Reply({ message, status, blocks, fresh, onRate }: {
+  message: AssistantMessage | null;
+  status: string | null;
+  blocks: AssistantBlock[];
+  fresh: boolean;
+  onRate: Assistant['rate'];
+}) {
+  return (
+    <div className="lp-reply">
+      {message ? (
+        <div className="lp-bubble">
+          <Answer text={message.text} fresh={fresh} />
+          {message.checked ? null : <p className="lp-warn">One figure here could not be matched to your data. Check it before you use it.</p>}
+        </div>
+      ) : status ? (
+        <Status text={status} />
+      ) : null}
+      {blocks.map((block, i) => (
+        <Block key={i} block={block} />
+      ))}
+      {message ? <Actions message={message} onRate={onRate} /> : null}
+    </div>
+  );
+}
+
 export function Panel({
   assistant,
   draft,
   setDraft,
   input,
+  wide,
+  onWide,
   onSend,
   onAsk,
   onClose,
@@ -227,18 +263,22 @@ export function Panel({
   draft: Draft;
   setDraft: (draft: Draft) => void;
   input: RefObject<HTMLTextAreaElement | null>;
+  wide: boolean;
+  onWide: () => void;
   onSend: () => void;
   onAsk: (question: string) => void;
   onClose: () => void;
 }) {
   const [view, setView] = useState<'chat' | 'recents'>('chat');
-  const [wide, setWide] = useState(false);
   const log = useRef<HTMLDivElement>(null);
   const { messages, status, blocks, error, freshId, chat } = assistant;
 
+  /* The newest question stays at the top of the view, with its answer growing below it. */
   useEffect(() => {
-    log.current?.scrollTo({ top: log.current.scrollHeight, behavior: 'smooth' });
-  }, [messages, status, blocks, error]);
+    const mine = log.current?.querySelectorAll<HTMLElement>('.lp-mine');
+    const last = mine?.[mine.length - 1];
+    if (last) log.current?.scrollTo({ top: last.offsetTop - 16, behavior: 'smooth' });
+  }, [messages, error]);
 
   const fresh = () => {
     assistant.startNew();
@@ -246,33 +286,32 @@ export function Panel({
     window.setTimeout(() => input.current?.focus());
   };
   const empty = messages.length === 0 && !status && !error;
+  const last = messages[messages.length - 1];
 
   return (
     <aside className={wide ? 'lp-panel is-wide' : 'lp-panel'} aria-label={ASSISTANT_NAME} onKeyDown={(event) => event.key === 'Escape' && onClose()}>
       <header className="lp-head">
         {view === 'recents' ? (
-          <>
-            <button type="button" className="lp-icon" aria-label="Back to chat" onClick={() => setView('chat')}>
-              <ArrowLeft size={17} aria-hidden="true" />
-            </button>
-            <strong>Your chats</strong>
-          </>
+          <button type="button" className="lp-round" aria-label="Back to chat" title="Back" onClick={() => setView('chat')}>
+            <ArrowLeft size={16} aria-hidden="true" />
+          </button>
         ) : (
-          <>
-            <button type="button" className="lp-recents" onClick={() => setView('recents')}>
-              <History size={15} aria-hidden="true" /> Recents
-            </button>
-            <strong key={chat?.id ?? 'new'} className="lp-head__title">{chat?.title}</strong>
-          </>
+          <button type="button" className={chat ? 'lp-round' : 'lp-round is-worded'} aria-label="Recent chats" title="Recent chats" onClick={() => setView('recents')}>
+            <History size={16} aria-hidden="true" />
+            {chat ? null : 'Recents'}
+          </button>
         )}
-        <button type="button" className="lp-icon" aria-label="New chat" title="New chat" onClick={fresh}>
-          <SquarePen size={16} aria-hidden="true" />
+        <strong key={view === 'recents' ? view : (chat?.id ?? 'new')}>{view === 'recents' ? 'Your chats' : chat?.title}</strong>
+        {chat || view === 'recents' ? (
+          <button type="button" className="lp-round" aria-label="New chat" title="New chat" onClick={fresh}>
+            <SquarePen size={15} aria-hidden="true" />
+          </button>
+        ) : null}
+        <button type="button" className="lp-round lp-wide" aria-label={wide ? 'Make smaller' : 'Make bigger'} title={wide ? 'Make smaller' : 'Make bigger'} onClick={onWide}>
+          {wide ? <Minimize2 size={15} aria-hidden="true" /> : <Maximize2 size={15} aria-hidden="true" />}
         </button>
-        <button type="button" className="lp-icon lp-wide" aria-label={wide ? 'Make smaller' : 'Make bigger'} onClick={() => setWide((v) => !v)}>
-          {wide ? <Minimize2 size={16} aria-hidden="true" /> : <Maximize2 size={16} aria-hidden="true" />}
-        </button>
-        <button type="button" className="lp-icon" aria-label="Close" onClick={onClose}>
-          <X size={17} aria-hidden="true" />
+        <button type="button" className="lp-round" aria-label="Close" title="Close" onClick={onClose}>
+          <X size={16} aria-hidden="true" />
         </button>
       </header>
 
@@ -291,7 +330,7 @@ export function Panel({
           <div className="lp-log" ref={log} role="log" aria-live="polite">
             {empty ? (
               <div className="lp-hello">
-                <Loopy size={72} />
+                <Loopy size={64} busy={chat !== null} />
                 <h2>{chat ? 'Opening your chat' : 'What would you like to know?'}</h2>
                 {chat ? null : (
                   <div className="lp-starters">
@@ -303,38 +342,25 @@ export function Panel({
                   </div>
                 )}
               </div>
-            ) : null}
-            {messages.map((m) =>
-              m.role === 'user' ? (
-                <div key={m.id} className="lp-mine">
-                  {m.quote ? <QuoteChip text={m.quote} /> : null}
-                  <p>{m.text}</p>
-                </div>
-              ) : (
-                <div key={m.id} className="lp-reply">
-                  {m.blocks.map((b, i) => (
-                    <Block key={i} block={b} />
-                  ))}
-                  <Answer text={m.text} fresh={m.id === freshId} />
-                  {m.checked ? null : <p className="lp-warn">One figure above could not be matched to your data. Check it before you use it.</p>}
-                  <Actions message={m} onRate={assistant.rate} />
-                </div>
-              ),
+            ) : (
+              <div className="lp-thread">
+                {messages.flatMap((m, i) => {
+                  if (m.role === 'assistant') {
+                    return <Reply key={`re-${messages[i - 1]?.id}`} message={m} status={null} blocks={m.blocks} fresh={m.id === freshId} onRate={assistant.rate} />;
+                  }
+                  const mine = (
+                    <div key={m.id} className="lp-mine">
+                      {m.quote ? <QuoteChip text={m.quote} /> : null}
+                      <p>{m.text}</p>
+                    </div>
+                  );
+                  return m === last && status
+                    ? [mine, <Reply key={`re-${m.id}`} message={null} status={status} blocks={blocks} fresh={false} onRate={assistant.rate} />]
+                    : [mine];
+                })}
+                {error ? <p className="lp-error" role="alert">{error}</p> : null}
+              </div>
             )}
-            {blocks.length > 0 ? (
-              <div className="lp-reply">
-                {blocks.map((b, i) => (
-                  <Block key={i} block={b} />
-                ))}
-              </div>
-            ) : null}
-            {status ? (
-              <div className="lp-status">
-                <Loopy size={26} busy />
-                <span key={status}>{status}</span>
-              </div>
-            ) : null}
-            {error ? <p className="lp-error" role="alert">{error}</p> : null}
           </div>
           <Composer assistant={assistant} draft={draft} setDraft={setDraft} input={input} onSend={onSend} />
           <p className="lp-foot">{ASSISTANT_NAME} can make mistakes. Check important figures.</p>

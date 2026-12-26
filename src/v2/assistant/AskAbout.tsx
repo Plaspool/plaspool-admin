@@ -111,7 +111,7 @@ export function AskAbout({
   return (
     <div className="lp-pill" ref={pill} style={{ left: spot.x, top: spot.y }} role="toolbar" aria-label={`Ask ${ASSISTANT_NAME} about this`}>
       <button type="button" onClick={act(onAsk)}>
-        <Loopy size={18} /> Ask {ASSISTANT_NAME}
+        <Loopy size={17} /> Ask {ASSISTANT_NAME}
       </button>
       <button type="button" onClick={act(onQuote)}>
         <Quote size={14} aria-hidden="true" /> Quote
