@@ -452,8 +452,6 @@ const PatchPromotionBody = z
 
 // --------------------------------------------------------------------- routes
 
-const UUID = /^[0-9a-f-]{36}$/i;
-
 routes.get('/promotions', auth, async (c) => {
   return c.json({ promotions: await listPromotions(currentDb(c)) });
 });
@@ -531,7 +529,7 @@ routes.put('/promotions/:id/posts/:ref', staff, async (c) => {
     z.object({ endsAt: z.number().int().min(0).max(8_640_000_000_000_000).nullable() }).strict(),
   );
   if (!SHOP_POSTS.some((post) => post.slug === ref)) {
-    const post = UUID.test(ref) ? await getPost(db, ref) : null;
+    const post = await getPost(db, ref);
     if (!post) throw new BadRequestError('post');
     assertAuthorized(post, currentUser(c), 'write');
   }
