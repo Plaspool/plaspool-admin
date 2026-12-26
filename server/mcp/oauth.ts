@@ -333,16 +333,49 @@ export function createOAuthRoutes(): Hono<AppEnv> {
   return app;
 }
 
+async function listConnections(c: Context<AppEnv>, audience: Audience, subjectId: string) {
+  const res = await currentDb(c).execute(sql`
+    SELECT k.id, k.name, MIN(t.created_at) AS connected_at
+      FROM mcp_tokens t JOIN mcp_clients k ON k.id = t.client_id
+     WHERE t.audience = ${audience} AND t.subject_id = ${subjectId} AND t.refresh_expires_at > ${Date.now()}
+     GROUP BY k.id, k.name ORDER BY connected_at DESC`);
+  const connections = res.rows.map((row) => ({
+    clientId: String(row.id),
+    name: String(row.name),
+    connectedAt: Number(row.connected_at),
+  }));
+  return c.json({ connections });
+}
+
+async function disconnect(c: Context<AppEnv>, audience: Audience, subjectId: string) {
+  const clientId = c.req.param('clientId') ?? '';
+  /* Unspent codes go too, or one could be exchanged just after the disconnect. */
+  await currentDb(c).execute(sql`
+    WITH codes AS (DELETE FROM mcp_codes WHERE client_id = ${clientId} AND subject_id = ${subjectId})
+    DELETE FROM mcp_tokens
+     WHERE client_id = ${clientId} AND audience = ${audience} AND subject_id = ${subjectId}`);
+  return c.body(null, 204);
+}
+
+async function shopperId(c: Context<AppEnv>): Promise<string> {
+  const customer = await resolveShopCustomer(c);
+  if (!customer) throw new UnauthenticatedError();
+  return customer.id;
+}
+
 /** Mounted below `originGuard` and the session: consent is a signed-in person on our own page. */
 export function createConsentRoutes(): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
   app.post('/mcp-consent/admin', requireAuth(), (c) => approve(c, 'admin', currentUser(c).id));
-  app.use('/shop/mcp-consent', shopCors<AppEnv>());
-  app.options('/shop/mcp-consent', (c) => shopPreflight(c as unknown as Context<ShopEnv>));
-  app.post('/shop/mcp-consent', async (c) => {
-    const customer = await resolveShopCustomer(c);
-    if (!customer) throw new UnauthenticatedError();
-    return approve(c, 'shop', customer.id);
-  });
+  app.get('/mcp-connections/admin', requireAuth(), (c) => listConnections(c, 'admin', currentUser(c).id));
+  app.delete('/mcp-connections/admin/:clientId', requireAuth(), (c) => disconnect(c, 'admin', currentUser(c).id));
+
+  for (const path of ['/shop/mcp-consent', '/shop/mcp-connections', '/shop/mcp-connections/:clientId']) {
+    app.use(path, shopCors<AppEnv>());
+    app.options(path, (c) => shopPreflight(c as unknown as Context<ShopEnv>));
+  }
+  app.post('/shop/mcp-consent', async (c) => approve(c, 'shop', await shopperId(c)));
+  app.get('/shop/mcp-connections', async (c) => listConnections(c, 'shop', await shopperId(c)));
+  app.delete('/shop/mcp-connections/:clientId', async (c) => disconnect(c, 'shop', await shopperId(c)));
   return app;
 }

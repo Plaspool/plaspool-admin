@@ -21,6 +21,7 @@ import Home from './routes/Home';
 import Orders from './routes/Orders';
 import OrderDetail from './routes/OrderDetail';
 import { PrintDetail, Prints } from './routes/Prints';
+import SettingsAssistant from './routes/SettingsAssistant';
 import Connect from './routes/Connect';
 import OrderManual from './routes/OrderManual';
 import Products from './routes/Products';
@@ -269,6 +270,7 @@ const router = createHashRouter([
 
       /* ── settings ────────────────────────────────────────────────────── */
       { path: '/settings', element: <Settings /> },
+      { path: '/settings/assistant', element: <SettingsAssistant /> },
       { path: '/settings/payments', element: <SettingsPayments /> },
       { path: '/settings/notifications', element: <SettingsNotifications /> },
       { path: '/settings/shipping', element: <SettingsShipping /> },

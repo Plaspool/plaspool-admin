@@ -10,6 +10,7 @@ import {
   PenLine,
   Send,
   Settings as SettingsIcon,
+  Sparkles,
   Truck,
   Users,
 } from 'lucide-react';
@@ -39,6 +40,12 @@ interface SettingsDoor {
 }
 
 const DOORS: SettingsDoor[] = [
+  {
+    to: '/settings/assistant',
+    icon: <Sparkles />,
+    title: 'AI assistant',
+    body: 'Connect Claude, ChatGPT or another assistant and run the store by asking.',
+  },
   {
     to: '/settings/payments',
     icon: <CreditCard />,

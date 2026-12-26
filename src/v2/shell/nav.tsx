@@ -131,6 +131,7 @@ export const NAV_FOOT: NavEntry[] = [
     label: 'Settings',
     icon: <Settings />,
     children: [
+      { to: '/settings/assistant', label: 'AI assistant' },
       { to: '/settings/shipping', label: 'Shipping' },
       { to: '/settings/delivery-courier', label: 'Delivery courier' },
       { to: '/settings/mystery-box', label: 'Mystery box' },

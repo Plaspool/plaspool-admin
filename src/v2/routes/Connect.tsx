@@ -58,7 +58,7 @@ export default function Connect() {
         <Card title={`Let ${client.data.name} use this admin as you?`}>
           <p>It can read the store, edit product wording and move print jobs along.</p>
           <p>It can’t refund, change prices or create discounts. For those it gives you a guided link.</p>
-          <p className="muted">Returns to {returnsTo}. Only allow this if you just started it.</p>
+          <p className="muted">Returns to {returnsTo}. Only allow this if you just started it. You can disconnect it in Settings, AI assistant.</p>
           <div className="row">
             <Button tone="primary" size="lg" busy={busy} onClick={() => void answer(true)}>
               Allow
