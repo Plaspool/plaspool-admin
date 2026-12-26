@@ -85,6 +85,7 @@ export function PageHeader({
   backLabel,
   actions,
   menu,
+  menuSpotlight,
 }: {
   icon?: ReactNode;
   title: string;
@@ -103,6 +104,7 @@ export function PageHeader({
   /** The More actions dropdown's contents. Rendered BEFORE `actions`, because
    *  a menu of secondary things belongs left of the primary button. */
   menu?: (close: () => void) => ReactNode;
+  menuSpotlight?: string;
 }) {
   /* ═══ THE TWO-TAP CRUMB (touch only) ═══ On a pointer the chip has a hover
      title, so an icon-only crumb is legible before it is pressed. Touch has
@@ -180,7 +182,7 @@ export function PageHeader({
           {subtitle ? <p className="page__sub">{subtitle}</p> : null}
         </div>
         <div className="page__actions">
-          {menu ? <Menu label="More actions">{menu}</Menu> : null}
+          {menu ? <Menu label="More actions" spotlight={menuSpotlight}>{menu}</Menu> : null}
           {actions}
         </div>
       </div>

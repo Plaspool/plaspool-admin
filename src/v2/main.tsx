@@ -10,6 +10,7 @@ import './styles/shipping.css';
 import './styles/manual-orders.css';
 import './styles/promotions.css';
 import './styles/shell.css';
+import './styles/mcp.css';
 
 import { getSession, initSession, startSessionWatch, subscribe } from '../data/session';
 import { startSplash } from './shell/splash';
@@ -19,6 +20,9 @@ import { Gate } from './shell/Gate';
 import Home from './routes/Home';
 import Orders from './routes/Orders';
 import OrderDetail from './routes/OrderDetail';
+import { PrintDetail, Prints } from './routes/Prints';
+import SettingsAssistant from './routes/SettingsAssistant';
+import Connect from './routes/Connect';
 import OrderManual from './routes/OrderManual';
 import Products from './routes/Products';
 import ProductDetail from './routes/ProductDetail';
@@ -182,6 +186,9 @@ const router = createHashRouter([
       { path: '/orders', element: <Orders /> },
       /* A sale recorded by hand, and the same form to edit one. Listed
          before `:id` for the reason given over `/products/new` below. */
+      { path: '/prints', element: <Prints /> },
+      { path: '/prints/:id', element: <PrintDetail /> },
+      { path: '/connect', element: <Connect /> },
       { path: '/orders/new', element: <OrderManual /> },
       { path: '/orders/:id/edit', element: <OrderManual /> },
       { path: '/orders/:id', element: <OrderDetail /> },
@@ -263,6 +270,7 @@ const router = createHashRouter([
 
       /* ── settings ────────────────────────────────────────────────────── */
       { path: '/settings', element: <Settings /> },
+      { path: '/settings/assistant', element: <SettingsAssistant /> },
       { path: '/settings/payments', element: <SettingsPayments /> },
       { path: '/settings/notifications', element: <SettingsNotifications /> },
       { path: '/settings/shipping', element: <SettingsShipping /> },

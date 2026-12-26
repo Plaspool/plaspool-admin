@@ -111,6 +111,7 @@ export function PricingFields({
         <div style={{ flex: '1 1 14rem' }}>
           <MoneyField
             label="Price"
+            data-spotlight="price-amount"
             currency={currency}
             value={values.price}
             hint={price === null ? 'What customers pay. Needed before this can go on sale.' : 'What customers pay in your shop.'}

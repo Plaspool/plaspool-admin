@@ -59,6 +59,32 @@ export interface PromotionCandidate {
 }
 
 /**
+ * A candidate AS THE SHOPPER SEES IT (migration 1540).
+ *
+ * DERIVED IN THE CART, NEVER BY MARKETING, and that is the reason it is a separate
+ * type rather than extra fields on `PromotionCandidate`. What an offer is worth is a
+ * statement about THIS basket — a 15 % code beats ₦2,000 on a big order and loses on a
+ * small one — and marketing is not allowed to look at a cart. So `priceCart` prices
+ * every candidate through the engine it already has and reports the delta, which means
+ * the number a shopper switches to is the number the same code would really move.
+ *
+ * `savingMinor` is against the UNDISCOUNTED grand total, so it includes the VAT the
+ * discount took out of the base. That is the figure the review step's total actually
+ * drops by, which is the only promise this list is making.
+ */
+export interface PromotionOffer {
+  /** `marketing_promotions.id` — what `PUT /checkout/promotion` takes back. */
+  id: string;
+  key: string;
+  /** The literal, for the line that reads "PROMO-101 · auto applied". */
+  code: string;
+  /** The operator's own wording, render-final: "50% off Filament". */
+  label: string;
+  purpose: PromotionPurpose;
+  savingMinor: number;
+}
+
+/**
  * Why nothing was offered — a TYPED reason for the LOG, not for a shopper.
  *
  * A refusal here is not an error a checkout renders. An unentitled customer simply

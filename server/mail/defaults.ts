@@ -100,6 +100,9 @@ export const SYSTEM_KEYS = [
   'review.invite',
   'review.approved',
   'rewards.credit',
+  /* A campaign letter to everybody a promotion reaches, aimed or granted
+     (migration 1520). */
+  'promotion.offer',
   /* The catalog namespace: staff-facing, not customer-facing — see the
      template for why it still lives beside the rest. */
   'catalog.export',
@@ -980,6 +983,67 @@ const REWARDS_CREDIT: SystemTemplate = {
     rewardsFooterText(),
 };
 
+/* ---------------------------------------------------------------- promotion */
+
+/**
+ * THE CAMPAIGN LETTER, queued by `notify/letters.ts` when an operator presses
+ * send on a programme that has letters switched on (migration 1520).
+ *
+ * ONE TEMPLATE PER PROGRAMME SEND, NOT PER RECIPIENT — the row is rendered per
+ * address at queue time and frozen into `marketing_email_intents`, so the words
+ * a customer receives are the words the programme held the day it went live.
+ *
+ * {{expiry_date}} IS THE PROGRAMME'S OWN `ends_at`, and "as long as this programme
+ * runs" when the programme has no end date: a letter that invented a deadline the shop
+ * never set would be the support ticket this file keeps warning about.
+ */
+const PROMOTION_OFFER: SystemTemplate = {
+  key: 'promotion.offer',
+  name: 'Promotion offer',
+  description: 'Sent to the members and the aimed audience of a promotion, when the operator sends it.',
+  variables: [
+    '{{promotion_name}}',
+    '{{offer_code}}',
+    '{{offer_words}}',
+    '{{expiry_date}}',
+    '{{shop_url}}',
+    '{{letter_note}}',
+    '{{support_email}}',
+  ],
+  subject: '{{promotion_name}}: {{offer_words}}, until {{expiry_date}}',
+  html: shell({
+    title: '{{promotion_name}}',
+    preheader: '{{offer_words}} — use {{offer_code}} before {{expiry_date}}.',
+    body:
+      badge('Open to you') +
+      h1('{{offer_words}}') +
+      p('We have opened <strong>{{promotion_name}}</strong> to you.') +
+      facts(
+        [
+          { label: 'Use code', value: '{{offer_code}}', mono: true },
+          { label: 'Until', value: '{{expiry_date}}', mono: false },
+        ],
+        'accent',
+      ) +
+      p('{{letter_note}}') +
+      button('Shop now', '{{shop_url}}') +
+      small(
+        'The code is applied at checkout and cannot be combined with another '
+        + 'automatic offer. Questions? Write to ' + SUPPORT + '.',
+      ),
+    footer: `Sent by PlaSpool because this offer was opened to you. Questions? Write to ${SUPPORT}.`,
+  }),
+  text:
+    `{{promotion_name}}\n\n` +
+    `  {{offer_words}}\n` +
+    `  Use code: {{offer_code}}\n` +
+    `  Until:    {{expiry_date}}\n\n` +
+    `{{letter_note}}\n\n` +
+    `{{shop_url}}\n\n` +
+    `The code is applied at checkout and cannot be combined with another automatic\n` +
+    `offer. Questions? Write to ${SUPPORT}.\n`,
+};
+
 /* ------------------------------------------------------------------ catalog */
 
 /**
@@ -1051,6 +1115,7 @@ export const DEFAULT_TEMPLATES: Record<SystemKey, SystemTemplate> = {
   'review.invite': REVIEW_INVITE,
   'review.approved': REVIEW_APPROVED,
   'rewards.credit': REWARDS_CREDIT,
+  'promotion.offer': PROMOTION_OFFER,
   'catalog.export': CATALOG_EXPORT,
 };
 

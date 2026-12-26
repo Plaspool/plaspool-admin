@@ -13,6 +13,7 @@ import {
   Truck,
   Users,
 } from 'lucide-react';
+import { McpMark } from '../ui/McpMark';
 import { PageHeader } from '../ui/Page';
 import { Card } from '../ui/Card';
 
@@ -39,6 +40,12 @@ interface SettingsDoor {
 }
 
 const DOORS: SettingsDoor[] = [
+  {
+    to: '/settings/assistant',
+    icon: <McpMark />,
+    title: 'AI assistant',
+    body: 'Ask about orders and stock from Claude, ChatGPT and more.',
+  },
   {
     to: '/settings/payments',
     icon: <CreditCard />,

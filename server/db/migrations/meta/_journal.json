@@ -617,6 +617,34 @@
                         "when":  1798209600000,
                         "tag":  "1480_discount_scope",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  88,
+                        "version":  "7",
+                        "when":  1798296000000,
+                        "tag":  "1500_promotion_audience",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  89,
+                        "version":  "7",
+                        "when":  1798382400000,
+                        "tag":  "1520_promotion_letters",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  90,
+                        "version":  "7",
+                        "when":  1798468800000,
+                        "tag":  "1540_promotion_choice",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  91,
+                        "version":  "7",
+                        "when":  1798555200000,
+                        "tag":  "1560_mcp_and_prints",
+                        "breakpoints":  true
                     }
                 ]
 }

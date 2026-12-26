@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { CircleAlert, CornerDownRight, LogOut, Menu as MenuIcon, Search } from 'lucide-react';
+import { McpMark } from '../ui/McpMark';
 import { NAV, NAV_FOOT, type NavEntry } from './nav';
 import { Menu, MenuItem, MenuSeparator } from '../ui/Menu';
 import { adoptUser, getSession, logout } from '../../data/session';
@@ -11,6 +12,7 @@ import { AlertsBell } from './Alerts';
 import { EraSwitch } from './EraSwitch';
 import { InstallButton } from './InstallButton';
 import { Palette } from './Palette';
+import { Spotlight } from './Spotlight';
 import { useSettings } from '../../data/settings';
 
 /**
@@ -166,6 +168,7 @@ function HandoverPrompt() {
 }
 
 export function Shell({ storeName, userName }: { storeName: string; userName: string }) {
+  const navigate = useNavigate();
   const { pathname } = useLocation();
   /* The era the screens below are drawn from. Read here so the outlet can be
      keyed on it — see the `key` on `<Outlet>` — while `EraSwitch` holds the same
@@ -300,6 +303,15 @@ export function Shell({ storeName, userName }: { storeName: string; userName: st
                 </div>
                 <MenuSeparator />
                 <MenuItem
+                  icon={<McpMark />}
+                  onSelect={() => {
+                    close();
+                    navigate('/settings/assistant');
+                  }}
+                >
+                  AI assistant
+                </MenuItem>
+                <MenuItem
                   icon={<LogOut aria-hidden="true" />}
                   onSelect={() => {
                     close();
@@ -375,6 +387,7 @@ export function Shell({ storeName, userName }: { storeName: string; userName: st
         </main>
       </div>
 
+      <Spotlight />
       <Palette open={searchOpen} onClose={() => setSearchOpen(false)} />
     </div>
   );

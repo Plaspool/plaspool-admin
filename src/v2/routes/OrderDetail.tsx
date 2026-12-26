@@ -648,6 +648,7 @@ export default function OrderDetail() {
           backLabel="Orders"
           actions={manualHeader.actions}
           menu={manualHeader.menu}
+          menuSpotlight="order-actions"
         />
       ) : (
       <PageHeader
@@ -665,6 +666,7 @@ export default function OrderDetail() {
             </Button>
           ) : undefined
         }
+        menuSpotlight="order-actions"
         menu={(close) => (
           <>
             {nextStepItem(close)}
@@ -708,6 +710,7 @@ export default function OrderDetail() {
             {canRefund || canCancel ? <MenuSeparator /> : null}
             {canRefund ? (
               <MenuItem
+                spotlight="order-refund"
                 icon={<Undo2 aria-hidden="true" />}
                 onSelect={() => {
                   close();
@@ -721,6 +724,7 @@ export default function OrderDetail() {
             {canCancel ? (
               <MenuItem
                 critical
+                spotlight="order-cancel"
                 icon={<Ban aria-hidden="true" />}
                 onSelect={() => {
                   close();
@@ -2488,7 +2492,7 @@ function RefundModal({
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button tone="critical" busy={busy} onClick={() => void commit()}>
+          <Button tone="critical" data-spotlight="refund-confirm" busy={busy} onClick={() => void commit()}>
             <Undo2 aria-hidden="true" />
             Refund
           </Button>
@@ -2502,6 +2506,7 @@ function RefundModal({
         </p>
         <MoneyField
           label="Amount"
+          data-spotlight="refund-amount"
           currency={currency}
           value={amount}
           error={error}
@@ -2514,6 +2519,7 @@ function RefundModal({
         />
         <TextField
           label="Reason"
+          data-spotlight="refund-reason"
           value={reason}
           placeholder="Optional — the customer never sees this"
           onChange={(e) => setReason(e.target.value)}

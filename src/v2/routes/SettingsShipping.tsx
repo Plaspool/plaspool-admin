@@ -217,7 +217,7 @@ export default function SettingsShipping() {
   ];
 
   return (
-    <div className="page">
+    <div className="page" data-spotlight="shipping-zones">
       <PageHeader
         icon={<SettingsIcon />}
         title="Shipping"

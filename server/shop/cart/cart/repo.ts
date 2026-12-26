@@ -53,6 +53,15 @@ export interface Cart {
   discountCode: string | null;
   /** { "<addOnId>": "accepted" | "declined" } (migration 0940). Null = nothing answered. */
   addOnChoices: Record<string, AddOnChoice> | null;
+  /**
+   * Which automatic offer the shopper asked for (migration 1540).
+   *
+   * `null` = never asked, so the shop picks their best; the literal `'none'` = asked
+   * and declined; anything else is a `marketing_promotions.id`. Untyped as a string
+   * on purpose — cart may not import `server/marketing/**`, and the route that
+   * writes it is the place that knows which ids it is offering.
+   */
+  promotionChoice: string | null;
   createdAt: number;
   updatedAt: number;
   expiresAt: number;
@@ -95,6 +104,8 @@ const CART_COLUMNS = [
      freeze — an owner can switch a code off while a cart sits at payment. */
   'discount_code',
   'add_on_choices',
+  /* Which automatic offer the shopper chose, or 'none', or NULL (migration 1540). */
+  'promotion_choice',
   'created_at',
   'updated_at',
   'expires_at',
@@ -119,6 +130,7 @@ function rowToCart(row: Record<string, unknown>): Cart {
         : ((typeof row.add_on_choices === 'string'
             ? JSON.parse(row.add_on_choices)
             : row.add_on_choices) as Record<string, AddOnChoice>),
+    promotionChoice: row.promotion_choice == null ? null : String(row.promotion_choice),
     createdAt: toEpochMs(row.created_at),
     updatedAt: toEpochMs(row.updated_at),
     expiresAt: toEpochMs(row.expires_at),

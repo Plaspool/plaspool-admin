@@ -1,3 +1,4 @@
+import { internalIdentity } from '../../../mcp/identity';
 import { createHmac, randomBytes } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { getCookie } from 'hono/cookie';
@@ -297,6 +298,8 @@ export async function claimCustomerEmail(
  * same `null`, and it is the ROUTE that decides whether null is an error.
  */
 export async function resolveShopCustomer(c: Context<AppEnv>): Promise<Customer | null> {
+  const internal = internalIdentity(c.req.raw);
+  if (internal) return internal.customer ?? null;
   const token = getCookie(c, SHOP_SESSION_COOKIE);
   // No cookie, no database client — the rule `shopSessionMiddleware` states, and
   // it matters more here: this runs on the ORDERS routes, most of which a guest

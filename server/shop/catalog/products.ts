@@ -1,3 +1,4 @@
+import { CUSTOM_PRINT_PRODUCT_ID } from './custom-print';
 import { sql, type SQL } from 'drizzle-orm';
 import type { Db } from '../../db/client';
 import { uniqueViolation } from '../../db/client';
@@ -64,7 +65,7 @@ export async function getActiveProductBySlug(
 ): Promise<Product | null> {
   const res = await db.execute(sql`
     SELECT ${sql.raw(productColumns('p'))} FROM shop_products p
-     WHERE p.slug = ${slug} AND p.deleted_at IS NULL AND p.status = 'active'
+     WHERE p.slug = ${slug} AND p.id <> ${CUSTOM_PRINT_PRODUCT_ID} AND p.deleted_at IS NULL AND p.status = 'active'
        AND ${eraScope('p.created_at', era)}`);
   const row = res.rows[0];
   return row ? rowToProduct(row) : null;

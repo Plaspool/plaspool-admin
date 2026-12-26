@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import {
   BarChart3,
   FileText,
+  Box,
   House,
   Mail,
   Megaphone,
@@ -51,6 +52,7 @@ export const NAV: NavEntry[] = [
     icon: <ShoppingBag />,
     children: [{ to: '/orders/delivery', label: 'Delivery areas' }],
   },
+  { to: '/prints', label: '3D prints', icon: <Box /> },
   /* Returned items are their own section, not a corner of Orders: the queue is
      the root, and the three children are the analytics, the money, and the map
      of where a driver collects. Beside Orders because that is who works it. */
@@ -129,6 +131,7 @@ export const NAV_FOOT: NavEntry[] = [
     label: 'Settings',
     icon: <Settings />,
     children: [
+      { to: '/settings/assistant', label: 'AI assistant' },
       { to: '/settings/shipping', label: 'Shipping' },
       { to: '/settings/delivery-courier', label: 'Delivery courier' },
       { to: '/settings/mystery-box', label: 'Mystery box' },

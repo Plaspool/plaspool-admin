@@ -60,6 +60,11 @@ import { promotionPort } from './marketing/promotions/port';
 import type { Mailer } from './mail/port';
 import type { PaymentProvider } from './shop/payments/provider/types';
 import type { ProviderFactories } from './shop/payments/routing';
+import { createConsentRoutes, createOAuthRoutes } from './mcp/oauth';
+import { createGuideRoutes } from './mcp/guides';
+import { createMcpRoutes } from './mcp/server';
+import { internalIdentity } from './mcp/identity';
+import { createPrintAdminRoutes, createPrintLinkRoutes } from './shop/prints/routes';
 import type { AppEnv } from './app-env';
 
 export type { AppEnv } from './app-env';
@@ -457,8 +462,8 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
    * still the cheapest possible refusal and still does not depend on
    * `DATABASE_URL` being usable.
    */
-  app.use(`${API_PREFIX}/*`, async (c, next) => {
-    let handle: Db | null = null;
+  app.use('*', async (c, next) => {
+    let handle: Db | null = internalIdentity(c.req.raw)?.db ?? null;
     c.set('dbFactory', () => (handle ??= dbFor ? dbFor(c) : resolveDb()));
     await next();
   });
@@ -712,6 +717,11 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
    */
   app.route(API_PREFIX, createHealthRoutes(deps.health ?? {}));
 
+  /* MCP: OAuth, the two servers and print links are bearer-authenticated, so they sit above the origin guard. */
+  app.route('/', createOAuthRoutes());
+  app.route('/', createMcpRoutes(() => app));
+  app.route(API_PREFIX, createPrintLinkRoutes(() => app, deps.mailer ?? resendMailer()));
+
   app.use(`${API_PREFIX}/*`, originGuard(deps.origins));
 
   app.use(`${API_PREFIX}/*`, sessionMiddleware());
@@ -742,6 +752,9 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
    * route in it. `/api/users` is about somebody ELSE's account, is owner-only
    * throughout, and needs no mailer, so it takes no part in the factory above.
    */
+  app.route(API_PREFIX, createConsentRoutes());
+  app.route(API_PREFIX, createGuideRoutes());
+  app.route(API_PREFIX, createPrintAdminRoutes(deps.mailer ?? resendMailer()));
   app.route(API_PREFIX, users);
   /*
    * OWNERSHIP TRANSFER — its own router because two of its routes are NOT

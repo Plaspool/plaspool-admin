@@ -11,6 +11,7 @@ import {
   previewCheckout,
   putAddresses,
   removeDiscount,
+  setPromotionChoice,
   setShipping,
   shippingOffer,
   startCheckout,
@@ -309,7 +310,15 @@ export function checkoutRoutes(deps: ShopCartDeps): Hono<ShopEnv> {
     });
     if (!result.ok) return refusePricing(c, result);
 
-    return c.json({ totals: result.totals, redemption: result.redemption, addOns: result.addOns });
+    /* `promotions` is the switch's list (migration 1540): every automatic offer
+     * this cart qualifies for, priced against this basket. Absent rather than
+     * empty would be a different fact — "no offers" is a renderable answer. */
+    return c.json({
+      totals: result.totals,
+      redemption: result.redemption,
+      addOns: result.addOns,
+      promotions: result.promotions,
+    });
   });
 
   /**
@@ -392,6 +401,44 @@ export function checkoutRoutes(deps: ShopCartDeps): Hono<ShopEnv> {
     return c.json({
       cart: { id: result.cart.id, status: result.cart.status, revision: result.cart.revision, currency: result.cart.currency },
       addOns: result.offers,
+    });
+  });
+
+  /**
+   * Choose which automatic offer applies, or decline them all (migration 1540).
+   *
+   * SAME SHAPE AS THE ADD-ON ROUTE ABOVE, deliberately: it is the same kind of
+   * decision — a shopper answering a list the server produced about their own basket
+   * — so it gets the same open-cart guard, the same CAS token, the same
+   * `409 not_offered` that the storefront handles by re-reading rather than by
+   * showing a banner, and the same fresh list in the response.
+   *
+   * `promotionId: null` is the DECLINE, not an omission. It is what the switch's
+   * "no discount" row sends, and it has to survive a later preview: an offer can
+   * appear after the refusal, when the address lands and a shipping-scoped code
+   * starts to apply, and a shopper who said no must still mean it.
+   *
+   * 501 WHEN THE PORT IS NOT WIRED, like `/checkout/discount`. A deployment without
+   * marketing has no offers to switch between and the storefront's list is already
+   * empty, so it never renders the control — but the words have to be right if it
+   * ever calls anyway.
+   */
+  routes.put('/checkout/promotion', async (c) => {
+    if (!deps.promotions) return c.json({ error: 'not_implemented' }, 501);
+    const db = shopDb(c);
+    const body = await readJson(c, PromotionChoiceBody);
+    const cart = await requireCart(c, db);
+    const config = await loadConfig(db);
+    const result = await setPromotionChoice(db, deps.catalog, config, {
+      cartId: cart.id,
+      promotionId: body.promotionId,
+      baseRevision: body.baseRevision,
+      now: Date.now(),
+    });
+    if (!result.ok) return c.json({ error: 'promotion_not_offered' }, 409);
+    return c.json({
+      cart: { id: result.cart.id, status: result.cart.status, revision: result.cart.revision, currency: result.cart.currency },
+      promotions: result.promotions,
     });
   });
 
@@ -770,6 +817,17 @@ const DiscountBody = z
 
 /** The add-on choice route's body: the answer, and the CAS token every edit takes. */
 const AddOnChoiceBody = z.object({ choice: z.enum(['accepted', 'declined']), baseRevision: Base }).strict();
+
+/**
+ * The promotion switch's body: which offer, or `null` for none, and the CAS token.
+ *
+ * `.nullable()` RATHER THAN `.optional()` for the id, and the route is `.strict()`:
+ * an omitted key must not silently mean "decline" on a screen where the shopper
+ * meant to pick one. `max(64)` is the column's own width (migration 1540).
+ */
+const PromotionChoiceBody = z
+  .object({ promotionId: str().min(1).max(64).nullable(), baseRevision: Base })
+  .strict();
 
 const SweepBody = z
   .object({ limit: z.number().int().min(1).max(1000).optional() })

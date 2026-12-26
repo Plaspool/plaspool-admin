@@ -1,3 +1,4 @@
+import { internalIdentity } from '../mcp/identity';
 import type { Context, MiddlewareHandler } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { resolveSession } from '../repo/users';
@@ -34,6 +35,11 @@ export const SESSION_COOKIE = '__Host-studio_session';
  */
 export function sessionMiddleware(): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
+    const internal = internalIdentity(c.req.raw);
+    if (internal) {
+      c.set('user', internal.user ?? null);
+      return next();
+    }
     const token = getCookie(c, SESSION_COOKIE);
     /*
      * `currentDb` is only reached when a cookie is present, which is what keeps
