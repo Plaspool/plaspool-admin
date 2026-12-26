@@ -116,7 +116,7 @@ export function LinkedItems({ promotion, launch }: { promotion: Promotion; launc
             <Row
               key={b.id}
               icon={b.placement === 'popup' ? <Megaphone aria-hidden="true" /> : <LayoutTemplate aria-hidden="true" />}
-              title={<Link to={`/promotions/banners?edit=${b.id}`}>{b.title}</Link>}
+              title={<Link to={`/promotions/banners/${b.id}?promotion=${promotion.id}`}>{b.title}</Link>}
               sub={PLACE[b.placement]}
               badge={STATE[b.state]}
               endsAt={b.endsAt}
@@ -191,7 +191,7 @@ export function LinkedItems({ promotion, launch }: { promotion: Promotion; launc
               : 'A post you add comes off the blog until the promotion is on.'}
           </span>
           <div>
-            <ButtonLink to={`/promotions/banners?promotion=${promotion.id}`}>
+            <ButtonLink to={`/promotions/banners/new?promotion=${promotion.id}`}>
               <Plus aria-hidden="true" />
               New banner for this promotion
             </ButtonLink>

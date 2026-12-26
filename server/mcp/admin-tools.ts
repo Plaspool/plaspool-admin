@@ -380,7 +380,7 @@ export function registerAdminTools(
         banner,
         showing: deriveBannerStatus(banner, Date.now()),
         rule: banner.placement === 'popup' ? popupLimitWords(popup) : 'Everyone sees it on every page.',
-        edit: `${origin}/#/promotions/banners?edit=${banner.id}`,
+        edit: `${origin}/#/promotions/banners/${banner.id}`,
       };
     },
   });

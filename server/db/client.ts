@@ -423,6 +423,9 @@ export function guardDb(db: Db): Db {
   });
 }
 
+/** The database takes 15 connections in all, so one page of figures must not claim ten of them. */
+const CONNECTIONS_PER_REQUEST = 3;
+
 /**
  * Drizzle builds the `pg` pool internally, which is what we want: a `pg.Client`
  * only submits a query once it has seen `ReadyForQuery`, and it reaches that
@@ -434,7 +437,7 @@ export function guardDb(db: Db): Db {
 function build(connectionString: string): Db {
   return guardDb(
     drizzleNodePg({
-      connection: { connectionString, application_name: 'plaspool-admin' },
+      connection: { connectionString, application_name: 'plaspool-admin', max: CONNECTIONS_PER_REQUEST },
       schema,
     }) as unknown as Db,
   );

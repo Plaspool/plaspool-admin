@@ -94,6 +94,17 @@ jobs:
             fi
           done
 
+      # The database pooler takes 15 connections. Hyperdrive keeps to 10 so migrations always get one.
+      - name: Cap database connections
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          id=$(grep -A80 "\"$WRANGLER_ENV\": {" wrangler.jsonc | grep -A1 '"HYPERDRIVE"' | grep -oE '[0-9a-f]{32}' | head -1)
+          npx wrangler hyperdrive update "$id" --origin-connection-limit 10 >/dev/null 2>&1 \
+            || echo "::warning::Could not set the Hyperdrive connection limit. The deploy token may lack Hyperdrive edit access."
+
       - name: Deploy Worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

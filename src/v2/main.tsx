@@ -38,6 +38,7 @@ import Customers from './routes/Customers';
 import NotBought from './routes/NotBought';
 import Featured from './routes/Featured';
 import Banners from './routes/Banners';
+import BannerPage from './routes/BannerEditor';
 import Audiences from './routes/Audiences';
 import Spools from './routes/Spools';
 import SpoolsAnalytics from './routes/SpoolsAnalytics';
@@ -248,6 +249,8 @@ const router = createHashRouter([
       { path: '/promotions/discounts/new', element: <DiscountNew /> },
       { path: '/promotions/audiences', element: <Audiences /> },
       { path: '/promotions/banners', element: <Banners /> },
+      { path: '/promotions/banners/new', element: <BannerPage /> },
+      { path: '/promotions/banners/:id', element: <BannerPage /> },
       { path: '/promotions/points', element: <Marketing /> },
       { path: '/promotions/:id', element: <PromotionDetail /> },
       { path: '/promotions/:id/members', element: <PromotionMembers /> },
