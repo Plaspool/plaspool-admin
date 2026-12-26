@@ -31,6 +31,8 @@ export type AppEnv = {
   Bindings?: {
     /** The Worker's own static bundle — see `logistics/routes.ts#brandLogo`. */
     ASSETS?: { fetch: (request: Request) => Promise<Response> };
+    /** Workers AI, for the analytics assistant. */
+    AI?: { run: (model: string, input: Record<string, unknown>) => Promise<unknown> };
   };
   Variables: {
     /** Null until `sessionMiddleware` runs, and null for an anonymous caller. */

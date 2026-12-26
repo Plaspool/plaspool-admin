@@ -208,28 +208,10 @@ function toError(res: Response, body: unknown, opts: RequestOptions): ApiError {
   });
 }
 
-/**
- * One request, one parsed body, one error class.
- *
- * `credentials: 'include'` IS ON EVERY REQUEST AND IS NOT OPTIONAL. The session
- * is a `__Host-` cookie; without it the browser sends nothing, every route
- * answers 401, and the app looks like it has been logged out while the cookie
- * is sitting in the jar.
- *
- * `x-plaspool-era` is on every request for the same kind of reason: the era is a
- * property of the SCREEN, not of the call. Sent from here rather than passed in by
- * each caller, a page cannot ask its orders for launch and its totals for
- * pre-launch — which is what a per-endpoint argument invites, and the disagreement
- * would be invisible because both answers are real data. Read from the settings
- * document at request time rather than cached in a module variable, so a tab that
- * was open when another tab flipped the switcher cannot keep minting requests under
- * the era it booted with.
- */
-export async function apiFetch<T>(path: string, opts: RequestOptions = {}): Promise<T> {
+async function send(path: string, opts: RequestOptions): Promise<Response> {
   const hasBody = opts.body !== undefined;
-  let res: Response;
   try {
-    res = await fetch(url(path, opts.query), {
+    return await fetch(url(path, opts.query), {
       method: opts.method ?? 'GET',
       credentials: 'include',
       headers: {
@@ -249,7 +231,27 @@ export async function apiFetch<T>(path: string, opts: RequestOptions = {}): Prom
      */
     throw new OfflineError();
   }
+}
 
+/**
+ * One request, one parsed body, one error class.
+ *
+ * `credentials: 'include'` IS ON EVERY REQUEST AND IS NOT OPTIONAL. The session
+ * is a `__Host-` cookie; without it the browser sends nothing, every route
+ * answers 401, and the app looks like it has been logged out while the cookie
+ * is sitting in the jar.
+ *
+ * `x-plaspool-era` is on every request for the same kind of reason: the era is a
+ * property of the SCREEN, not of the call. Sent from here rather than passed in by
+ * each caller, a page cannot ask its orders for launch and its totals for
+ * pre-launch — which is what a per-endpoint argument invites, and the disagreement
+ * would be invisible because both answers are real data. Read from the settings
+ * document at request time rather than cached in a module variable, so a tab that
+ * was open when another tab flipped the switcher cannot keep minting requests under
+ * the era it booted with.
+ */
+export async function apiFetch<T>(path: string, opts: RequestOptions = {}): Promise<T> {
+  const res = await send(path, opts);
   const text = await res.text();
   let body: unknown;
   try {
@@ -265,6 +267,25 @@ export async function apiFetch<T>(path: string, opts: RequestOptions = {}): Prom
     throw toError(res, body, opts);
   }
   return body as T;
+}
+
+/** For a route that answers one JSON object per line as it works. */
+export async function apiStream<T>(path: string, opts: RequestOptions, onLine: (line: T) => void): Promise<void> {
+  const res = await send(path, opts);
+  if (!res.ok || !res.body) {
+    if (res.status === 401) announceAuthExpired();
+    throw toError(res, await res.json().catch(() => undefined), opts);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let rest = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    const lines = (rest + (done ? decoder.decode() : decoder.decode(value, { stream: true }))).split('\n');
+    rest = done ? '' : lines.pop()!;
+    for (const line of lines) if (line.trim()) onLine(JSON.parse(line) as T);
+    if (done) return;
+  }
 }
 
 // ------------------------------------------------------------------ queries
