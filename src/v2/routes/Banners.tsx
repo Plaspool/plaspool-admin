@@ -1,25 +1,24 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { LayoutTemplate, Megaphone, MoreHorizontal, Plus } from 'lucide-react';
 import {
   deriveBannerStatus,
   marketingApi,
   type Audience,
   type Banner as MarketingBanner,
-  type BannerDraft,
-  type BannerPatch,
   type DerivedBannerStatus,
 } from '../../data/api-marketing';
 import { ApiError } from '../../data/errors';
-import { ImageError, storeImageFile } from '../../data/images';
-import { KIND_COPY } from '../../routes/marketing/audience-kinds';
-import { parseWhen } from '../data/discounts';
+import { bannerEnd } from '../../../shared/marketing/banners';
+import { useReach } from '../data/launch';
+import { promotionsApi } from '../data/promotions';
+import { useAsync } from '../lib/useAsync';
+import { BannerEditor } from './BannerEditor';
 import { humanise, shortDate } from '../lib/format';
 import { PageHeader } from '../ui/Page';
 import { Badge, Banner, Button, EmptyState, type BadgeTone } from '../ui/primitives';
 import { DataTable, IdCell, type Column } from '../ui/DataTable';
-import { SelectField, TextArea, TextField } from '../ui/Field';
 import { MenuItem, MenuSeparator, Menu } from '../ui/Menu';
-import { Modal } from '../ui/Modal';
 import { useToast } from '../ui/Toast';
 
 /**
@@ -37,6 +36,7 @@ import { useToast } from '../ui/Toast';
 
 const STATUS_TONE: Record<DerivedBannerStatus, BadgeTone> = {
   draft: 'warn',
+  waiting: 'info',
   scheduled: 'info',
   live: 'ok',
   ended: 'neutral',
@@ -49,66 +49,46 @@ const PLACEMENT_LABEL: Record<MarketingBanner['placement'], string> = {
   section: 'Section',
 };
 
-const PLACEMENT_HINT: Record<MarketingBanner['placement'], string> = {
-  top_bar: 'A strip across the top of every page. Keep it short.',
-  popup: 'A card over a dimmed page, dismissable. The loudest one you have; spend it carefully.',
-  section:
-    'The shop does not show this yet.',
-};
-
-const NO_AIM_LINE: Record<Exclude<MarketingBanner['placement'], 'popup'>, string> = {
-  top_bar: 'Everyone sees the top bar. Only a popup can have an audience.',
-  section:
-    'The shop does not show sections yet. Use a top bar or a popup.',
-};
-
-const IMAGE_ACCEPT = 'image/png,image/jpeg,image/webp,image/gif,image/avif';
-
-/** The refusals the server answers with a field name instead of a sentence. */
-const FIELD_MESSAGE: Record<string, string> = {
-  audienceId: 'That audience no longer exists. Pick another, or choose Everyone.',
-  imageId: 'That picture was not accepted.',
-};
-
-function audienceLine(audienceId: string | null, aimed: Audience | null): string {
-  if (audienceId === null)
-    return 'Everyone who is signed in. Only one popup shows at a time.';
-  if (aimed === null)
-    return 'We can’t find this audience. Pick another.';
-  return KIND_COPY[aimed.kind].help;
-}
-
 const TABS: { value: DerivedBannerStatus | 'all'; label: string }[] = [
   { value: 'all', label: 'All' },
   { value: 'live', label: 'Live' },
+  { value: 'waiting', label: 'Waiting' },
   { value: 'scheduled', label: 'Scheduled' },
   { value: 'draft', label: 'Drafts' },
   { value: 'ended', label: 'Ended' },
   { value: 'archived', label: 'Archived' },
 ];
 
-/** Epoch ms → the value a datetime-local input holds, in local time. */
-function toLocalInput(ms: number | null): string {
-  if (ms === null) return '';
-  const d = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
 function windowLabel(b: MarketingBanner): string {
-  if (b.startsAt === null && b.endsAt === null) return 'Always on';
-  const from = b.startsAt !== null ? shortDate(b.startsAt) : 'Now';
-  const to = b.endsAt !== null ? shortDate(b.endsAt) : 'no end';
-  return `${from} → ${to}`;
+  const end = bannerEnd(b);
+  if (b.promotion && b.startsAt === null) {
+    return b.endsAt === null ? 'Same as the promotion' : `Until ${shortDate(end)}`;
+  }
+  if (b.startsAt === null && end === null) return 'Always on';
+  return `${b.startsAt !== null ? shortDate(b.startsAt) : 'Now'} to ${end !== null ? shortDate(end) : 'no end'}`;
 }
 
 export default function Banners() {
   const toast = useToast();
+  const [params, setParams] = useSearchParams();
+  const reach = useReach();
+  const promotions = useAsync((signal) => promotionsApi.list(signal), []).data ?? null;
   const [banners, setBanners] = useState<MarketingBanner[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [tab, setTab] = useState<DerivedBannerStatus | 'all'>('all');
   const [search, setSearch] = useState('');
-  const [editing, setEditing] = useState<'closed' | 'new' | MarketingBanner>('closed');
+  const [editing, setEditing] = useState<'closed' | 'new' | MarketingBanner>(
+    params.has('promotion') ? 'new' : 'closed',
+  );
+  const wanted = params.get('edit');
+  useEffect(() => {
+    const found = wanted === null ? undefined : banners?.find((b) => b.id === wanted);
+    if (found) setEditing(found);
+  }, [wanted, banners]);
+  const close = () => {
+    setEditing('closed');
+    if (params.size > 0) setParams({}, { replace: true });
+  };
   const [buckets, setBuckets] = useState<Audience[] | null>(null);
   const [bucketProblem, setBucketProblem] = useState<string | null>(null);
 
@@ -196,7 +176,7 @@ export default function Banners() {
         <IdCell
           thumb={<Megaphone aria-hidden="true" />}
           title={b.title}
-          meta={b.body ? (b.body.length > 80 ? `${b.body.slice(0, 80)}…` : b.body) : 'No body text'}
+          meta={b.promotion ? `Part of ${b.promotion.name}` : b.body ? (b.body.length > 80 ? `${b.body.slice(0, 80)}…` : b.body) : 'No body text'}
         />
       ),
     },
@@ -216,7 +196,7 @@ export default function Banners() {
         b.audienceId === null ? (
           <span className="muted">Everyone</span>
         ) : (
-          <Badge tone={b.placement === 'popup' ? 'info' : 'critical'}>
+          <Badge tone="info">
             {names.get(b.audienceId) ?? 'Not found'}
           </Badge>
         ),
@@ -306,14 +286,17 @@ export default function Banners() {
       />
 
       {editing !== 'closed' ? (
-        <BannerModal
+        <BannerEditor
           banner={editing === 'new' ? null : editing}
+          promotionId={params.get('promotion')}
+          promotions={promotions}
+          reach={reach}
           buckets={buckets}
           bucketProblem={bucketProblem}
-          onClose={() => setEditing('closed')}
+          onClose={close}
           onDone={(next) => {
             adopt(next);
-            setEditing('closed');
+            close();
           }}
         />
       ) : null}
@@ -396,293 +379,5 @@ function RowMenu({
         </>
       )}
     </Menu>
-  );
-}
-
-function BannerModal({
-  banner,
-  buckets,
-  bucketProblem,
-  onClose,
-  onDone,
-}: {
-  banner: MarketingBanner | null;
-  buckets: Audience[] | null;
-  bucketProblem: string | null;
-  onClose: () => void;
-  onDone: (next: MarketingBanner) => void;
-}) {
-  const toast = useToast();
-  const creating = banner === null;
-
-  const [title, setTitle] = useState(banner?.title ?? '');
-  const [body, setBody] = useState(banner?.body ?? '');
-  const [ctaText, setCtaText] = useState(banner?.ctaText ?? '');
-  const [ctaUrl, setCtaUrl] = useState(banner?.ctaUrl ?? '');
-  const [placement, setPlacement] = useState<MarketingBanner['placement']>(
-    banner?.placement ?? 'top_bar',
-  );
-  const [audienceId, setAudienceId] = useState(
-    banner?.placement === 'popup' ? banner.audienceId : null,
-  );
-  const [imageId, setImageId] = useState(banner?.imageId ?? null);
-  const [picBusy, setPicBusy] = useState(false);
-  const fileRef = useRef<HTMLInputElement>(null);
-  const [startsAt, setStartsAt] = useState(toLocalInput(banner?.startsAt ?? null));
-  const [endsAt, setEndsAt] = useState(toLocalInput(banner?.endsAt ?? null));
-  const [priority, setPriority] = useState(String(banner?.priority ?? 0));
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const aimed =
-    audienceId === null ? null : (buckets ?? []).find((b) => b.id === audienceId) ?? null;
-  const carriedAim = banner !== null && banner.audienceId !== null && placement !== 'popup';
-
-  function choosePlacement(next: MarketingBanner['placement']) {
-    setPlacement(next);
-    if (next !== 'popup') setAudienceId(null);
-  }
-
-  async function uploadPicture(file: File | undefined): Promise<void> {
-    if (!file || busy || picBusy) return;
-    setPicBusy(true);
-    try {
-      const stored = await storeImageFile(file);
-      setImageId(stored.id);
-      toast.show('Picture added. Save the banner to keep it.');
-    } catch (cause) {
-      toast.show(
-        cause instanceof ImageError ? cause.message : 'That image could not be added.',
-        'critical',
-      );
-    } finally {
-      setPicBusy(false);
-    }
-  }
-
-  async function commit() {
-    setError(null);
-    if (!title.trim()) {
-      setError('Give the banner a title.');
-      return;
-    }
-    const hasText = ctaText.trim() !== '';
-    const hasUrl = ctaUrl.trim() !== '';
-    if (hasText !== hasUrl) {
-      setError('A button needs both its text and its link. Fill in both, or leave both empty.');
-      return;
-    }
-    const startMs = parseWhen(startsAt);
-    const endMs = parseWhen(endsAt);
-    if (startMs !== null && endMs !== null && endMs <= startMs) {
-      setError('The end date must come after the start date.');
-      return;
-    }
-    const prio = Number(priority);
-    if (!Number.isInteger(prio) || prio < 0) {
-      setError('Order must be a whole number, zero or more. A higher number shows first.');
-      return;
-    }
-
-    const draft: BannerDraft = {
-      title: title.trim(),
-      body: body.trim(),
-      ctaText: hasText ? ctaText.trim() : null,
-      ctaUrl: hasUrl ? ctaUrl.trim() : null,
-      placement,
-      startsAt: startMs,
-      endsAt: endMs,
-      priority: prio,
-    };
-
-    setBusy(true);
-    try {
-      if (creating) {
-        const created = await marketingApi.createBanner({
-          ...draft,
-          ...(audienceId === null ? {} : { audienceId }),
-          ...(imageId === null ? {} : { imageId }),
-        });
-        toast.show(`“${created.title}” created as a draft`);
-        onDone(created);
-      } else {
-        // The two refs go as nulls rather than being omitted: an omitted audienceId
-        // means "leave it aimed where it is aimed", so switching back to Everyone
-        // has to send the null or the picker reads Everyone while the site still
-        // serves one bucket.
-        const patch: BannerPatch = {
-          expectedRevision: banner.revision,
-          ...draft,
-          audienceId,
-          imageId,
-        };
-        const patched = await marketingApi.patchBanner(banner.id, patch);
-        toast.show(`“${patched.title}” saved`);
-        onDone(patched);
-      }
-    } catch (cause) {
-      const named =
-        cause instanceof ApiError && cause.status === 400 && cause.detail !== undefined
-          ? FIELD_MESSAGE[cause.detail]
-          : undefined;
-      setError(
-        named ?? (cause instanceof Error && cause.message ? cause.message : 'Something went wrong.'),
-      );
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Modal
-      title={creating ? 'Create banner' : `Edit “${banner.title}”`}
-      onClose={onClose}
-      wide
-      footer={
-        <>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button tone="primary" busy={busy} disabled={picBusy} onClick={() => void commit()}>
-            {creating ? 'Create banner' : 'Save banner'}
-          </Button>
-        </>
-      }
-    >
-      <div className="stack">
-        <TextField label="Title" value={title} placeholder="Free Abuja delivery this week" autoFocus onChange={(e) => setTitle(e.target.value)} />
-        <TextArea
-          label="Message"
-          rows={2}
-          value={body}
-          hint="Keep it to one sentence."
-          onChange={(e) => setBody((e.target as HTMLTextAreaElement).value)}
-        />
-        <div className="row" style={{ alignItems: 'flex-start', gap: 'var(--s3)' }}>
-          <div style={{ flex: 1 }}>
-            <TextField label="Button text" value={ctaText} placeholder="Shop now" onChange={(e) => setCtaText(e.target.value)} />
-          </div>
-          <div style={{ flex: 1.4 }}>
-            <TextField
-              label="Button link"
-              value={ctaUrl}
-              placeholder="/products, or a full web address"
-              className="input mono"
-              spellCheck={false}
-              onChange={(e) => setCtaUrl(e.target.value)}
-            />
-          </div>
-        </div>
-        <div className="row" style={{ alignItems: 'flex-start', gap: 'var(--s3)' }}>
-          <div style={{ flex: 1 }}>
-            <SelectField
-              label="Where it shows"
-              value={placement}
-              hint={PLACEMENT_HINT[placement]}
-              onChange={(e) => choosePlacement(e.target.value as MarketingBanner['placement'])}
-            >
-              <option value="top_bar">Top bar</option>
-              <option value="popup">Popup</option>
-              <option value="section">Section</option>
-            </SelectField>
-          </div>
-          <div style={{ flex: 1 }}>
-            <TextField
-              label="Priority"
-              type="number"
-              min={0}
-              step={1}
-              value={priority}
-              hint="Higher numbers show first."
-              onChange={(e) => setPriority(e.target.value)}
-            />
-          </div>
-        </div>
-        {placement === 'popup' ? (
-          <div className="row" style={{ alignItems: 'flex-start', gap: 'var(--s3)' }}>
-            <div style={{ flex: 1 }}>
-              <SelectField
-                label="Audience"
-                value={audienceId ?? ''}
-                onChange={(e) => setAudienceId(e.target.value === '' ? null : e.target.value)}
-              >
-                <option value="">Everyone</option>
-                {(buckets ?? []).map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-                {audienceId !== null && aimed === null ? (
-                  <option value={audienceId}>Audience not found</option>
-                ) : null}
-              </SelectField>
-              <span className="field__hint">{bucketProblem ?? audienceLine(audienceId, aimed)}</span>
-            </div>
-            <div style={{ flex: 1 }}>
-              <span className="field__label">Picture</span>
-              <div className="row" style={{ gap: 'var(--s2)' }}>
-                <Button onClick={() => fileRef.current?.click()} busy={picBusy} disabled={busy}>
-                  {imageId === null ? 'Add a picture' : 'Replace picture'}
-                </Button>
-                {imageId !== null ? (
-                  <Button tone="plain" onClick={() => setImageId(null)} disabled={busy || picBusy}>
-                    Remove
-                  </Button>
-                ) : null}
-              </div>
-              <input
-                ref={fileRef}
-                type="file"
-                accept={IMAGE_ACCEPT}
-                className="sr"
-                tabIndex={-1}
-                aria-hidden="true"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  e.target.value = '';
-                  void uploadPicture(file);
-                }}
-              />
-              <span className="field__hint">
-                {imageId === null
-                  ? 'Optional. PNG, JPEG, WebP, GIF or AVIF.'
-                  : 'Uploaded. It reaches the site when the banner is saved.'}
-              </span>
-            </div>
-          </div>
-        ) : (
-          <span className="field__hint">
-            {NO_AIM_LINE[placement]}
-            {carriedAim
-              ? ' Saving removes the audience this banner had.'
-              : imageId !== null
-                ? ' Only a popup shows a picture.'
-                : ''}
-          </span>
-        )}
-        <div className="row" style={{ alignItems: 'flex-start', gap: 'var(--s3)' }}>
-          <div style={{ flex: 1 }}>
-            <TextField
-              label="Starts"
-              type="datetime-local"
-              value={startsAt}
-              hint="Empty means now."
-              onChange={(e) => setStartsAt(e.target.value)}
-            />
-          </div>
-          <div style={{ flex: 1 }}>
-            <TextField
-              label="Ends"
-              type="datetime-local"
-              value={endsAt}
-              hint="Empty means no end."
-              onChange={(e) => setEndsAt(e.target.value)}
-            />
-          </div>
-        </div>
-        {error ? (
-          <span className="field__error" role="alert">
-            {error}
-          </span>
-        ) : null}
-      </div>
-    </Modal>
   );
 }

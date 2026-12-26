@@ -829,11 +829,42 @@ export async function patchPromotion(
   }
   assignments.push(sql`revision = revision + 1`, sql`updated_at = ${opts.now}`);
 
+  /* A null end on anything linked means it stops with the promotion, so moving the
+     promotion's end earlier can never leave something running after it. */
+  const turningOn = patch.status === 'active' && current.status !== 'active';
+
   const res = await db.execute(sql`
-    UPDATE marketing_promotions
-       SET ${sql.join(assignments, sql`, `)}
-     WHERE id = ${id} AND revision = ${opts.expectedRevision}
-    RETURNING ${PROMOTION_COLUMNS}`);
+    WITH saved AS (
+      UPDATE marketing_promotions
+         SET ${sql.join(assignments, sql`, `)}
+       WHERE id = ${id} AND revision = ${opts.expectedRevision}
+      RETURNING id, ends_at, discount_code_id
+    ), banners AS (
+      UPDATE marketing_banners b
+         SET status = CASE WHEN ${turningOn} AND b.status = 'draft' THEN 'live' ELSE b.status END,
+             ends_at = CASE WHEN b.ends_at > s.ends_at THEN NULL ELSE b.ends_at END,
+             starts_at = CASE WHEN b.starts_at >= s.ends_at THEN NULL ELSE b.starts_at END,
+             revision = b.revision + 1, updated_at = ${opts.now}
+        FROM saved s
+       WHERE b.promotion_id = s.id AND b.status <> 'archived'
+         AND ((${turningOn} AND b.status = 'draft') OR b.ends_at > s.ends_at OR b.starts_at >= s.ends_at)
+      RETURNING b.id
+    ), posts AS (
+      UPDATE marketing_promotion_posts l SET ends_at = NULL
+        FROM saved s
+       WHERE l.promotion_id = s.id AND l.ends_at > s.ends_at
+      RETURNING l.ref
+    ), offer AS (
+      UPDATE marketing_discount_codes d
+         SET ends_at = CASE WHEN d.ends_at > s.ends_at THEN NULL ELSE d.ends_at END,
+             starts_at = CASE WHEN d.starts_at >= s.ends_at THEN NULL ELSE d.starts_at END,
+             revision = d.revision + 1, updated_at = ${opts.now}
+        FROM saved s
+       WHERE d.id = s.discount_code_id AND d.apply_mode = 'auto'
+         AND (d.ends_at > s.ends_at OR d.starts_at >= s.ends_at)
+      RETURNING d.id
+    )
+    SELECT id FROM saved`);
 
   if (res.rows.length === 0) {
     const actual = await getPromotion(db, id);

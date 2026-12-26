@@ -5,6 +5,9 @@ import { normalizeBlobId, publicImageUrl } from '../../repo/public-projection';
 import { inAudience } from '../audiences/membership';
 import { StaleMarketingWriteError } from '../errors';
 import { ID, newId } from '../ids';
+import { popupSettings } from '../../../shared/marketing/popups';
+import type { BannerPromotion } from '../../../shared/marketing/banners';
+import type { PopupSettings } from '../../../shared/marketing/popups';
 import type { SQL } from 'drizzle-orm';
 import type { Db } from '../../db/client';
 import type { AudienceViewer } from '../audiences/membership';
@@ -60,6 +63,9 @@ export interface Banner {
   priority: number;
   audienceId: string | null;
   imageId: string | null;
+  promotionId: string | null;
+  promotion: BannerPromotion | null;
+  popup: PopupSettings;
   revision: number;
   createdAt: number;
   updatedAt: number;
@@ -79,6 +85,8 @@ export interface BannerDraft {
   priority?: number;
   audienceId?: string | null;
   imageId?: string | null;
+  promotionId?: string | null;
+  popup?: PopupSettings;
 }
 
 /**
@@ -103,6 +111,8 @@ export interface BannerPatch {
   priority?: number;
   audienceId?: string | null;
   imageId?: string | null;
+  promotionId?: string | null;
+  popup?: PopupSettings;
 }
 
 /**
@@ -123,6 +133,9 @@ export interface PublicBanner {
   placement: BannerPlacement;
   priority: number;
   imageUrl: string | null;
+  popup: PopupSettings;
+  /** When it stops. Only sent when staff chose to show it. */
+  endsAt: number | null;
 }
 
 export interface WriteOptions {
@@ -136,8 +149,16 @@ export interface WriteOptions {
 /** Bare names, so one list serves a `SELECT` and a `RETURNING`. */
 const BANNER_COLUMNS = sql.raw(
   `id, title, body, cta_text, cta_url, placement, status,
-   starts_at, ends_at, priority, audience_id, image_id, revision, created_at, updated_at`,
+   starts_at, ends_at, priority, audience_id, image_id, revision, created_at, updated_at, promotion_id, popup,
+   (SELECT jsonb_build_object('id', mp.id, 'name', mp.name, 'status', mp.status,
+                              'startsAt', mp.starts_at, 'endsAt', mp.ends_at)
+      FROM marketing_promotions mp WHERE mp.id = marketing_banners.promotion_id) AS promotion`,
 );
+
+function toPromotion(raw: unknown): BannerPromotion | null {
+  if (raw == null) return null;
+  return (typeof raw === 'string' ? JSON.parse(raw) : raw) as BannerPromotion;
+}
 
 function rowToBanner(row: Record<string, unknown>): Banner {
   return {
@@ -157,6 +178,9 @@ function rowToBanner(row: Record<string, unknown>): Banner {
     priority: Number(row.priority),
     audienceId: row.audience_id == null ? null : String(row.audience_id),
     imageId: row.image_id == null ? null : String(row.image_id),
+    promotionId: row.promotion_id == null ? null : String(row.promotion_id),
+    promotion: toPromotion(row.promotion),
+    popup: popupSettings(row.popup),
     revision: Number(row.revision),
     createdAt: toEpochMs(row.created_at),
     updatedAt: toEpochMs(row.updated_at),
@@ -173,6 +197,7 @@ interface Coherent {
   endsAt: number | null;
   placement: BannerPlacement;
   audienceId: string | null;
+  promotionId: string | null;
 }
 
 /**
@@ -254,6 +279,20 @@ async function assertCoherent(db: Db, merged: Coherent): Promise<void> {
   if (merged.audienceId !== null && merged.placement !== 'popup') {
     throw new BadRequestError('audienceId');
   }
+
+  if (merged.promotionId !== null) {
+    const owner = await db.execute(
+      sql`SELECT ends_at FROM marketing_promotions WHERE id = ${merged.promotionId}`,
+    );
+    if (owner.rows.length === 0) throw new BadRequestError('promotionId');
+    const last = toEpochMsOrNull(owner.rows[0]?.ends_at);
+    if (last !== null && merged.endsAt !== null && merged.endsAt > last) {
+      throw new BadRequestError('endsAfterPromotion');
+    }
+    if (last !== null && merged.startsAt !== null && merged.startsAt >= last) {
+      throw new BadRequestError('startsAfterPromotion');
+    }
+  }
 }
 
 /** `undefined` leaves the stored value alone; `null` clears it. */
@@ -316,8 +355,20 @@ export async function getBanner(db: Db, id: string): Promise<Banner | null> {
 export function showingAt(now: number): SQL {
   return sql`status = 'live'
              AND (starts_at IS NULL OR starts_at <= ${now})
-             AND (ends_at IS NULL OR ends_at > ${now})`;
+             AND (ends_at IS NULL OR ends_at > ${now})
+             AND (promotion_id IS NULL OR EXISTS (
+                   SELECT 1 FROM marketing_promotions mp
+                    WHERE mp.id = marketing_banners.promotion_id
+                      AND mp.status = 'active'
+                      AND (mp.starts_at IS NULL OR mp.starts_at <= ${now})
+                      AND (mp.ends_at IS NULL OR mp.ends_at > ${now})))`;
 }
+
+const PUBLIC_COLUMNS = sql.raw(
+  `id, title, body, cta_text, cta_url, placement, priority, image_id, audience_id, popup, ends_at,
+   (SELECT mp.ends_at FROM marketing_promotions mp
+     WHERE mp.id = marketing_banners.promotion_id) AS promotion_ends_at`,
+);
 
 function bannerImageUrl(value: unknown): string | null {
   if (value == null) return null;
@@ -327,6 +378,10 @@ function bannerImageUrl(value: unknown): string | null {
 }
 
 function toPublicBanner(row: Record<string, unknown>): PublicBanner {
+  const popup = popupSettings(row.popup);
+  const ends = [toEpochMsOrNull(row.ends_at), toEpochMsOrNull(row.promotion_ends_at)].filter(
+    (value): value is number => value !== null,
+  );
   return {
     id: String(row.id),
     title: String(row.title),
@@ -336,6 +391,8 @@ function toPublicBanner(row: Record<string, unknown>): PublicBanner {
     placement: row.placement as BannerPlacement,
     priority: Number(row.priority),
     imageUrl: bannerImageUrl(row.image_id),
+    popup,
+    endsAt: popup.showEnd && ends.length > 0 ? Math.min(...ends) : null,
   };
 }
 
@@ -363,7 +420,7 @@ export async function listPublicBanners(
     : sql``;
 
   const res = await db.execute(sql`
-    SELECT id, title, body, cta_text, cta_url, placement, priority, image_id
+    SELECT ${PUBLIC_COLUMNS}
       FROM marketing_banners
      WHERE ${showingAt(opts.now)}
        AND audience_id IS NULL
@@ -371,6 +428,36 @@ export async function listPublicBanners(
      ORDER BY priority DESC, created_at DESC, id DESC`);
 
   return res.rows.map(toPublicBanner);
+}
+
+function seenEnough(row: Record<string, unknown>, now: number): boolean {
+  const popup = popupSettings(row.popup);
+  if (row.placement !== 'popup' || popup.countBy !== 'account' || row.seen == null) return false;
+  const seen = (typeof row.seen === 'string' ? JSON.parse(row.seen) : row.seen) as {
+    shown: number;
+    clicked: boolean;
+    lastAt: number;
+  };
+  return (
+    seen.clicked ||
+    (popup.times !== null && seen.shown >= popup.times) ||
+    now - seen.lastAt < popup.gapHours * 3_600_000
+  );
+}
+
+/** One more showing for this customer. A click also ends it for good. */
+export async function recordBannerView(
+  db: Db,
+  input: { bannerId: string; customerId: string; clicked: boolean; now: number },
+): Promise<void> {
+  await db.execute(sql`
+    INSERT INTO marketing_banner_views (banner_id, customer_id, shown, clicked, last_at)
+    SELECT id, ${input.customerId}, 1, ${input.clicked}, ${input.now}
+      FROM marketing_banners WHERE id = ${input.bannerId} AND placement = 'popup'
+    ON CONFLICT (banner_id, customer_id) DO UPDATE
+      SET shown = marketing_banner_views.shown + ${input.clicked ? 0 : 1},
+          clicked = marketing_banner_views.clicked OR EXCLUDED.clicked,
+          last_at = EXCLUDED.last_at`);
 }
 
 export async function listBannersForViewer(
@@ -381,8 +468,15 @@ export async function listBannersForViewer(
     ? sql` AND placement = ${opts.placement}`
     : sql``;
 
+  const customerId = opts.viewer?.customerId ?? null;
+  const views = customerId === null
+    ? sql`NULL::jsonb`
+    : sql`(SELECT jsonb_build_object('shown', v.shown, 'clicked', v.clicked, 'lastAt', v.last_at)
+             FROM marketing_banner_views v
+            WHERE v.banner_id = marketing_banners.id AND v.customer_id = ${customerId})`;
+
   const res = await db.execute(sql`
-    SELECT id, title, body, cta_text, cta_url, placement, priority, image_id, audience_id
+    SELECT ${PUBLIC_COLUMNS}, ${views} AS seen
       FROM marketing_banners
      WHERE ${showingAt(opts.now)}${placement}
      ORDER BY priority DESC, created_at DESC, id DESC`);
@@ -390,6 +484,7 @@ export async function listBannersForViewer(
   const seen = new Map<string, boolean>();
   const out: PublicBanner[] = [];
   for (const row of res.rows) {
+    if (seenEnough(row, opts.now)) continue;
     const audienceId = row.audience_id == null ? null : String(row.audience_id);
     if (audienceId === null) {
       out.push(toPublicBanner(row));
@@ -426,6 +521,7 @@ export async function createBanner(
   const endsAt = draft.endsAt ?? null;
   const audienceId = draft.audienceId ?? null;
   const imageId = draft.imageId ?? null;
+  const promotionId = draft.promotionId ?? null;
   await assertCoherent(db, {
     ctaText,
     ctaUrl,
@@ -433,16 +529,18 @@ export async function createBanner(
     endsAt,
     placement: draft.placement,
     audienceId,
+    promotionId,
   });
 
   const id = newId(ID.banner);
   const res = await db.execute(sql`
     INSERT INTO marketing_banners
       (id, title, body, cta_text, cta_url, placement, starts_at, ends_at,
-       priority, audience_id, image_id, created_at, updated_at, created_by)
+       priority, audience_id, image_id, promotion_id, popup, created_at, updated_at, created_by)
     VALUES (${id}, ${draft.title}, ${draft.body ?? ''}, ${ctaText}, ${ctaUrl},
             ${draft.placement}, ${startsAt}, ${endsAt}, ${draft.priority ?? 0},
-            ${audienceId}, ${imageId}, ${opts.now}, ${opts.now}, ${opts.actorId}::uuid)
+            ${audienceId}, ${imageId}, ${promotionId},
+            ${JSON.stringify(draft.popup ?? {})}::jsonb, ${opts.now}, ${opts.now}, ${opts.actorId}::uuid)
     RETURNING ${BANNER_COLUMNS}`);
   return rowToBanner(res.rows[0]);
 }
@@ -472,6 +570,8 @@ const PATCHABLE = {
   priority: 'priority',
   audienceId: 'audience_id',
   imageId: 'image_id',
+  promotionId: 'promotion_id',
+  popup: 'popup',
 } as const satisfies Record<keyof BannerPatch, string>;
 
 /**
@@ -509,6 +609,7 @@ export async function patchBanner(
        half of a rule that only fires on one side of a merge gets missed. */
     placement: merge(patch.placement, current.placement),
     audienceId: merge(patch.audienceId, current.audienceId),
+    promotionId: merge(patch.promotionId, current.promotionId),
   });
 
   /*
@@ -524,7 +625,11 @@ export async function patchBanner(
    */
   const assignments: SQL[] = (Object.keys(PATCHABLE) as (keyof BannerPatch)[])
     .filter((field) => patch[field] !== undefined)
-    .map((field) => sql`${sql.raw(PATCHABLE[field])} = ${patch[field]}`);
+    .map((field) =>
+      field === 'popup'
+        ? sql`popup = ${JSON.stringify(patch.popup)}::jsonb`
+        : sql`${sql.raw(PATCHABLE[field])} = ${patch[field]}`,
+    );
   assignments.push(sql`revision = revision + 1`, sql`updated_at = ${opts.now}`);
 
   const res = await db.execute(sql`

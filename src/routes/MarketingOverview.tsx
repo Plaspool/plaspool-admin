@@ -137,6 +137,7 @@ const LEDGER_ICON = {
  */
 const BANNER_CHIP: Record<DerivedBannerStatus, string> = {
   draft: 'chip--draft',
+  waiting: 'bnrchip--scheduled',
   scheduled: 'bnrchip--scheduled',
   live: 'bnrchip--live',
   ended: 'bnrchip--ended',
@@ -145,6 +146,7 @@ const BANNER_CHIP: Record<DerivedBannerStatus, string> = {
 
 const BANNER_WHAT: Record<DerivedBannerStatus, string> = {
   draft: 'Draft',
+  waiting: 'Waiting',
   scheduled: 'Scheduled',
   live: 'Live',
   ended: 'Ended',

@@ -1,10 +1,10 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import type { Context, MiddlewareHandler } from 'hono';
-import { UnauthenticatedError, readQuery } from '../../middleware/errors';
+import { pathParam, readJson, readQuery } from '../../middleware/errors';
 import { currentDb } from '../../app-env';
 import { viewerOf } from '../audiences/membership';
-import { listBannersForViewer } from './repo';
+import { listBannersForViewer, recordBannerView } from './repo';
 import type { AppEnv } from '../../app-env';
 
 export type BannerCustomerResolver = (
@@ -32,7 +32,6 @@ export function createCustomerBannerRoutes(deps: CustomerBannerDeps = {}): Hono<
 
   routes.get('/me/banners', async (c) => {
     const customer = await resolver(c);
-    if (!customer) throw new UnauthenticatedError();
     const { placement } = readQuery(c, BannersQuery);
     const banners = await listBannersForViewer(currentDb(c), {
       now: Date.now(),
@@ -41,6 +40,20 @@ export function createCustomerBannerRoutes(deps: CustomerBannerDeps = {}): Hono<
     });
     c.header('cache-control', NO_STORE);
     return c.json({ banners });
+  });
+
+  routes.post('/me/banners/:id/seen', async (c) => {
+    const customer = await resolver(c);
+    const { clicked } = await readJson(c, z.object({ clicked: z.boolean() }).strict());
+    if (customer) {
+      await recordBannerView(currentDb(c), {
+        bannerId: pathParam(c, 'id'),
+        customerId: customer.id,
+        clicked,
+        now: Date.now(),
+      });
+    }
+    return c.json({ ok: true });
   });
 
   return routes;
