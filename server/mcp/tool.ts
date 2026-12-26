@@ -37,9 +37,10 @@ export function tool<S extends z.ZodRawShape>(
     run: (args: z.infer<z.ZodObject<S>>) => Promise<unknown>;
   },
 ): void {
+  const title = (name[0]!.toUpperCase() + name.slice(1)).replace(/_/g, ' ').replace(/\b3d\b/, '3D');
   server.registerTool(
     name,
-    { description: a.description, inputSchema: z.object(a.input), annotations: a.hints },
+    { title, description: a.description, inputSchema: z.object(a.input), annotations: { title, ...a.hints } },
     async (args) => {
       try {
         const body = JSON.stringify(await a.run(args as z.infer<z.ZodObject<S>>));

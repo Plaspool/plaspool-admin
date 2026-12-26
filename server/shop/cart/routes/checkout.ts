@@ -693,7 +693,7 @@ const Location = z
  * then 400'd, naming a field and nothing else. Sharing the constant makes that
  * unrepresentable instead of merely tested.
  */
-const Address = z
+export const Address = z
   .object({
     name: str().min(1).max(ADDRESS_MAX_LENGTHS.name),
     line1: str().min(1).max(ADDRESS_MAX_LENGTHS.line1),

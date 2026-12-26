@@ -51,6 +51,7 @@ import SettingsDeliveryCourier from './routes/SettingsDeliveryCourier';
 import SettingsTeam from './routes/SettingsTeam';
 import SettingsWriting from './routes/SettingsWriting';
 import SettingsMysteryBox from './routes/SettingsMysteryBox';
+import { SettingsPrints } from './routes/SettingsPrints';
 import EmailBroadcasts from './routes/EmailBroadcasts';
 import EmailTemplates from './routes/EmailTemplates';
 import EmailSubscribers from './routes/EmailSubscribers';
@@ -278,6 +279,7 @@ const router = createHashRouter([
       { path: '/settings/team', element: <SettingsTeam /> },
       { path: '/settings/writing', element: <SettingsWriting /> },
       { path: '/settings/mystery-box', element: <SettingsMysteryBox /> },
+      { path: '/settings/prints', element: <SettingsPrints /> },
 
       /* A typo lands on Home rather than on a blank. `replace`, so Back does
          not return to the URL that matched nothing. */

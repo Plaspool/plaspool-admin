@@ -12,10 +12,8 @@ import { setPrice } from '../catalog/prices';
 import { createVariant, updateVariant } from '../catalog/variants';
 
 export const PRINT_FILE_TYPES = ['stl', '3mf', 'obj', 'step', 'stp'] as const;
-/* Cloudflare refuses a request body over 100 MB before the Worker sees it. */
-export const MAX_PRINT_FILE_BYTES = 95 * 1024 * 1024;
 
-export const PRINT_STATUSES = [
+const PRINT_STATUSES = [
   'awaiting_file', 'submitted', 'quoted', 'printing', 'done', 'declined', 'cancelled',
 ] as const;
 export type PrintStatus = (typeof PRINT_STATUSES)[number];
@@ -23,7 +21,7 @@ export type PrintStatus = (typeof PRINT_STATUSES)[number];
 export const PrintSpec = z
   .object({
     name: str().trim().min(1).max(100).describe('Short name for the item, e.g. "Laptop stand bracket"'),
-    material: z.enum(['PLA', 'PETG', 'ABS', 'ASA', 'TPU', 'Not sure']).describe('Use "Not sure" to let the shop advise'),
+    material: str().trim().min(1).max(40).describe('Usually PLA, PETG, ABS, ASA or TPU. Use "Not sure" to let the shop advise'),
     colour: str().trim().min(1).max(60),
     quantity: z.number().int().min(1).max(1000),
     size: str().trim().min(1).max(200).describe('Finished size or scale, with units, e.g. "120 x 40 x 15 mm" or "as modelled, file is in mm"'),
@@ -37,12 +35,17 @@ export const PrintSpec = z
   .strict();
 export type PrintSpec = z.infer<typeof PrintSpec>;
 
+/** Where a job is in the queue. Everything after payment that the order already knows is read from the order. */
+export type PrintStage = PrintStatus | 'paid' | 'shipped' | 'delivered';
+
 export interface PrintRequest {
   id: string;
   reference: string;
   customerId: string;
   customerEmail: string | null;
   status: PrintStatus;
+  stage: PrintStage;
+  link: string;
   spec: PrintSpec;
   address: Record<string, unknown>;
   fileKey: string | null;
@@ -50,17 +53,32 @@ export interface PrintRequest {
   fileSize: number | null;
   quoteAmount: number | null;
   quoteNote: string | null;
+  quoteWeight: number | null;
+  leadDays: number | null;
+  staffNote: string;
   variantId: string | null;
   cartId: string | null;
+  orderId: string | null;
   orderNumber: string | null;
   createdAt: number;
+  updatedAt: number;
 }
 
 const json = <T>(value: unknown): T => (typeof value === 'string' ? JSON.parse(value) : value) as T;
 const text = (value: unknown): string | null => (value == null ? null : String(value));
 const linkHash = (token: string) =>
   createHmac('sha256', getEnv().SESSION_SECRET).update(`print:${token}`).digest('hex');
-const newLink = () => randomBytes(24).toString('base64url');
+/* Derived from the id, so the same link can be shown again without storing it. */
+const linkFor = (id: string) =>
+  createHmac('sha256', getEnv().SESSION_SECRET).update(`print-link:${id}`).digest('base64url').slice(0, 32);
+
+function stageOf(row: Record<string, unknown>): PrintStage {
+  const status = String(row.status) as PrintStatus;
+  if (row.order_id == null) return status;
+  if (row.delivered === true) return 'delivered';
+  if (row.shipped === true) return 'shipped';
+  return status === 'quoted' ? 'paid' : status;
+}
 
 function toRequest(row: Record<string, unknown>): PrintRequest {
   return {
@@ -69,6 +87,8 @@ function toRequest(row: Record<string, unknown>): PrintRequest {
     customerId: String(row.customer_id),
     customerEmail: text(row.customer_email),
     status: String(row.status) as PrintStatus,
+    stage: stageOf(row),
+    link: linkFor(String(row.id)),
     spec: json<PrintSpec>(row.spec),
     address: json<Record<string, unknown>>(row.address),
     fileKey: text(row.file_key),
@@ -76,18 +96,30 @@ function toRequest(row: Record<string, unknown>): PrintRequest {
     fileSize: row.file_size == null ? null : Number(row.file_size),
     quoteAmount: row.quote_amount == null ? null : Number(row.quote_amount),
     quoteNote: text(row.quote_note),
+    quoteWeight: row.quote_weight == null ? null : Number(row.quote_weight),
+    leadDays: row.lead_days == null ? null : Number(row.lead_days),
+    staffNote: String(row.staff_note ?? ''),
     variantId: text(row.variant_id),
     cartId: text(row.cart_id),
+    orderId: text(row.order_id),
     orderNumber: text(row.order_number),
     createdAt: toEpochMs(row.created_at),
+    updatedAt: toEpochMs(row.updated_at),
   };
 }
 
 const SELECT = sql`
-  SELECT r.*, c.email AS customer_email,
-         (SELECT o.order_number FROM shop_order_lines l JOIN shop_orders o ON o.id = l.order_id
-           WHERE l.sku LIKE r.reference || '-%' AND o.status NOT IN ('cancelled', 'refunded') LIMIT 1) AS order_number
-    FROM shop_print_requests r JOIN shop_customers c ON c.id = r.customer_id`;
+  SELECT r.*, c.email AS customer_email, ord.*
+    FROM shop_print_requests r
+    JOIN shop_customers c ON c.id = r.customer_id
+    LEFT JOIN LATERAL (
+      SELECT o.id AS order_id, o.order_number,
+             EXISTS (SELECT 1 FROM shop_fulfillments f WHERE f.order_id = o.id AND f.status = 'delivered') AS delivered,
+             (o.status = 'fulfilled' OR
+              EXISTS (SELECT 1 FROM shop_fulfillments f WHERE f.order_id = o.id AND f.status = 'shipped')) AS shipped
+        FROM shop_order_lines l JOIN shop_orders o ON o.id = l.order_id
+       WHERE l.sku LIKE r.reference || '-%' AND o.status NOT IN ('cancelled', 'refunded')
+       LIMIT 1) ord ON true`;
 
 export async function createPrint(
   db: Db,
@@ -95,7 +127,7 @@ export async function createPrint(
 ): Promise<{ id: string; reference: string; link: string }> {
   const now = Date.now();
   const id = `prq_${randomBytes(12).toString('hex')}`;
-  const link = newLink();
+  const link = linkFor(id);
   const alphabet = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
   const reference = `P3D-${Array.from({ length: 6 }, () => alphabet[randomInt(alphabet.length)]).join('')}`;
   await db.execute(sql`
@@ -132,11 +164,50 @@ export async function getPrintByLink(db: Db, link: string): Promise<PrintRequest
   return toRequest(res.rows[0]);
 }
 
-/** Only the hash is stored, so showing the link again means minting a new one. */
-export async function renewLink(db: Db, id: string): Promise<string> {
-  const link = newLink();
-  await db.execute(sql`UPDATE shop_print_requests SET link_hash = ${linkHash(link)} WHERE id = ${id}`);
-  return link;
+/** Requests made before links were derived still hold a random one, so point them at theirs. */
+export async function claimLinks(db: Db, prints: PrintRequest[]): Promise<void> {
+  if (prints.length === 0) return;
+  const rows = sql.join(prints.map((p) => sql`(${p.id}::text, ${linkHash(p.link)}::text)`), sql`, `);
+  await db.execute(sql`
+    UPDATE shop_print_requests r SET link_hash = v.hash
+      FROM (VALUES ${rows}) AS v(id, hash) WHERE r.id = v.id AND r.link_hash <> v.hash`);
+}
+
+export async function setPrintAddress(db: Db, id: string, address: object): Promise<void> {
+  await db.execute(sql`UPDATE shop_print_requests SET address = ${JSON.stringify(address)}::jsonb WHERE id = ${id}`);
+}
+
+export async function setStaffNote(db: Db, id: string, note: string): Promise<void> {
+  await db.execute(sql`UPDATE shop_print_requests SET staff_note = ${note} WHERE id = ${id}`);
+}
+
+export interface PrintSettings {
+  enabled: boolean;
+  maxFileMb: number;
+  materials: string[];
+  turnaround: string;
+  revision: number;
+}
+
+export async function getPrintSettings(db: Db): Promise<PrintSettings> {
+  const row = (await db.execute(sql`SELECT * FROM shop_print_settings WHERE id = 'main'`)).rows[0];
+  if (!row) return { enabled: false, maxFileMb: 95, materials: [], turnaround: '', revision: 0 };
+  return {
+    enabled: row.enabled === true,
+    maxFileMb: Number(row.max_file_mb),
+    materials: json<string[]>(row.materials),
+    turnaround: String(row.turnaround),
+    revision: Number(row.revision),
+  };
+}
+
+export async function savePrintSettings(db: Db, next: PrintSettings, actorId: string): Promise<boolean> {
+  const res = await db.execute(sql`
+    UPDATE shop_print_settings
+       SET enabled = ${next.enabled}, max_file_mb = ${next.maxFileMb}, materials = ${JSON.stringify(next.materials)}::jsonb,
+           turnaround = ${next.turnaround}, revision = revision + 1, updated_at = ${Date.now()}, updated_by = ${actorId}::uuid
+     WHERE id = 'main' AND revision = ${next.revision} RETURNING 1`);
+  return res.rows.length > 0;
 }
 
 export async function attachFile(
@@ -163,14 +234,16 @@ const MOVES: Partial<Record<PrintStatus, readonly PrintStatus[]>> = {
   cancelled: ['awaiting_file', 'submitted', 'quoted'],
 };
 
-export async function movePrint(db: Db, print: PrintRequest, to: PrintStatus): Promise<PrintRequest> {
+export async function movePrint(db: Db, print: PrintRequest, to: PrintStatus, note?: string): Promise<PrintRequest> {
   const paid = print.orderNumber !== null;
   if (!MOVES[to]?.includes(print.status)) throw new BadRequestError('status');
   if (to === 'printing' && !paid) throw new BadRequestError('not_paid');
   if ((to === 'declined' || to === 'cancelled') && paid) throw new BadRequestError('already_paid');
-  await db.execute(sql`
-    UPDATE shop_print_requests SET status = ${to}, updated_at = ${Date.now()}
-     WHERE id = ${print.id} AND status = ${print.status}`);
+  const moved = await db.execute(sql`
+    UPDATE shop_print_requests
+       SET status = ${to}, quote_note = COALESCE(${note ?? null}::text, quote_note), updated_at = ${Date.now()}
+     WHERE id = ${print.id} AND status = ${print.status} RETURNING 1`);
+  if (moved.rows.length === 0) throw new BadRequestError('status');
   if (print.variantId && (to === 'declined' || to === 'cancelled')) await retire(db, print.variantId);
   return getPrint(db, print.id);
 }
@@ -183,8 +256,8 @@ async function retire(db: Db, variantId: string): Promise<void> {
 export async function quotePrint(
   db: Db,
   print: PrintRequest,
-  a: { amount: number; weightGrams: number; note: string | null; actor: AuthUser },
-): Promise<{ print: PrintRequest; link: string }> {
+  a: { amount: number; weightGrams: number; leadDays: number | null; note: string | null; actor: AuthUser },
+): Promise<PrintRequest> {
   if (print.orderNumber) throw new BadRequestError('already_paid');
   if (print.status !== 'submitted' && print.status !== 'quoted') throw new BadRequestError('status');
   const now = Date.now();
@@ -208,11 +281,11 @@ export async function quotePrint(
     a.actor,
   );
   await setPrice(db, variant.id, { amount: a.amount, currency: 'NGN' });
-  const link = newLink();
   const res = await db.execute(sql`
     UPDATE shop_print_requests
-       SET status = 'quoted', quote_amount = ${a.amount}, quote_note = ${a.note}, variant_id = ${variant.id},
-           cart_id = NULL, link_hash = ${linkHash(link)}, updated_at = ${now}
+       SET status = 'quoted', quote_amount = ${a.amount}, quote_note = ${a.note},
+           quote_weight = ${a.weightGrams}, lead_days = ${a.leadDays}, variant_id = ${variant.id},
+           cart_id = NULL, link_hash = ${linkHash(print.link)}, updated_at = ${now}
      WHERE id = ${print.id} AND status = ${print.status}
        AND variant_id IS NOT DISTINCT FROM ${print.variantId} RETURNING 1`);
   if (res.rows.length === 0) {
@@ -220,5 +293,5 @@ export async function quotePrint(
     throw new BadRequestError('status');
   }
   if (print.variantId) await updateVariant(db, print.variantId, { status: 'discontinued' });
-  return { print: await getPrint(db, print.id), link };
+  return getPrint(db, print.id);
 }

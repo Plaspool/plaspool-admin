@@ -134,6 +134,7 @@ export const NAV_FOOT: NavEntry[] = [
       { to: '/settings/assistant', label: 'AI assistant' },
       { to: '/settings/shipping', label: 'Shipping' },
       { to: '/settings/delivery-courier', label: 'Delivery courier' },
+      { to: '/settings/prints', label: '3D printing' },
       { to: '/settings/mystery-box', label: 'Mystery box' },
       { to: '/settings/notifications', label: 'Notifications' },
       { to: '/settings/team', label: 'Team' },
