@@ -47,6 +47,7 @@ import type {
 } from '../../../../shared/marketing/discounts';
 import type {
   PromotionCandidate,
+  PromotionOffer,
   PromotionPort,
 } from '../../../../shared/marketing/promotions';
 import type { CodeDiscount } from '../../../../shared/commerce/ports';
@@ -983,6 +984,8 @@ type PriceOutcome =
       frozenLines: StoredCheckoutLine[];
       redemption: FrozenRedemption | null;
       offers: AddOnOffer[];
+      /** Every automatic offer this cart qualifies for, priced (migration 1540). */
+      promotions: PromotionOffer[];
     }
   | { ok: false; reason: 'empty_cart' }
   | { ok: false; reason: 'no_shipping_address' }
@@ -1259,11 +1262,18 @@ async function priceCart(
    * reproducible. Nothing here reserves: like `validate()`, two tabs can both see
    * an offer and the cap is settled at capture.
    *
+   * "THE CHEAPEST WINS" IS THE DEFAULT AND NOT THE RULE, since migration 1540. The
+   * same loop reports every priced candidate back as `promotions`, and a shopper who
+   * has answered that list gets the one they named instead — see the `wanted` read
+   * below. Cheapest-by-default is what an untouched cart still does, so every basket
+   * written before the column existed is priced identically.
+   *
    * Sits BEFORE the points quote on purpose. `redemption` is capped as a share of
    * the UNDISCOUNTED total, so the promotion must not have been folded into `base`
    * — it only feeds the real pass below, exactly as a typed code does.
    */
   let promotion: FrozenPromotion | null = null;
+  const promotions: PromotionOffer[] = [];
   if (discount === null && config.promotions && base.ok) {
     const judged = await config.promotions(db).resolve({
       email: cart.email,
@@ -1272,9 +1282,10 @@ async function priceCart(
       now,
     });
     if (judged.ok) {
-      let best: { candidate: PromotionCandidate; grandTotal: number } | null = null;
+      const whole = base.totals.grandTotal.amount;
+      const priced: { candidate: PromotionCandidate; grandTotal: number }[] = [];
       for (const candidate of judged.candidates) {
-        const priced = computeTotals({
+        const computed = computeTotals({
           currency: cart.currency,
           lines: totalsLines,
           shipping,
@@ -1283,16 +1294,55 @@ async function priceCart(
           discount: candidate.discount,
           addOns: addOns.applied,
         });
-        if (!priced.ok) continue;
-        const grandTotal = priced.totals.grandTotal.amount;
-        if (best === null || grandTotal < best.grandTotal) best = { candidate, grandTotal };
+        if (!computed.ok) continue;
+        const grandTotal = computed.totals.grandTotal.amount;
+        priced.push({ candidate, grandTotal });
+        promotions.push({
+          id: candidate.promotionId,
+          key: candidate.promotionKey,
+          code: candidate.code,
+          label: candidate.discount.label,
+          purpose: candidate.purpose,
+          savingMinor: whole - grandTotal,
+        });
       }
-      if (best) {
-        discount = best.candidate.discount;
+      /* Best-effort ordering for a list a person reads: what saves most first. The
+         winner below is still chosen over `priced` in candidate order, so the
+         tie-break this file documents stays `promotion.key` and not this sort. */
+      promotions.sort((a, b) => b.savingMinor - a.savingMinor || a.key.localeCompare(b.key));
+
+      let best: { candidate: PromotionCandidate; grandTotal: number } | null = null;
+      for (const p of priced) {
+        if (best === null || p.grandTotal < best.grandTotal) best = p;
+      }
+
+      /*
+       * THE SHOPPER'S OWN WORD, if they gave one (migration 1540).
+       *
+       * `'none'` means they looked at the list and declined it, so nothing is applied
+       * even though `promotions` is non-empty and the review step still shows it — a
+       * refusal has to stay reversible on the same screen that took it.
+       *
+       * A stored id that is no longer among the candidates falls back to the best
+       * rather than refusing the checkout. A campaign can be archived, a code switched
+       * off, or the basket can change so the scope no longer matches while the shopper
+       * is on the payment step, and "your basket cannot be priced" is the wrong
+       * sentence for a discount quietly disappearing. The offers list is rebuilt from
+       * what qualifies now, so the screen never claims the stale one is applied.
+       */
+      const wanted = cart.promotionChoice;
+      const chosen =
+        wanted === 'none'
+          ? null
+          : wanted === null
+            ? best
+            : (priced.find((p) => p.candidate.promotionId === wanted) ?? best);
+      if (chosen) {
+        discount = chosen.candidate.discount;
         promotion = {
-          id: best.candidate.promotionId,
-          key: best.candidate.promotionKey,
-          code: best.candidate.code,
+          id: chosen.candidate.promotionId,
+          key: chosen.candidate.promotionKey,
+          code: chosen.candidate.code,
         };
       }
     }
@@ -1351,6 +1401,7 @@ async function priceCart(
     frozenLines,
     redemption,
     offers: addOns.offers,
+    promotions,
   };
 }
 
@@ -1458,7 +1509,14 @@ export interface PreviewRedemption {
 }
 
 export type PreviewOutcome =
-  | { ok: true; totals: FrozenTotals; redemption: PreviewRedemption | null; addOns: AddOnOffer[] }
+  | {
+      ok: true;
+      totals: FrozenTotals;
+      redemption: PreviewRedemption | null;
+      addOns: AddOnOffer[];
+      /** Every automatic offer on this cart, priced, so the shopper can switch (1540). */
+      promotions: PromotionOffer[];
+    }
   | PricingRefusal;
 
 /**
@@ -1516,6 +1574,7 @@ export async function previewCheckout(
         }
       : null,
     addOns: priced.offers,
+    promotions: priced.promotions,
   };
 }
 
@@ -1638,6 +1697,84 @@ async function writeDiscountCode(
   };
   if (after.status !== 'open') throw new CartPreconditionError('discount', snap);
   throw new CartStaleWriteError(base, after.revision, snap);
+}
+
+// ------------------------------------------------------- automatic promotions
+
+export type PromotionChoiceOutcome =
+  | { ok: true; cart: Cart; promotions: PromotionOffer[] }
+  /** Not one of this cart's offers right now — unknown id, or a typed code owns the
+   *  discount slot, or the cart cannot be priced yet. */
+  | { ok: false; reason: 'not_offered' };
+
+/**
+ * Record which automatic offer the shopper wants (migration 1540).
+ *
+ * ════════════════════════════════════════════════════════════════════════
+ * THE OFFER LIST IS THE AUTHORITY, not the id's existence. `previewCheckout` is run
+ * first and the id must appear in what it just priced, which is the only check that
+ * means anything: a programme can be live in the table and still not apply to THIS
+ * basket, because its code is scoped to a category the cart does not contain. Accepting
+ * an id on existence alone would store a preference that silently never fires.
+ *
+ * THE DECLINE IS NOT VALIDATED THAT WAY, on purpose. `'none'` has to be storable on a
+ * cart that currently shows nothing — an offer can appear later, when the address lands
+ * and a shipping-scoped code starts to apply — and a shopper who said "no discounts"
+ * must still mean it when it does. Refusing the refusal would be the dead end this
+ * route exists to avoid.
+ *
+ * OPEN CART ONLY, CAS LIKE EVERY OTHER WRITE, same as `setAddOnChoice`. The answer
+ * comes back with a fresh offer list so the client never has to guess what the switch
+ * did to the others.
+ * ════════════════════════════════════════════════════════════════════════
+ */
+export async function setPromotionChoice(
+  db: Db,
+  catalog: CatalogPort,
+  config: CheckoutConfig,
+  a: { cartId: string; promotionId: string | null; baseRevision?: number; now: number },
+): Promise<PromotionChoiceOutcome> {
+  const cart = await getCart(db, a.cartId);
+  if (!cart) throw new NotFoundError(a.cartId);
+  const snap = { id: cart.id, status: cart.status, revision: cart.revision, currency: cart.currency };
+  if (cart.status !== 'open') throw new CartPreconditionError('promotion_choice', snap);
+
+  let value: string;
+  if (a.promotionId === null) {
+    value = 'none';
+  } else {
+    const preview = await previewCheckout(db, catalog, config, { cartId: a.cartId });
+    const offer = preview.ok
+      ? preview.promotions.find((o) => o.id === a.promotionId)
+      : undefined;
+    if (!offer) return { ok: false, reason: 'not_offered' };
+    value = offer.id;
+  }
+
+  const base = a.baseRevision ?? cart.revision;
+  const res = await db.execute(sql`
+    UPDATE shop_carts
+       SET promotion_choice = ${value},
+           revision = revision + 1,
+           updated_at = ${a.now}
+     WHERE id = ${a.cartId} AND revision = ${base} AND status = 'open'
+    RETURNING revision`);
+  if (res.rows.length === 0) {
+    const after = await getCart(db, a.cartId);
+    if (!after) throw new NotFoundError(a.cartId);
+    const afterSnap = {
+      id: after.id,
+      status: after.status,
+      revision: after.revision,
+      currency: after.currency,
+    };
+    if (after.status !== 'open') throw new CartPreconditionError('promotion_choice', afterSnap);
+    throw new CartStaleWriteError(base, after.revision, afterSnap);
+  }
+
+  const after = (await getCart(db, a.cartId))!;
+  const fresh = await previewCheckout(db, catalog, config, { cartId: a.cartId });
+  return { ok: true, cart: after, promotions: fresh.ok ? fresh.promotions : [] };
 }
 
 /**
