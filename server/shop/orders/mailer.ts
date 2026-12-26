@@ -234,48 +234,18 @@ export interface StaffOrderMailView extends OrderMailView {
   itemCount: number;
 }
 
-/**
- * Minor units to a human string, WITHOUT `Intl.NumberFormat`.
- *
- * `Intl` would need a locale, and a locale is a decision nobody has made here; it
- * also formats differently across Node builds with different ICU data, which would
- * make a test either brittle or untestable. Two-decimal minor units with the ISO
- * code beside them is unambiguous in every locale, which is what an invoice needs.
- *
- * `MINOR_UNIT_DIGITS` is 2 and is a KNOWN SIMPLIFICATION: JPY has none and KWD has
- * three. Contract §13 pins one store currency for v1, so this is correct for that
- * currency and wrong for a shop that switches to yen — which is why the digits are
- * a named constant with this note on it rather than a `/ 100` buried in a template.
- */
-const MINOR_UNIT_DIGITS = 2;
-
-export function formatAmount(minorUnits: number, currency: string): string {
-  const negative = minorUnits < 0;
-  const magnitude = Math.abs(minorUnits);
-  const divisor = 10 ** MINOR_UNIT_DIGITS;
-  const whole = Math.trunc(magnitude / divisor);
-  const fraction = String(magnitude % divisor).padStart(MINOR_UNIT_DIGITS, '0');
-  return `${negative ? '-' : ''}${whole}.${fraction} ${currency}`;
-}
-
-/**
- * How a CHARGED amount is written: `GH₵707.72`, `KSh 1,234.50`, `CFA 70,772`.
- *
- * DIFFERENT FROM `formatAmount` ON PURPOSE. That one prints every order total
- * and changing it would re-word every email this shop has ever sent; this one
- * prints only the figure a shopper will find on their bank statement, which is
- * why it carries the currency's own symbol and grouping.
- *
- * THE EXPONENT COMES FROM `CURRENCY_EXPONENT`, never an assumed 100: UGX, XOF,
- * XAF and RWF have no minor unit, and dividing their amounts by 100 would tell
- * a shopper they paid a hundredth of what they did.
- */
-const CHARGE_SYMBOL: Readonly<Record<string, string>> = Object.freeze({
+const CURRENCY_SYMBOL: Readonly<Record<string, string>> = Object.freeze({
   NGN: '₦', GHS: 'GH₵', USD: '$', GBP: '£', EUR: '€', ZAR: 'R', ZMW: 'K', EGP: 'E£',
   KES: 'KSh ', TZS: 'TSh ', UGX: 'USh ', XOF: 'CFA ', XAF: 'FCFA ', RWF: 'RF ',
 });
 
-/** `null` for a currency with no known exponent — never a guessed number. */
+/**
+ * How a CHARGED amount is written: `GH₵707.72`, `KSh 1,234.50`, `CFA 70,772`.
+ *
+ * No `Intl.NumberFormat`: its output moves with the runtime's ICU data. The
+ * exponent comes from `CURRENCY_EXPONENT`, never an assumed 100: UGX, XOF, XAF
+ * and RWF have no minor unit. `null` for a currency with no known exponent.
+ */
 export function formatCharged(minorUnits: number, currency: string): string | null {
   const code = currency.toUpperCase();
   const exponent = CURRENCY_EXPONENT[code];
@@ -285,8 +255,16 @@ export function formatCharged(minorUnits: number, currency: string): string | nu
   const whole = String(Math.trunc(magnitude / divisor)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   const fraction =
     exponent === 0 ? '' : `.${String(magnitude % divisor).padStart(exponent, '0')}`;
-  const symbol = CHARGE_SYMBOL[code] ?? `${code} `;
+  const symbol = CURRENCY_SYMBOL[code] ?? `${code} `;
   return `${minorUnits < 0 ? '-' : ''}${symbol}${whole}${fraction}`;
+}
+
+/** Every price in an email: `₦53,000`, or `₦53,000.50` when there are kobo. */
+export function formatAmount(minorUnits: number, currency: string): string {
+  const text = formatCharged(minorUnits, currency);
+  return text === null
+    ? `${(minorUnits / 100).toFixed(2)} ${currency}`
+    : text.replace(/\.0+$/, '');
 }
 
 /**
