@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { ArrowLeft, ArrowUp, Check, Copy, History, Maximize2, Minimize2, SquarePen, ThumbsDown, ThumbsUp, Trash2, X } from 'lucide-react';
-import { ASSISTANT_NAME, QUESTIONS_PER_CHAT, QUESTION_MAX, type AssistantBlock, type AssistantChat, type AssistantMessage } from '../../../shared/assistant';
+import { ASSISTANT_NAME, QUESTIONS_PER_CHAT, QUESTION_MAX, type AssistantChat, type AssistantMessage } from '../../../shared/assistant';
 import { assistantApi } from '../../data/api-assistant';
-import { Answer } from './Answer';
+import { Answer, streamMs } from './Answer';
 import { Block } from './blocks';
 import { Feedback } from './Feedback';
 import { Loopy } from './Loopy';
@@ -265,33 +265,48 @@ function Status({ text }: { text: string }) {
   );
 }
 
+/** Answers whose words have already played, so coming back to the chat does not play them again. */
+const played = new Set<string>();
+
 function Reply({
   message,
   status,
-  blocks,
   fresh,
   onRate,
 }: {
   message: AssistantMessage | null;
   status: string | null;
-  blocks: AssistantBlock[];
   fresh: boolean;
   onRate: Assistant['rate'];
 }) {
+  const [, redraw] = useState(0);
+  const playing = message && fresh && !played.has(message.id) ? message : null;
+  useEffect(() => {
+    if (!playing) return;
+    const timer = window.setTimeout(() => {
+      played.add(playing.id);
+      redraw((n) => n + 1);
+    }, streamMs(playing.text));
+    return () => window.clearTimeout(timer);
+  }, [playing]);
   return (
     <div className="lp-reply">
       {message ? (
         <div className="lp-bubble">
-          <Answer text={message.text} fresh={fresh} />
+          <Answer text={message.text} fresh={playing !== null} />
           {message.checked ? null : <p className="lp-warn">This is an older answer from before Loopy checked every figure. Ask it again for a correct one.</p>}
         </div>
       ) : status ? (
         <Status text={status} />
       ) : null}
-      {blocks.map((block, i) => (
-        <Block key={i} block={block} />
-      ))}
-      {message ? <Actions message={message} onRate={onRate} /> : null}
+      {message && !playing ? (
+        <>
+          {message.blocks.map((block, i) => (
+            <Block key={i} id={`${message.id}:${i}`} block={block} />
+          ))}
+          <Actions message={message} onRate={onRate} />
+        </>
+      ) : null}
     </div>
   );
 }
@@ -320,7 +335,7 @@ export function Panel({
   const [view, setView] = useState<'chat' | 'recents'>('chat');
   const starters = useStarters();
   const log = useRef<HTMLDivElement>(null);
-  const { messages, status, blocks, error, freshId, chat } = assistant;
+  const { messages, status, error, freshId, chat } = assistant;
 
   /* The newest question stays at the top of the view, with its answer growing below it. */
   useEffect(() => {
@@ -408,7 +423,7 @@ export function Panel({
                 {messages.flatMap((m, i) => {
                   if (m.role === 'assistant') {
                     return (
-                      <Reply key={`re-${messages[i - 1]?.id}`} message={m} status={null} blocks={m.blocks} fresh={m.id === freshId} onRate={assistant.rate} />
+                      <Reply key={`re-${messages[i - 1]?.id}`} message={m} status={null} fresh={m.id === freshId} onRate={assistant.rate} />
                     );
                   }
                   const mine = (
@@ -421,7 +436,7 @@ export function Panel({
                   const day =
                     before && sameDay(before.createdAt, m.createdAt) ? [] : [<p key={`day-${m.id}`} className="lp-day">{dayLine(m.createdAt)}</p>];
                   return m === last && status
-                    ? [...day, mine, <Reply key={`re-${m.id}`} message={null} status={status} blocks={blocks} fresh={false} onRate={assistant.rate} />]
+                    ? [...day, mine, <Reply key={`re-${m.id}`} message={null} status={status} fresh={false} onRate={assistant.rate} />]
                     : [...day, mine];
                 })}
                 {error ? (

@@ -18,7 +18,7 @@ const look = (title: string, body: string, anchor: GuideAnchor = 'screen', targe
   advance: 'manual',
   ...(target ? { target } : {}),
 });
-const save: GuideStep = { anchor: 'save-changes', title: 'Save', body: 'This bar appears once something has changed.', advance: 'click' };
+const save: GuideStep = { anchor: 'save-changes', title: 'Save', body: '', advance: 'click' };
 
 /** Everything created or changed on a screen of its own, with nothing to look up first. */
 export const HOW_TO = {
@@ -29,7 +29,7 @@ export const HOW_TO = {
     steps: [
       field('Title', 'Name the product', 'Customers see this name.'),
       field('Price', 'Enter the price', 'What customers pay.'),
-      field('Cost price', 'Enter the cost price', 'What one costs you. Your profit figures need it.'),
+      field('Cost price', 'Enter the cost price', 'What one costs you. Customers never see it.'),
       field('Stock', 'Enter the stock', 'How many you have ready to sell.'),
       look('Finish the rest', 'Add photos and a category, then save. It stays a draft until you publish it.'),
     ],
@@ -39,7 +39,7 @@ export const HOW_TO = {
     path: '/products/categories',
     domain: 'products',
     steps: [
-      click('Add category', 'Press Add category', 'A window opens.'),
+      click('Add category', 'Press Add category', ''),
       field('Name', 'Name it', 'Customers see this in the shop.'),
       click('Add category', 'Save it', 'Products can use it straight away.'),
     ],
@@ -93,7 +93,7 @@ export const HOW_TO = {
     title: 'Set up card payments',
     path: '/settings/payments',
     domain: 'payments',
-    steps: [field('Card payments go through', 'Choose who takes card payments', 'It needs its keys in place before customers can pay with it.')],
+    steps: [field('Card payments go through', 'Choose who takes card payments', 'Pick one that has its keys.')],
   },
   order_alerts: {
     title: 'Get told about new orders',
@@ -122,7 +122,7 @@ export const HOW_TO = {
     path: '/settings/team',
     domain: 'team',
     steps: [
-      click('Invite member', 'Press Invite member', 'A window opens.'),
+      click('Invite member', 'Press Invite member', ''),
       field('Email', 'Enter their email', 'The invite goes there.'),
       look('Pick their role', 'The role decides what they can open.'),
       click('Create invite', 'Create the invite', 'You also get a link to send them.'),
@@ -139,7 +139,7 @@ export const HOW_TO = {
     path: '/promotions/audiences',
     domain: 'marketing',
     steps: [
-      click('New audience', 'Press New audience', 'A window opens.'),
+      click('New audience', 'Press New audience', ''),
       field('Name', 'Name it', 'Only your team sees this.'),
       field('Who is in it', 'Choose who is in it', 'You can add extra emails below.'),
       click('New audience', 'Save it', 'Promotions and popups can use it now.'),
@@ -187,7 +187,7 @@ export const HOW_TO = {
     path: '/emails/subscribers',
     domain: 'marketing',
     steps: [
-      click('Add subscriber', 'Press Add subscriber', 'A window opens.'),
+      click('Add subscriber', 'Press Add subscriber', ''),
       field('Email', 'Enter their email', 'Only add people who agreed to it.'),
       click('Add subscriber', 'Save it', 'They get the next newsletter.'),
     ],
@@ -202,7 +202,7 @@ export const HOW_TO = {
     title: 'Feature a blog post',
     path: '/content/featured',
     domain: 'content',
-    steps: [click('Feature a post', 'Press Feature a post', 'Then choose from your published posts.')],
+    steps: [click('Feature a post', 'Press Feature a post', ''), look('Choose the post', 'Only published posts show here.')],
   },
   ask_how_they_heard: {
     title: 'Ask buyers how they found you',
