@@ -20,12 +20,7 @@ import type { Basket } from '../shop/admin/prospects';
  * first version — a nudge that says "x" instead would be the one message in the
  * lifecycle that reads differently for no reason.
  *
- * MONEY IS `formatAmount`, NOT THE ADMIN'S ₦ FORMAT. `server/shop/orders/mailer.ts`
- * already prints "3000.00 NGN" on every receipt a customer receives; a shopper who
- * gets this nudge and later a receipt for the same basket must see one money
- * format, not two. CLAUDE.md §7's naira-symbol rule is about ADMIN SCREENS, and
- * `formatAmount`'s own header explains why it avoids `Intl.NumberFormat` — no
- * locale decision has been made, and ICU data differs across Node builds.
+ * MONEY IS `formatAmount`, so this nudge and a later receipt read the same.
  *
  * ⚠️  EVERY FIELD GOING IN IS ESCAPED, BY `lineTable`/`esc`; THE ASSEMBLED
  *     MARKUP THEN GOES INTO THE MESSAGE UNESCAPED — see `TEMPLATE_BLOCKS` in
