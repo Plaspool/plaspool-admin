@@ -313,7 +313,17 @@ export function costNote(s: SoldFigures): string | null {
   return parts.length ? parts.join(' ') : null;
 }
 
-export function SalesTable({ rows, loading, showItem = false }: { rows: SaleRow[]; loading: boolean; showItem?: boolean }) {
+export function SalesTable({
+  title,
+  rows,
+  loading,
+  showItem = false,
+}: {
+  title: ReactNode;
+  rows: SaleRow[];
+  loading: boolean;
+  showItem?: boolean;
+}) {
   const canOpen = useCan('orders');
   const columns: Column<SaleRow>[] = [
     {
@@ -371,6 +381,7 @@ export function SalesTable({ rows, loading, showItem = false }: { rows: SaleRow[
   return (
     <DataTable
       caption={showItem ? 'Discounted sales' : 'Item sales'}
+      title={title}
       columns={columns}
       rows={rows}
       rowKey={(r) => r.id}

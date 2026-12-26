@@ -133,6 +133,7 @@ export function DataTable<T, V extends string = string>({
   footer,
   caption,
   tabs,
+  title,
   search,
   filter,
   sort,
@@ -154,6 +155,8 @@ export function DataTable<T, V extends string = string>({
   footer?: ReactNode;
   caption: string;
   tabs?: TabsConfig<V>;
+  /** Heads the table when there is no search box. */
+  title?: ReactNode;
   search?: SearchConfig;
   filter?: FilterConfig;
   sort?: SortConfig;
@@ -267,7 +270,7 @@ export function DataTable<T, V extends string = string>({
     });
   }, [rows, rowKey]);
   const hasViewMenu = Boolean(sort) || hideable.length > 0;
-  const hasHead = Boolean(tabs) || Boolean(search) || hasViewMenu;
+  const hasHead = Boolean(tabs) || Boolean(search) || Boolean(title) || hasViewMenu;
 
   return (
     <div className="tcard">
@@ -288,7 +291,7 @@ export function DataTable<T, V extends string = string>({
         </div>
       ) : null}
 
-      {hasHead && (search || filter || hasViewMenu) ? (
+      {hasHead && (search || title || filter || hasViewMenu) ? (
         <div className="tfilter">
           {search ? (
             <div className="tfilter__search">
@@ -303,7 +306,10 @@ export function DataTable<T, V extends string = string>({
               />
             </div>
           ) : (
-            <span className="spacer" />
+            <>
+              {title ? <div className="tfilter__title">{title}</div> : null}
+              <span className="spacer" />
+            </>
           )}
           {filter ? (
             <SearchSelect
