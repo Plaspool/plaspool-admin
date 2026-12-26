@@ -117,6 +117,19 @@ export interface Promotion {
   rewardDelayDays: number | null;
   discountCodeId: string | null;
   memberCodeTemplateId: string | null;
+  /** The saved bucket this programme is AIMED at, or null for "only the people on the
+   *  member list". An ADDITION, never a replacement: see `audienceMatch` in
+   *  `../audiences/membership.ts` for who counts as inside one. */
+  audienceId: string | null;
+  /** Migration 1520. Whether the aimed-at audience gets a letter when the programme
+   *  goes out, alongside the member list. Opt-IN, because a campaign email to a
+   *  bucket is the one marketing write a customer feels. */
+  notifyEmail: boolean;
+  /** Extra sentence for the letter, or null for the template's own wording. */
+  letterNote: string | null;
+  /** When the letters were queued, or null for never. Written ONLY by
+   *  `queuePromotionLetters` — not patchable, because it is evidence rather than policy. */
+  notifiedAt: number | null;
   evidenceFields: EvidenceField[];
   seeded: boolean;
   note: string | null;
@@ -179,6 +192,9 @@ export type PromotionDraft = {
   evidenceFields?: EvidenceField[];
   discountCodeId?: string | null;
   memberCodeTemplateId?: string | null;
+  audienceId?: string | null;
+  notifyEmail?: boolean;
+  letterNote?: string | null;
   note?: string | null;
   /** The automatic offer created WITH the promotion, or absent to attach an
    *  existing code by id, or `null` for a credit-only programme. */
@@ -272,6 +288,15 @@ export interface PromotionPatch {
   evidenceFields?: EvidenceField[];
   discountCodeId?: string | null;
   memberCodeTemplateId?: string | null;
+  /* Patchable, unlike the reward: an aim is a targeting decision about the future,
+   * not a promise already made to the people who joined. Retargeting a live
+   * programme must not require archiving it and minting a new key. */
+  audienceId?: string | null;
+  /* Both patchable for the same reason as the aim itself: whether to write to the
+     bucket is a decision about the campaign's future reach, not a term that any
+     member was promised. `notifiedAt` is deliberately absent — see the interface. */
+  notifyEmail?: boolean;
+  letterNote?: string | null;
   note?: string | null;
   offer?: PromotionOfferPatch | null;
 }
@@ -291,8 +316,9 @@ const PROMOTION_COLUMNS = sql.raw(
   `id, key, name, description, purpose, status, starts_at, ends_at, join_mode,
    reapply_policy, reapply_cooldown_days, attribution_mode, reward_type, reward_mode,
    reward_bps, reward_points, reward_minor, reward_currency, reward_trigger,
-   reward_delay_days, discount_code_id, member_code_template_id, evidence_fields,
-   seeded, note, revision, created_at, updated_at`,
+   reward_delay_days, discount_code_id, member_code_template_id, audience_id,
+   notify_email, letter_note, notified_at, evidence_fields, seeded, note, revision,
+   created_at, updated_at`,
 );
 
 /** The list's three joined figures, and the reason they are scalar subselects
@@ -339,6 +365,13 @@ function rowToPromotion(row: Record<string, unknown>): Promotion {
     discountCodeId: row.discount_code_id == null ? null : String(row.discount_code_id),
     memberCodeTemplateId:
       row.member_code_template_id == null ? null : String(row.member_code_template_id),
+    audienceId: row.audience_id == null ? null : String(row.audience_id),
+    /* `=== 't'` beside `=== true`, the rule `shop/catalog/mapping.ts` spells out: a
+       text "f" coming back from the HTTP driver is truthy, which would switch the
+       campaign letters ON for every programme that had them switched off. */
+    notifyEmail: row.notify_email === true || row.notify_email === 't',
+    letterNote: row.letter_note == null ? null : String(row.letter_note),
+    notifiedAt: toEpochMsOrNull(row.notified_at),
     /* A JSONB array that arrived as a string is the driver's business, not this
        mapper's; `Array.isArray` guards the one case that would otherwise hand the
        client a `length` that is a character count. */
@@ -488,6 +521,24 @@ function assertEvidenceJoin(joinMode: PromotionJoinMode, fields: EvidenceField[]
   if (joinMode !== 'apply' && fields.length > 0) throw new BadRequestError('evidenceFields');
 }
 
+/**
+ * A programme aimed at a bucket that has since been deleted is a programme aimed at
+ * nobody, and `marketing_promotions_audience_id_ck` cannot say so — existence is a
+ * two-table question and a CHECK only sees its own row.
+ *
+ * SAME REFUSAL AND SAME FIELD NAME as `banners/repo.ts#assertCoherent`, because a
+ * bucket is picked with one control wherever it is picked and the admin's form should
+ * need one message for it. The audience table is the smaller of the two and the id is
+ * its primary key, so this is a single indexed lookup on a write a human makes.
+ */
+async function assertAudience(db: Db, audienceId: string | null): Promise<void> {
+  if (audienceId === null) return;
+  const known = await db.execute(
+    sql`SELECT 1 FROM marketing_audiences WHERE id = ${audienceId} LIMIT 1`,
+  );
+  if (known.rows.length === 0) throw new BadRequestError('audienceId');
+}
+
 // -------------------------------------------------------------------- the offer
 
 /**
@@ -553,6 +604,7 @@ export async function createPromotion(
 
   const evidenceFields = draft.evidenceFields ?? [];
   assertEvidenceJoin(draft.joinMode, evidenceFields);
+  await assertAudience(db, draft.audienceId ?? null);
 
   const status = draft.status ?? 'draft';
   const attributionMode = draft.attributionMode ?? 'code';
@@ -620,8 +672,8 @@ export async function createPromotion(
            reapply_policy, reapply_cooldown_days, attribution_mode, reward_type,
            reward_mode, reward_bps, reward_points, reward_minor, reward_currency,
            reward_trigger, reward_delay_days, discount_code_id, member_code_template_id,
-           evidence_fields, seeded, conditions, note, revision,
-           created_at, updated_at, created_by)
+           audience_id, notify_email, letter_note, evidence_fields, seeded, conditions, note,
+           revision, created_at, updated_at, created_by)
         SELECT ${id}, ${draft.key}, ${draft.name}, ${draft.description ?? null},
                ${draft.purpose}, ${status}, ${startsAt}, ${endsAt}, ${draft.joinMode},
                ${draft.reapplyPolicy},
@@ -631,6 +683,9 @@ export async function createPromotion(
                ${rewardDelayDays},
                ${offer ? sql`(SELECT id FROM ins)` : sql`${draft.discountCodeId ?? null}::text`},
                ${draft.memberCodeTemplateId ?? null},
+               ${draft.audienceId ?? null},
+               ${draft.notifyEmail === true},
+               ${draft.letterNote?.trim() || null},
                ${JSON.stringify(evidenceFields)}::jsonb,
                false, '{}'::jsonb, ${draft.note ?? null}, 1,
                ${opts.now}, ${opts.now}, ${opts.actorId}::uuid
@@ -675,6 +730,9 @@ const PATCHABLE = {
   evidenceFields: 'evidence_fields',
   discountCodeId: 'discount_code_id',
   memberCodeTemplateId: 'member_code_template_id',
+  audienceId: 'audience_id',
+  notifyEmail: 'notify_email',
+  letterNote: 'letter_note',
   note: 'note',
 } as const satisfies Record<PatchableField, string>;
 
@@ -716,6 +774,13 @@ export async function patchPromotion(
   const joinMode = merge(patch.joinMode, current.joinMode);
   const evidenceFields = merge(patch.evidenceFields, current.evidenceFields);
   assertEvidenceJoin(joinMode, evidenceFields);
+  await assertAudience(db, merge(patch.audienceId, current.audienceId));
+
+  /* The letter note is the one text column whose CHECK insists it is already trimmed
+     (`marketing_promotions_letter_note_ck`), and a cleared textarea sends an empty
+     string rather than a null — so blank becomes NULL here instead of a 500 for an
+     edit the form is allowed to make. */
+  const letterNote = merge(patch.letterNote, current.letterNote)?.trim() || null;
 
   /* The cooldown pair, as the CHECK demands: a number only exists for the policy
      that waits, and switching the policy off has to clear it — otherwise
@@ -753,6 +818,7 @@ export async function patchPromotion(
       if (field === 'reapplyPolicy') return sql`reapply_policy = ${reapplyPolicy}`;
       if (field === 'reapplyCooldownDays') return sql`reapply_cooldown_days = ${cooldown}`;
       if (field === 'joinMode') return sql`join_mode = ${joinMode}`;
+      if (field === 'letterNote') return sql`letter_note = ${letterNote}`;
       return sql`${sql.raw(PATCHABLE[field])} = ${patch[field]}`;
     });
   /* `reapply_cooldown_days` rides along whenever either half of the pair moved, so

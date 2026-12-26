@@ -457,11 +457,15 @@ export class DuplicateAudienceError extends BadRequestError {
 
 export class AudienceInUseError extends MarketingConflictError {
   readonly banners: number;
+  /** Programmes aimed at the bucket (migration 1500). Defaults to zero so every call
+   *  site written before promotions could aim keeps its meaning. */
+  readonly promotions: number;
 
-  constructor(banners: number) {
+  constructor(banners: number, promotions = 0) {
     super('delete');
     this.name = 'AudienceInUseError';
     this.banners = banners;
+    this.promotions = promotions;
   }
 }
 

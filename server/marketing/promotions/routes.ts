@@ -5,6 +5,13 @@ import { BadRequestError } from '../../repo/errors';
 import { requireAuth } from '../../middleware/session';
 import { currentDb, currentUser } from '../../app-env';
 import { foldEmail } from '../ledger/repo';
+import { queuePromotionLetters } from '../notify/letters';
+/* The same narrow `server/shop/**` read the other marketing route files already make
+ * (`banners/routes.ts`, `settings/routes.ts`) for their cache purge: the ORIGIN a
+ * customer link is built from is owned by `shop/storefront-url.ts`, and a second
+ * hardcoded copy of `https://plaspool.com` here is the exact mistake that file was
+ * written to end. The domain module takes the URL as an argument instead. */
+import { storefrontOrigin } from '../../shop/storefront-url';
 import {
   applyForGrant,
   createPromotion,
@@ -76,6 +83,23 @@ const CURRENCY = str().regex(/^[A-Z]{3}$/, 'iso4217');
  *  a rejection wearing a different name, and the owner is better served by an explicit
  *  "final until reopened" policy than by a number nobody will remember. */
 const DAYS = z.number().int().min(1).max(365);
+
+/**
+ * A saved audience, picked from a list rather than typed, so an empty input means
+ * "no bucket" and not "a bucket with an empty name".
+ *
+ * WHY THE BLANK IS FOLDED TO NULL RATHER THAN REACHED FOR: `marketing_promotions_audience_id_ck`
+ * refuses `''`, and a picker whose first option is Everyone submits `''`. Rejecting that
+ * would make the default selection an error. Same shape as `blankToNull` one file over in
+ * `banners/routes.ts`, and whether the bucket still EXISTS is the repo's question, not the
+ * schema's — a schema has no database to ask.
+ */
+const AUDIENCE_ID = str()
+  .trim()
+  .max(64)
+  .transform((value) => (value === '' ? null : value))
+  .nullable()
+  .optional();
 
 const OPTIONAL_TEXT = (max: number) =>
   str()
@@ -256,6 +280,14 @@ const PolicyFields = {
   evidenceFields: EVIDENCE_FIELDS,
   discountCodeId: str().max(64).nullable().optional(),
   memberCodeTemplateId: str().max(64).nullable().optional(),
+  audienceId: AUDIENCE_ID,
+  /* Migration 1520, on CREATE and PATCH together — the same reason the aim is on both:
+   *  whether to write to the people this programme reaches is a decision about the
+   *  campaign, not a term anybody was promised. `500` is
+   *  `marketing_promotions_letter_note_ck`'s own ceiling, so the CHECK is unreachable
+   *  from here rather than a 500 for a sentence the form accepted. */
+  notifyEmail: z.boolean().optional(),
+  letterNote: OPTIONAL_TEXT(500),
 } as const;
 
 /** CREATE ONLY, and its absence from `PolicyFields` is the point: `.strict()` then
@@ -444,6 +476,9 @@ routes.post('/promotions', staff, async (c) => {
     evidenceFields: body.evidenceFields ?? [],
     discountCodeId: body.discountCodeId ?? null,
     memberCodeTemplateId: body.memberCodeTemplateId ?? null,
+    audienceId: body.audienceId ?? null,
+    notifyEmail: body.notifyEmail ?? false,
+    letterNote: body.letterNote ?? null,
     note: body.note ?? null,
     offer: body.offer ?? undefined,
   };
@@ -463,6 +498,36 @@ routes.patch('/promotions/:id', staff, async (c) => {
     now: Date.now(),
   });
   return c.json({ promotion });
+});
+
+/**
+ * Queue this programme's letters, now.
+ *
+ * `staff` RATHER THAN A STRICTER GATE, on purpose: whoever may set `notifyEmail` and
+ * move the audience already decided that a campaign letter is happening, and gating the
+ * send more tightly than the setting would be theatre — the same person holds both
+ * buttons. What IS gated is the act itself: nothing goes out on a save, and a status
+ * flip does not mail anybody either.
+ *
+ * NO AUTOMATIC SEND ON GO-LIVE, and that is a decision rather than an omission. An
+ * aimed bucket is re-evaluated live, so between saving `live` and the programme starting
+ * the membership can have doubled — and a bulk mail the operator never pressed is the
+ * kind of thing that costs a domain its reputation. The row records the intent
+ * (`notify_email`); this route carries it out.
+ *
+ * IDEMPOTENT BY `dedupe_key`, so a second press queues the people who arrived since the
+ * first and nothing else. The report is the whole truth of the call — `queued`, the
+ * already-covered remainder, how the list split between grants and the aim, and how much
+ * the cap refused — because a bare 200 would tell an operator that mail happened without
+ * telling them whose.
+ */
+routes.post('/promotions/:id/letters', staff, async (c) => {
+  const id = pathParam(c, 'id');
+  const letters = await queuePromotionLetters(currentDb(c), id, {
+    now: Date.now(),
+    shopUrl: storefrontOrigin(),
+  });
+  return c.json({ letters });
 });
 
 // ------------------------------------------------------------------- applications

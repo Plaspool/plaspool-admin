@@ -1,16 +1,18 @@
 import type { AudienceKind } from '../../data/api-marketing';
 
 /**
- * What each of the seven membership rules means, in the operator's words.
+ * What each of the eight membership rules means, in the operator's words.
  *
- * ONE TABLE, TWO SCREENS, and it lives here rather than in either of them. The
+ * ONE TABLE, THREE SCREENS, and it lives here rather than in any of them. The
  * Audiences screen needs the sentences because it is where a rule is chosen for
  * the first time. The banner editor needs them because it is where the choice is
  * CONSUMED: an operator picking a bucket called "Educators" in a banner form is
  * one click away from aiming a campaign at people who were never meant to be in
  * it, and the only thing that tells them which kind that bucket is, is this
- * sentence rendered under the picker. A second copy would be a second truth, and
- * the two would drift the day a rule's semantics change.
+ * sentence rendered under the picker. The promotion editor needs them for the same
+ * reason now that a programme can be aimed (migration 1500), and a mis-aim there
+ * costs money rather than a missing popup. A second copy would be a second truth,
+ * and the two would drift the day a rule's semantics change.
  *
  * `Record<AudienceKind, …>` rather than a list, so a kind added in
  * `server/marketing/schema.ts` and `api-marketing.ts` is a COMPILE ERROR here.
@@ -50,11 +52,15 @@ export const KIND_COPY: Record<AudienceKind, { label: string; help: string }> = 
   },
   has_basket: {
     label: 'Has an open basket',
-    help: 'Anyone with a basket that is still open and holds at least one line. Empty baskets do not count.',
+    help: 'Anyone with a basket that is still open and holds at least one line — by account, or by an email already typed into one. Empty baskets do not count.',
   },
   has_ordered: {
     label: 'Has ordered before',
-    help: 'Anyone with at least one paid, fulfilled or partially refunded order — matched by account, or by an address that already appears on one.',
+    help: 'Anyone with at least one paid, fulfilled or partially refunded order — matched by account, or by an address that already appears on one, so a guest who has bought before is in it.',
+  },
+  has_basket_not_ordered: {
+    label: 'Basket, never bought',
+    help: 'An open basket holding at least one line AND no paid order yet — the cart-abandonment bucket. Not the same people as “Has an open basket”: a returning customer with something in their basket is in that one and not this one.',
   },
 };
 

@@ -731,7 +731,10 @@ export function settingsLabels(s: MarketingSettings): ProgramLabels {
  * the way `Banner`'s placement union already is: this module is the wire contract
  * and it pulls in no server code. THE COST IS A THIRD PLACE TO REMEMBER — a new
  * kind lands in `AUDIENCE_KINDS` and here, or the picker offers a bucket the
- * server refuses.
+ * server refuses. The compile-time net is `KIND_COPY` in
+ * `src/routes/marketing/audience-kinds.ts`, typed `Record<AudienceKind, …>`: a kind
+ * added to this union without its operator sentence is an error here, not a
+ * dropdown entry that renders `undefined`.
  */
 export type AudienceKind =
   | 'everyone'
@@ -740,7 +743,11 @@ export type AudienceKind =
   | 'subscribed'
   | 'not_subscribed'
   | 'has_basket'
-  | 'has_ordered';
+  | 'has_ordered'
+  /** The cart-abandonment bucket: an open basket AND no paid order (migration 1500).
+   *  Not the same as `has_basket` minus `has_ordered` picked by hand — a bucket has one
+   *  rule, and a campaign that wants both halves wants the pair stated once. */
+  | 'has_basket_not_ordered';
 
 /**
  * A bucket, as the list and the picker both need it.
@@ -758,6 +765,9 @@ export interface Audience {
   kind: AudienceKind;
   memberCount: number;
   bannerCount: number;
+  /** Programmes aimed at this bucket (migration 1500). Part of the delete guard's
+   *  message for the same reason `bannerCount` is: the number IS the instruction. */
+  promotionCount: number;
   revision: number;
   createdAt: number;
   updatedAt: number;

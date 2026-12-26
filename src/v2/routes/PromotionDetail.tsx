@@ -8,6 +8,7 @@ import {
   Pause,
   Play,
   Power,
+  Send,
   TicketPercent,
   Unlink,
   Users,
@@ -15,14 +16,19 @@ import {
 import { moneyRefusalMessage, parseMajor, plainMajor } from '../../data/api-shop';
 import { ApiError, serverWords } from '../../data/errors';
 import type { Discount } from '../../data/api-marketing';
+import { marketingApi, type Audience } from '../../data/api-marketing';
+import { KIND_COPY } from '../../routes/marketing/audience-kinds';
 import { discountsApi, scopeWords } from '../data/discounts';
 import {
   COOLDOWN_DAYS_MAX,
+  LETTER_CAP,
   normaliseKey,
   parsePercentToBps,
   parseWhen,
   promotionsApi,
   type EvidenceField,
+  type LetterReport,
+  type LetterRefusal,
   type OfferPatch,
   type Promotion,
   type PromotionAttributionMode,
@@ -39,7 +45,7 @@ import { Card } from '../ui/Card';
 import { Modal } from '../ui/Modal';
 import { MenuItem } from '../ui/Menu';
 import { Advanced, useAdvanced } from '../ui/Wizard';
-import { MoneyField, Segmented, SelectField, TextArea, TextField } from '../ui/Field';
+import { Checkbox, MoneyField, Segmented, SelectField, TextArea, TextField } from '../ui/Field';
 import { EvidenceBuilder, evidenceProblems } from './PromotionEvidence';
 import { SaveBar } from '../ui/SaveBar';
 import { useToast } from '../ui/Toast';
@@ -90,6 +96,16 @@ interface Draft {
   reapplyPolicy: PromotionReapplyPolicy;
   cooldown: string;
   memberCodeTemplateId: string;
+  /** `''` means "no saved bucket — the member list only". Sent on every patch as
+   *  `null` when blank, because an omitted `audienceId` means "leave the aim where it
+   *  is" and a form that reads Everyone could never clear a bucket. */
+  audienceId: string;
+  /** Migration 1520. Whether the campaign writes to the people it reaches. Opt-IN, and
+   *  separate from the send: saving a programme must never be what mails anybody. */
+  notifyEmail: boolean;
+  /** The operator's own paragraph in the letter. `''` means "use the standing sentence";
+   *  the column itself caps it at 500 (`marketing_promotions_letter_note_ck`). */
+  letterNote: string;
   evidence: EvidenceField[];
   offerKind: 'percent' | 'fixed_amount' | 'free_shipping';
   offerPercent: string;
@@ -112,6 +128,9 @@ const EMPTY: Draft = {
   reapplyPolicy: 'free',
   cooldown: '30',
   memberCodeTemplateId: '',
+  audienceId: '',
+  notifyEmail: false,
+  letterNote: '',
   evidence: [],
   offerKind: 'percent',
   offerPercent: '',
@@ -140,6 +159,9 @@ function fromRow(row: Promotion, code: Discount | null): Draft {
     reapplyPolicy: row.reapplyPolicy,
     cooldown: row.reapplyCooldownDays === null ? '' : String(row.reapplyCooldownDays),
     memberCodeTemplateId: row.memberCodeTemplateId ?? '',
+    audienceId: row.audienceId ?? '',
+    notifyEmail: row.notifyEmail,
+    letterNote: row.letterNote ?? '',
     evidence: row.evidenceFields,
     offerKind: code?.kind ?? 'percent',
     offerPercent: bps === null ? '' : String(Math.round((bps / 100) * 100) / 100),
@@ -290,6 +312,8 @@ export default function PromotionDetail() {
   const [saving, setSaving] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [detach, setDetach] = useState(false);
+  const [mailing, setMailing] = useState(false);
+  const [letters, setLetters] = useState<LetterReport | null>(null);
 
   const adv = {
     words: useAdvanced(false),
@@ -304,6 +328,11 @@ export default function PromotionDetail() {
      member's copy source. */
   const codesAsync = useAsync((signal) => discountsApi.list(signal), []);
   const programmesAsync = useAsync((signal) => promotionsApi.list(signal), []);
+  /* The saved audience buckets for the aim picker below. Read like `Banners.tsx` reads
+     them — a 403 or a dead list narrows the picker to "the member list only" rather
+     than blocking the page, because everything else on this screen still works. */
+  const bucketsAsync = useAsync((signal) => marketingApi.listAudiences(signal), []);
+  const buckets = bucketsAsync.data ?? [];
 
   useEffect(() => {
     const controller = new AbortController();
@@ -379,6 +408,10 @@ export default function PromotionDetail() {
   else if (name.length > 200) errors.name = 'That name is over 200 characters.';
   if (draft.description.trim().length > 2000) errors.description = 'That description is over 2000 characters.';
   if (draft.note.trim().length > 2000) errors.note = 'That note is over 2000 characters.';
+  /* 500 is the column's own ceiling, and the server trims what the route validates —
+     counting the trimmed length here means a note that only exceeds it by trailing
+     spaces is not reported as an error for something the save silently fixes. */
+  if (draft.letterNote.trim().length > 500) errors.letterNote = 'That line is over 500 characters.';
 
   const startsAt = parseWhen(draft.startsAt);
   const endsAt = parseWhen(draft.endsAt);
@@ -424,6 +457,9 @@ export default function PromotionDetail() {
       reapplyCooldownDays: cooldown,
       evidenceFields: evidence,
       memberCodeTemplateId: draft.memberCodeTemplateId === '' ? null : draft.memberCodeTemplateId,
+      audienceId: draft.audienceId === '' ? null : draft.audienceId,
+      notifyEmail: draft.notifyEmail,
+      letterNote: draft.letterNote.trim() === '' ? null : draft.letterNote.trim(),
       /* Only when it moved. An unconditional `offer` hits the `redeemed_count = 0`
          guard and reports a used offer for a save that never touched money. */
       ...(offerChanged ? { offer: arm.arm } : {}),
@@ -518,7 +554,24 @@ export default function PromotionDetail() {
     }
   }
 
+  /** Reads the SAVED row on the server, so it is blocked while the form is dirty rather
+   *  than looking like it ignored a toggle that was never posted. */
+  async function sendLetters() {
+    if (mailing || dirty || !row) return;
+    setMailing(true);
+    try {
+      const report = await promotionsApi.sendLetters(row.id);
+      setLetters(report);
+      if (report.queued > 0) adopt(await promotionsApi.get(row.id));
+    } catch (cause) {
+      toast.show(serverWords(cause, 'Could not queue the letters'), 'critical');
+    } finally {
+      setMailing(false);
+    }
+  }
+
   const membersHref = `/promotions/${row.id}/members`;
+  const aimed = draft.audienceId === '' ? null : buckets.find((b) => b.id === draft.audienceId) ?? null;
 
   return (
     <div className="page">
@@ -696,6 +749,34 @@ export default function PromotionDetail() {
               </p>
             )}
 
+            <AudiencePicker
+              value={draft.audienceId}
+              buckets={buckets}
+              loadError={bucketsAsync.error}
+              onChange={(audienceId) => set('audienceId', audienceId)}
+            />
+
+            <Checkbox
+              label="Email the people this programme reaches"
+              checked={draft.notifyEmail}
+              onChange={(notifyEmail) => set('notifyEmail', notifyEmail)}
+              hint={
+                draft.audienceId === ''
+                  ? 'Off, nobody is written to but whoever applies. On, the approved members get a letter — and so does everyone in a bucket, once one is picked above.'
+                  : 'On, the letter goes to the approved members AND everyone matching the bucket above. Nothing is sent until you press send.'
+              }
+            />
+            {draft.notifyEmail ? (
+              <TextArea
+                label="A line for the letter"
+                rows={2}
+                value={draft.letterNote}
+                error={errors.letterNote ?? null}
+                onChange={(e) => set('letterNote', e.target.value)}
+                hint="Optional. The code, what it takes off and the day it stops working are already in the letter — this is the sentence on top of them. 500 characters."
+              />
+            ) : null}
+
             <SelectField
               label="May somebody who was refused apply again?"
               value={draft.reapplyPolicy}
@@ -744,6 +825,58 @@ export default function PromotionDetail() {
                 editable now so a programme can be set up before it is switched on.
               </p>
             </Advanced>
+          </Card>
+
+          <Card title="Campaign letters">
+            <p className="muted" style={{ margin: 0, fontSize: 'var(--t-md)', lineHeight: 1.55 }}>
+              {row.notifyEmail ? (
+                <>
+                  Switched on. One letter per address goes to the approved members
+                  {aimed === null
+                    ? ', and to nobody else — no bucket is aimed at this programme'
+                    : `, plus everyone matching ${aimed.name} (${aimed.memberCount.toLocaleString()} today)`}
+                  .
+                  {row.offerCode === null
+                    ? ' There is no code attached, so there is nothing to send yet.'
+                    : ` It prints ${row.offerCode} and the day it stops working, and it leaves through the mail queue rather than from this page.`}
+                </>
+              ) : (
+                'Switched off. This programme can run a whole campaign without writing to anybody.'
+              )}
+            </p>
+            <div>
+              <Button
+                tone="primary"
+                busy={mailing}
+                disabled={
+                  saving ||
+                  dirty ||
+                  row.status === 'archived' ||
+                  row.notifyEmail !== true ||
+                  row.offerCode === null
+                }
+                onClick={() => void sendLetters()}
+              >
+                <Send aria-hidden="true" />
+                Send the letters now
+              </Button>
+              {dirty ? (
+                <span className="field__hint">
+                  Save the programme first — the send reads the saved row, not the one on screen.
+                </span>
+              ) : null}
+            </div>
+            {letters ? (
+              <Banner tone={letters.refused ? 'warn' : 'info'} title={letters.refused ? 'Nothing was queued' : 'Queued'}>
+                {letterWords(letters)}
+              </Banner>
+            ) : null}
+            {row.notifiedAt !== null ? (
+              <p className="muted" style={{ margin: 0, fontSize: 'var(--t-sm)', lineHeight: 1.5 }}>
+                Last queued {dateTime(row.notifiedAt)}. Sending again only writes to whoever arrived
+                since — an address already queued is never sent twice.
+              </p>
+            ) : null}
           </Card>
 
           <Card title="The automatic offer">
@@ -973,8 +1106,22 @@ export default function PromotionDetail() {
               <dd className="po__proof-val">{row.memberCount}</dd>
               <dt className="po__proof-key">Waiting</dt>
               <dd className="po__proof-val">{row.pendingCount}</dd>
+              <dt className="po__proof-key">Aimed at</dt>
+              <dd className="po__proof-val">
+                {row.audienceId === null
+                  ? 'Members only'
+                  : (buckets.find((b) => b.id === row.audienceId)?.name ?? 'A deleted bucket')}
+              </dd>
               <dt className="po__proof-key">Offer</dt>
               <dd className="po__proof-val">{row.offerCode ? <span className="mono">{row.offerCode}</span> : 'None'}</dd>
+              <dt className="po__proof-key">Letters</dt>
+              <dd className="po__proof-val">
+                {row.notifyEmail
+                  ? row.notifiedAt === null
+                    ? 'On, not sent yet'
+                    : `On, queued ${dateTime(row.notifiedAt)}`
+                  : 'Off'}
+              </dd>
               <dt className="po__proof-key">Redeemed</dt>
               <dd className="po__proof-val">{code ? code.redeemedCount : '—'}</dd>
               <dt className="po__proof-key">Created</dt>
@@ -1020,6 +1167,90 @@ const ATTRIBUTION_WORDS: Record<PromotionAttributionMode, string> = {
   binding: 'An order is credited by a link tied to the member’s account',
   both: 'An order is credited by either the code or a bound account',
 };
+
+const LETTER_REFUSAL: Record<LetterRefusal, string> = {
+  no_promotion: 'That programme is gone, so there is nothing to write.',
+  letters_off: 'Letters are switched off for it. Tick the box above and save first.',
+  no_code: 'No offer code is attached, so the letter would have nothing to print.',
+  archived: 'An archived programme does not start a campaign.',
+  nobody: 'Nobody is on the member list and nobody matches the bucket, so there is nobody to write to.',
+};
+
+function letterWords(r: LetterReport): string {
+  if (r.refused) return LETTER_REFUSAL[r.refused];
+  if (r.queued === 0) {
+    return `Every one of the ${r.repeated} addresses already had a letter queued, so nothing new was written.`;
+  }
+  const bits = [
+    `${r.queued} letter${r.queued === 1 ? '' : 's'} queued`,
+    `${r.members} from the member list`,
+    `${r.aimed} from the bucket`,
+  ];
+  if (r.repeated > 0) bits.push(`${r.repeated} already written to`);
+  if (r.over > 0) bits.push(`${r.over} past the ${LETTER_CAP} cap, waiting for the next send`);
+  return `${bits.join(', ')}.`;
+}
+
+/**
+ * The aim picker, shared shape with `PromotionNew.tsx`'s Members step. Aim is not
+ * permission: the member list answers "did we promise this person" and the bucket
+ * answers "who is this campaign for", and checkout consults both
+ * (`promotions/port.ts`: `EXISTS(grant) OR audienceMatch(...)`), so clearing or
+ * setting this never touches anybody's approval.
+ */
+function AudiencePicker({
+  value,
+  buckets,
+  loadError,
+  onChange,
+}: {
+  value: string;
+  buckets: Audience[];
+  loadError: string | null;
+  onChange: (next: string) => void;
+}) {
+  const aimed = value === '' ? null : buckets.find((b) => b.id === value) ?? null;
+  return (
+    <>
+      <SelectField
+        label="Who else gets it, without applying?"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      >
+        <option value="">Only the members — everyone must join first</option>
+        {buckets.map((b) => (
+          <option key={b.id} value={b.id}>
+            {b.name} · {KIND_COPY[b.kind].label} · {b.memberCount.toLocaleString()}
+            {b.promotionCount > 0
+              ? ` · aimed by ${b.promotionCount} programme${b.promotionCount === 1 ? '' : 's'}`
+              : ''}
+          </option>
+        ))}
+        {value !== '' && aimed === null ? (
+          <option value={value}>A bucket this page can’t name</option>
+        ) : null}
+      </SelectField>
+      <span className="field__hint">
+        {loadError
+          ? 'The audience buckets didn’t load, so only “Only the members” can be picked.'
+          : aimed === null
+            ? value === ''
+              ? 'Nobody outside the member list gets the offer automatically.'
+              : 'Check the bucket still exists before you save — an aim at a deleted bucket discounts nobody.'
+            : KIND_COPY[aimed.kind].help}
+      </span>
+      <div>
+        <ButtonLink to="/content/audiences">
+          <Users aria-hidden="true" />
+          Name specific people instead
+        </ButtonLink>
+        <span className="field__hint">
+          A bucket can also be a list you typed by hand — add the addresses there, then pick it here.
+        </span>
+      </div>
+    </>
+  );
+}
 
 /** The promise, in one sentence — read-only, because it is the thing members joined on. */
 function rewardWords(row: Promotion): string {

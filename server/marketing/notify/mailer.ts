@@ -34,6 +34,11 @@ import type { Mailer } from '../../mail/port';
 export { renderReturnAwarded, renderReturnRejected } from '../returns/events';
 export type { EmailIntentKind, RenderedNotification, ReturnMailView } from '../returns/events';
 
+/** `marketing_email_intents_kind_ck`, including the third kind migration 1520 added.
+ *  `EmailIntentKind` stays the two return outcomes — the returns module documents it
+ *  as "the outcomes of an inspection" and a promotion letter is neither. */
+export type IntentKind = EmailIntentKind | 'promotion_letter';
+
 /**
  * One row of `marketing_email_intents`, as the sweeper reads it.
  *
@@ -43,8 +48,11 @@ export type { EmailIntentKind, RenderedNotification, ReturnMailView } from '../r
  */
 export interface MarketingEmailIntent {
   id: string;
-  kind: EmailIntentKind;
-  returnRequestId: string;
+  kind: IntentKind;
+  /** Set on a return letter, null on a promotion letter. The CHECK
+   *  `marketing_email_intents_subject_ck` makes exactly one owner column non-null. */
+  returnRequestId: string | null;
+  promotionId: string | null;
   to: string;
   subject: string;
   text: string;
@@ -65,15 +73,16 @@ export interface MarketingEmailIntent {
  * CHECK for the same reason.
  */
 export const INTENT_COLUMNS = sql.raw(
-  'id, kind, return_request_id, to_email, subject, "text", html, created_at, sent_at, ' +
+  'id, kind, return_request_id, promotion_id, to_email, subject, "text", html, created_at, sent_at, ' +
     'attempts, last_error',
 );
 
 export function rowToIntent(row: Record<string, unknown>): MarketingEmailIntent {
   return {
     id: String(row.id),
-    kind: row.kind as EmailIntentKind,
-    returnRequestId: String(row.return_request_id),
+    kind: row.kind as IntentKind,
+    returnRequestId: row.return_request_id == null ? null : String(row.return_request_id),
+    promotionId: row.promotion_id == null ? null : String(row.promotion_id),
     to: String(row.to_email),
     subject: String(row.subject),
     text: String(row.text),

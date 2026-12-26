@@ -215,7 +215,10 @@ export function renderMarketingError(err: unknown): Rendered | null {
   }
 
   if (err instanceof AudienceInUseError) {
-    return { status: 409, body: { error: 'audience_in_use', banners: err.banners } };
+    return {
+      status: 409,
+      body: { error: 'audience_in_use', banners: err.banners, promotions: err.promotions },
+    };
   }
 
   if (err instanceof DuplicateAudienceError) {
