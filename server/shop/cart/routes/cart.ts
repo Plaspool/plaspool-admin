@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { pathParam, readJson, readJsonOrEmpty, str } from '../../../middleware/errors';
 import { NotFoundError } from '../../../repo/errors';
 import { addLine, createCart, getCart, listLines, removeLine, setLineQty } from '../cart/repo';
-import { adoptCartForCustomer } from '../cart/merge';
+import { adoptCartForCustomer, openCartFor } from '../cart/merge';
 import type { MergeChange } from '../cart/merge';
 import { runCartMaintenance } from '../events/consumer';
 import { computeTotals } from '../totals/compute';
@@ -79,7 +79,14 @@ export function cartRoutes(deps: ShopCartDeps): Hono<ShopEnv> {
    */
   routes.get('/cart', async (c) => {
     const db = shopDb(c);
-    const cart = await currentCart(c, db);
+    let cart = await currentCart(c, db);
+    if (!cart) {
+      /* A signed-in shopper with no basket cookie gets the account's own, which
+         is how one filled through the MCP server appears on the site. */
+      const customer = currentCustomer(c);
+      cart = customer ? await openCartFor(db, customer.id) : null;
+      if (cart) setCartCookie(c, cart.id, cart.expiresAt);
+    }
     if (!cart) return c.json({ cart: null, lines: [], preview: null, changes: [] });
     return c.json(await view(c, db, deps, cart));
   });

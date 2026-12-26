@@ -64,7 +64,7 @@ const DEDUPE_PREFIX = 'staff_new_order';
  * from this shop, and continuing to mail them a customer's name and order value
  * afterwards would make that removal cosmetic.
  */
-async function resolveRecipients(
+export async function resolveRecipients(
   db: Db,
   typed: readonly string[],
   includeTeam: boolean,

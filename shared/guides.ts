@@ -1,0 +1,61 @@
+/**
+ * Guided walkthroughs an assistant hands to a person.
+ *
+ * Money moves only when a person presses the button, so the admin MCP server
+ * cannot refund, price or discount anything. It builds one of these and returns
+ * a link that walks the person to the right control with the values to type.
+ */
+
+export type GuideAdvance =
+  /** The person presses the highlighted control. */
+  | 'click'
+  /** The person fills the highlighted field, then presses Next. */
+  | 'input'
+  /** Read, then press Next. */
+  | 'manual';
+
+export interface GuideStep {
+  /** A `data-spotlight` value on a real admin screen. */
+  anchor: GuideAnchor;
+  title: string;
+  body: string;
+  /** What to type or pick, shown with a copy button. */
+  value?: string;
+  advance: GuideAdvance;
+}
+
+export interface Guide {
+  id: string;
+  title: string;
+  /** Hash-router path the guide starts on. */
+  path: string;
+  steps: GuideStep[];
+}
+
+export const GUIDE_ANCHORS = {
+  'order-actions': 'More actions menu on an order (/orders/:id)',
+  'order-refund': 'Refund payment item inside that menu',
+  'order-cancel': 'Cancel order item inside that menu',
+  'refund-amount': 'Amount field in the refund window',
+  'refund-reason': 'Reason field in the refund window',
+  'refund-confirm': 'Refund button in the refund window',
+  'product-variants': 'Variants table on a product (/products/:id)',
+  'price-amount': 'Price field in the variant window',
+  'price-confirm': 'Save button in the variant window',
+  'discount-code': 'Code field (/promotions/discounts/new)',
+  'discount-type': 'Discount type picker',
+  'discount-percent': 'Percentage off field',
+  'discount-amount': 'Amount off field',
+  'discount-save': 'Save button for a new discount',
+  'shipping-zones': 'Delivery zones and prices (/settings/shipping)',
+  'payment-settings': 'Payment gateway settings (/settings/payments)',
+  'manual-order': 'Form for a sale made outside the shop (/orders/new)',
+  'manual-order-save': 'Save button for that sale',
+  'print-files': 'The model and what the customer asked for (/prints/:id)',
+  'print-price': 'Price field for a 3D print',
+  'print-weight': 'Packed weight field for a 3D print',
+  'print-send': 'Send quote button for a 3D print',
+} as const;
+
+export type GuideAnchor = keyof typeof GUIDE_ANCHORS;
+export const GUIDE_ANCHOR_IDS = Object.keys(GUIDE_ANCHORS) as [GuideAnchor, ...GuideAnchor[]];

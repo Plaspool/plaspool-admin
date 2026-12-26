@@ -47,6 +47,7 @@ const RULES: readonly Rule[] = [
   { prefix: '/api/shop/admin/shipping-matches', domain: 'orders' },
   { prefix: '/api/shop/admin/shipment-groups', domain: 'orders' },
   { prefix: '/api/shop/admin/emails', domain: 'orders' },
+  { prefix: '/api/shop/admin/prints', domain: 'orders' },
   { prefix: '/api/shop/admin/customers', domain: 'customers' },
   { prefix: '/api/shop/admin/stats', domain: 'analytics' },
   { prefix: '/api/shop/admin/audit', domain: 'analytics' },

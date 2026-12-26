@@ -638,6 +638,13 @@
                         "when":  1798468800000,
                         "tag":  "1540_promotion_choice",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  91,
+                        "version":  "7",
+                        "when":  1798555200000,
+                        "tag":  "1560_mcp_and_prints",
+                        "breakpoints":  true
                     }
                 ]
 }

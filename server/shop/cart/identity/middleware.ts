@@ -1,3 +1,4 @@
+import { internalIdentity } from '../../../mcp/identity';
 import type { MiddlewareHandler } from 'hono';
 import { resolveCustomerSession } from './customers';
 import { shopSessionToken } from './cookies';
@@ -34,6 +35,11 @@ import type { ShopEnv } from '../shop-env';
  */
 export function shopSessionMiddleware(): MiddlewareHandler<ShopEnv> {
   return async (c, next) => {
+    const internal = internalIdentity(c.req.raw);
+    if (internal) {
+      c.set('customer', internal.customer ?? null);
+      return next();
+    }
     const token = shopSessionToken(c);
     c.set('customer', token ? await resolveCustomerSession(shopDb(c), token) : null);
     await next();

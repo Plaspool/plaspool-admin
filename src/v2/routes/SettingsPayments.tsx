@@ -155,7 +155,7 @@ export default function SettingsPayments() {
 
   if (!scoped) {
     return (
-      <div className="page">
+      <div className="page" data-spotlight="payment-settings">
         <PageHeader
           icon={<CreditCard />}
           title="Payments"

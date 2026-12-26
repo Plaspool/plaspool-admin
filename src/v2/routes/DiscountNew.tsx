@@ -576,7 +576,7 @@ export default function DiscountNew() {
             <Button size="lg" onClick={() => navigate('/promotions/discounts')}>
               Discard
             </Button>
-            <Button tone="primary" size="lg" busy={saving} onClick={() => void save()}>
+            <Button tone="primary" size="lg" data-spotlight="discount-save" busy={saving} onClick={() => void save()}>
               Save
             </Button>
           </>
@@ -674,6 +674,7 @@ export default function DiscountNew() {
                 </div>
                 <TextField
                   label={automatic ? 'Offer code' : 'Discount code'}
+                  data-spotlight="discount-code"
                   hiddenLabel
                   value={code}
                   autoCapitalize="characters"
@@ -702,29 +703,32 @@ export default function DiscountNew() {
               <h2 className="card__title">Discount value</h2>
             </div>
             <div className="card__body stack">
-              <Picker
-                label="Type"
-                value={kind}
-                options={KIND_OPTIONS}
-                onChange={(next) => {
-                  setKind(next);
-                  /*
-                   * Cleared rather than merely hidden. A scope the card no longer shows
-                   * but the state still holds would be sent against a delivery waiver,
-                   * which the route refuses with a 400 naming a field the person cannot
-                   * see — and the `free_shipping` draft type has no key for it either.
-                   */
-                  if (next === 'free_shipping') {
-                    setScopeCategories([]);
-                    setScopeTags([]);
-                  }
-                }}
-                hint="The value cannot be changed after it is created — the server refuses it. To change one, disable it and create another."
-              />
+              <div data-spotlight="discount-type">
+                <Picker
+                  label="Type"
+                  value={kind}
+                  options={KIND_OPTIONS}
+                  onChange={(next) => {
+                    setKind(next);
+                    /*
+                     * Cleared rather than merely hidden. A scope the card no longer shows
+                     * but the state still holds would be sent against a delivery waiver,
+                     * which the route refuses with a 400 naming a field the person cannot
+                     * see — and the `free_shipping` draft type has no key for it either.
+                     */
+                    if (next === 'free_shipping') {
+                      setScopeCategories([]);
+                      setScopeTags([]);
+                    }
+                  }}
+                  hint="The value cannot be changed after it is created — the server refuses it. To change one, disable it and create another."
+                />
+              </div>
 
               {kind === 'percent' ? (
                 <AffixField
                   label="Percentage off"
+                  data-spotlight="discount-percent"
                   suffix="%"
                   inputMode="decimal"
                   value={percent}
@@ -736,6 +740,7 @@ export default function DiscountNew() {
                   <div style={{ flex: 1 }}>
                     <MoneyField
                       label="Amount off"
+                      data-spotlight="discount-amount"
                       currency={currency}
                       placeholder="0.00"
                       value={amount}

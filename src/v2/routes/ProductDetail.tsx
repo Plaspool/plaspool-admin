@@ -1295,7 +1295,7 @@ function VariantsCard({
   }
 
   return (
-    <section className="card">
+    <section className="card" data-spotlight="product-variants">
       <div className="card__head">
         <h2 className="card__title">Variants</h2>
         <Button onClick={onAdd}>
@@ -1682,7 +1682,7 @@ function VariantModal({
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button tone="primary" busy={busy} onClick={() => void commit()}>
+          <Button tone="primary" data-spotlight="price-confirm" busy={busy} onClick={() => void commit()}>
             {creating ? 'Add variant' : 'Save variant'}
           </Button>
         </>

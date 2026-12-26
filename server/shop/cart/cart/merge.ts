@@ -196,11 +196,18 @@ async function writeMergedLine(
  * to be charged for. Most recent first, because a customer with two open carts
  * is looking at the newer one.
  */
-async function openCartFor(db: Db, customerId: string): Promise<Cart | null> {
+export async function openCartFor(
+  db: Db,
+  customerId: string,
+  includeFrozen = false,
+): Promise<Cart | null> {
+  /* A quoted print is paid for from a cart of its own, which is never the account's basket. */
   const res = await db.execute(sql`
-    SELECT id FROM shop_carts
-     WHERE customer_id = ${customerId} AND status = 'open'
-     ORDER BY updated_at DESC, id DESC LIMIT 1`);
+    SELECT c.id FROM shop_carts c
+     WHERE c.customer_id = ${customerId} AND c.expires_at > ${Date.now()}
+       AND (c.status = 'open' OR (${includeFrozen}::boolean AND c.status = 'converting'))
+       AND NOT EXISTS (SELECT 1 FROM shop_print_requests p WHERE p.cart_id = c.id)
+     ORDER BY c.updated_at DESC, c.id DESC LIMIT 1`);
   return res.rows[0] ? getCart(db, String(res.rows[0].id)) : null;
 }
 

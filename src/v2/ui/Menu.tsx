@@ -28,6 +28,7 @@ export function Menu({
   tone = 'default',
   chrome = 'button',
   buttonLabel,
+  spotlight,
 }: {
   label: ReactNode;
   children: (close: () => void) => ReactNode;
@@ -40,6 +41,7 @@ export function Menu({
   chrome?: 'button' | 'bare';
   /** Accessible name for a `bare` trigger whose visible label is not text. */
   buttonLabel?: string;
+  spotlight?: string;
 }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -55,6 +57,7 @@ export function Menu({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={buttonLabel}
+        data-spotlight={spotlight}
         onClick={() => setOpen((was) => !was)}
       >
         {label}
@@ -81,17 +84,20 @@ export function MenuItem({
   icon,
   onSelect,
   critical = false,
+  spotlight,
   children,
 }: {
   icon?: ReactNode;
   onSelect: () => void;
   critical?: boolean;
+  spotlight?: string;
   children: ReactNode;
 }) {
   return (
     <button
       type="button"
       role="menuitem"
+      data-spotlight={spotlight}
       className={critical ? 'menu__item menu__item--critical' : 'menu__item'}
       onClick={onSelect}
     >
