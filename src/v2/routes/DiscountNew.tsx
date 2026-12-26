@@ -71,29 +71,29 @@ type Kind = 'percent' | 'fixed_amount' | 'free_shipping';
 type Method = 'code' | 'automatic';
 
 const KIND_OPTIONS: { value: Kind; label: string; description: string }[] = [
-  { value: 'percent', label: 'Percentage', description: 'A share of the order — 10%, 25%' },
-  { value: 'fixed_amount', label: 'Fixed amount', description: 'A sum off — ₦2,000, $5' },
-  { value: 'free_shipping', label: 'Free delivery', description: 'Waives the delivery charge' },
+  { value: 'percent', label: 'Percentage', description: 'Like 10% off' },
+  { value: 'fixed_amount', label: 'Fixed amount', description: 'Like ₦2,000 off' },
+  { value: 'free_shipping', label: 'Free delivery', description: 'Cover the delivery' },
 ];
 
 const PURPOSE_OPTIONS: { value: PromotionPurpose; label: string; description: string }[] = [
-  { value: 'campaign', label: 'Campaign', description: 'A promotion with an end — summer sale, launch' },
-  { value: 'educator', label: 'Educator', description: 'Teachers and schools, verified by you' },
-  { value: 'affiliate', label: 'Affiliate', description: 'Partners paid for the sales they send' },
+  { value: 'campaign', label: 'Campaign', description: 'A sale, launch or holiday' },
+  { value: 'educator', label: 'Educator', description: 'Teachers and schools' },
+  { value: 'affiliate', label: 'Affiliate', description: 'Partners who send you sales' },
 ];
 
 const JOIN_OPTIONS: { value: PromotionJoinMode; label: string; description: string }[] = [
   {
     value: 'apply',
-    label: 'They ask, you approve',
-    description: 'Appear in a pending queue until you decide',
+    label: 'They ask',
+    description: 'You approve each request',
   },
   {
     value: 'auto',
-    label: 'They join themselves',
-    description: 'Approved the moment they ask on the storefront',
+    label: 'Instantly',
+    description: 'No approval needed',
   },
-  { value: 'staff', label: 'Only you add people', description: 'Nobody can join; you type in the list' },
+  { value: 'staff', label: 'You add them', description: 'Only people you add' },
 ];
 
 /**
@@ -109,9 +109,9 @@ const JOIN_OPTIONS: { value: PromotionJoinMode; label: string; description: stri
  * the queue is on the programme page rather than here.
  */
 const JOIN_HINT: Record<PromotionJoinMode, string> = {
-  apply: 'They land in a pending queue on the programme page, and you approve them there.',
-  auto: 'They are approved the moment they ask on the storefront — nothing waits for you.',
-  staff: 'Nobody can join themselves; you add and approve people on the programme page.',
+  apply: 'You approve each request on the promotion page.',
+  auto: 'No approval needed.',
+  staff: 'Add people, or pick an audience, on the promotion page after you save.',
 };
 
 /* ── the server's refusal, in the operator's words ──────────────────────── */
@@ -135,12 +135,12 @@ const REFUSAL: Record<string, { field: string; named: string; words: string }> =
   duplicate_code: {
     field: 'code',
     named: 'code',
-    words: 'is already a code in the shop, so this one cannot be created twice. Change it and save again.',
+    words: 'is already used. Try a different one.',
   },
   duplicate_promotion_key: {
     field: 'key',
     named: 'key',
-    words: 'already belongs to another programme, and keys are permanent. Use a different one.',
+    words: 'is already used by another promotion. Use a different one.',
   },
 };
 
@@ -158,8 +158,8 @@ const REFUSAL: Record<string, { field: string; named: string; words: string }> =
  */
 const FIELD_LABEL: Record<string, string> = {
   code: 'Discount code',
-  key: 'Programme key',
-  name: 'Programme name',
+  key: 'ID',
+  name: 'Promotion name',
   kind: 'Type',
   percentBps: 'Percentage',
   amountMinor: 'Amount',
@@ -176,7 +176,7 @@ const FIELD_LABEL: Record<string, string> = {
 };
 
 function describeRefusal(cause: unknown, automatic: boolean): Refusal {
-  const fallback = automatic ? 'Couldn’t create that programme.' : 'Couldn’t create that discount.';
+  const fallback = automatic ? 'Couldn’t create that promotion.' : 'Couldn’t create that discount.';
   if (!(cause instanceof ApiError)) {
     return { words: cause instanceof Error && cause.message ? cause.message : fallback, field: null };
   }
@@ -193,8 +193,8 @@ function describeRefusal(cause: unknown, automatic: boolean): Refusal {
     const label = FIELD_LABEL[leaf];
     return {
       words: label
-        ? `The server will not take the ${label} as written — that box is the one to change.`
-        : 'The server refused that answer. Nothing was saved.',
+        ? `Check the ${label} and try again.`
+        : 'That was not accepted. Nothing was saved.',
       field: label ? leaf : null,
     };
   }
@@ -212,7 +212,7 @@ function describeRefusal(cause: unknown, automatic: boolean): Refusal {
    */
   if (cause.status >= 500 || cause.code === 'internal') {
     return {
-      words: `The server could not save that${cause.requestId ? ` — reference ${cause.requestId}` : ''}. Reload the list before saving again, in case it arrived anyway.`,
+      words: `We couldn’t save that${cause.requestId ? ` (reference ${cause.requestId})` : ''}. Reload the list before saving again, in case it arrived anyway.`,
       field: null,
     };
   }
@@ -245,9 +245,9 @@ function CurrencyPicker({
 function capRefusal(parsed: MoneyParse, currency: string): string | null {
   if (!parsed.ok) return moneyRefusalMessage(parsed.reason, currency);
   if (parsed.minor === 0)
-    return 'Enter an amount above zero, or leave the box empty to waive the whole delivery charge.';
+    return 'Enter an amount above zero, or leave it empty.';
   if (parsed.minor > SHIPPING_CAP_MINOR_MAX)
-    return `That cap is too large — the most it can hold is ${money(SHIPPING_CAP_MINOR_MAX, currency)}.`;
+    return `That is too large. The most is ${money(SHIPPING_CAP_MINOR_MAX, currency)}.`;
   return null;
 }
 
@@ -326,14 +326,14 @@ export default function DiscountNew() {
   const normalised = normaliseCode(code);
 
   const codeError = useMemo(() => {
-    if (!normalised) return automatic ? 'Name the offer.' : 'Enter a code.';
+    if (!normalised) return automatic ? 'Enter a name.' : 'Enter a code.';
     if (!CODE_PATTERN.test(normalised))
       return 'Use 3–32 characters. Start with a letter or number, then letters, numbers, - or _.';
     return null;
   }, [normalised, automatic]);
 
   const trimmedName = programmeName.trim();
-  const nameError = automatic && !trimmedName ? 'Give the member list a name.' : null;
+  const nameError = automatic && !trimmedName ? 'Give the promotion a name.' : null;
 
   /** Empty means "from the name", which is why the box shows the derived key
    *  rather than an error the moment somebody clears it. */
@@ -537,9 +537,9 @@ export default function DiscountNew() {
 
   const kindTitle =
     kind === 'percent'
-      ? 'Percentage off the order'
+      ? 'Percentage off'
       : kind === 'fixed_amount'
-        ? 'Fixed amount off the order'
+        ? 'Fixed amount off'
         : 'Free delivery';
 
   /* Derived from the same state the draft is built from, like every other line in
@@ -570,7 +570,7 @@ export default function DiscountNew() {
         icon={<TicketPercent />}
         title="Create discount"
         backTo="/promotions/discounts"
-        backLabel="Discounts"
+        backLabel="Discount codes"
         actions={
           <>
             <Button size="lg" onClick={() => navigate('/promotions/discounts')}>
@@ -584,7 +584,7 @@ export default function DiscountNew() {
       />
 
       {refusal ? (
-        <Banner tone="critical" title="The server refused that">
+        <Banner tone="critical" title="Not saved">
           {refusal.words}
         </Banner>
       ) : null}
@@ -598,15 +598,14 @@ export default function DiscountNew() {
             </div>
             <div className="card__body stack">
               <Segmented
-                label="Method"
+                label="How customers get it"
                 value={method}
                 onChange={chooseMethod}
                 options={[
-                  { value: 'code', label: 'Discount code' },
+                  { value: 'code', label: 'They type a code' },
                   {
                     value: 'automatic',
-                    label: 'Automatic discount',
-                    title: 'Saved with the member list it belongs to',
+                    label: 'Automatic',
                   },
                 ]}
               />
@@ -614,21 +613,21 @@ export default function DiscountNew() {
               {automatic ? (
                 <div className="stack stack--tight">
                   <TextField
-                    label="Programme name"
+                    label="Promotion name"
                     value={programmeName}
-                    placeholder="Summer Educators"
+                    placeholder="Summer sale"
                     error={show(nameError, programmeName.length > 0)}
-                    hint="The member list this discount is attached to."
+                    hint="Customers see this."
                     onChange={(e) => setProgrammeName(e.target.value)}
                   />
                   <div className="row row--fields">
                     <div style={{ flex: 1 }}>
                       <TextField
-                        label="Programme key"
+                        label="ID"
                         value={derivedKey}
                         spellCheck={false}
                         error={show(keyError, keyDraft.length > 0) ?? refusalOn('key')}
-                        hint="Lowercase, for links and reports. Clears back to the name."
+                        hint="Used in reports."
                         onChange={(e) => {
                           setKeyDraft(normaliseKey(e.target.value));
                           setRefusal(null);
@@ -636,7 +635,7 @@ export default function DiscountNew() {
                       />
                     </div>
                     <Picker
-                      label="Purpose"
+                      label="Type"
                       value={purpose}
                       options={PURPOSE_OPTIONS}
                       onChange={setPurpose}
@@ -644,7 +643,7 @@ export default function DiscountNew() {
                     />
                   </div>
                   <Picker
-                    label="Who gets it"
+                    label="How people become members"
                     value={joinMode}
                     options={JOIN_OPTIONS}
                     onChange={setJoinMode}
@@ -656,7 +655,7 @@ export default function DiscountNew() {
               <div className="stack stack--tight">
                 <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
                   <span className="field__label">
-                    {automatic ? 'Offer code' : 'Discount code'}
+                    {automatic ? 'Name on receipts' : 'Discount code'}
                   </span>
                   <button
                     type="button"
@@ -669,11 +668,11 @@ export default function DiscountNew() {
                       setCodeSuggested(automatic);
                     }}
                   >
-                    {automatic ? 'Suggest from the programme' : 'Generate random code'}
+                    {automatic ? 'Suggest one' : 'Make one for me'}
                   </button>
                 </div>
                 <TextField
-                  label={automatic ? 'Offer code' : 'Discount code'}
+                  label={automatic ? 'Name on receipts' : 'Discount code'}
                   data-spotlight="discount-code"
                   hiddenLabel
                   value={code}
@@ -684,8 +683,8 @@ export default function DiscountNew() {
                   error={show(codeError, code.length > 0) ?? refusalOn('code')}
                   hint={
                     automatic
-                      ? 'Nobody types this — the shop applies it for a member. It is what support reads back and what a grant email prints.'
-                      : 'Customers type this at checkout. It is saved in capitals.'
+                      ? 'Customers don’t type this.'
+                      : 'Customers type this at checkout.'
                   }
                   onChange={(e) => {
                     setCode(e.target.value);
@@ -721,7 +720,7 @@ export default function DiscountNew() {
                       setScopeTags([]);
                     }
                   }}
-                  hint="The value cannot be changed after it is created — the server refuses it. To change one, disable it and create another."
+                  hint="You can’t change the amount after saving."
                 />
               </div>
 
@@ -754,12 +753,12 @@ export default function DiscountNew() {
                 <div className="row row--fields">
                   <div style={{ flex: 1 }}>
                     <MoneyField
-                      label="Only waive up to (optional)"
+                      label="Most you will cover (optional)"
                       currency={currency}
                       placeholder="0.00"
                       value={shippingCap}
                       error={show(shippingCapError, shippingCap.length > 0)}
-                      hint="Leave empty to waive the whole delivery charge."
+                      hint="Leave empty to cover all of the delivery."
                       onChange={(e) => setShippingCap(e.target.value)}
                     />
                   </div>
@@ -771,59 +770,55 @@ export default function DiscountNew() {
 
           {/* ── conditions, behind a fold ─────────────────────────────── */}
           <Disclosure
-            title="Advanced settings"
+            title="More options"
             summary={advancedSummary}
             open={advancedOpen}
             onOpenChange={setAdvancedOpen}
           >
             {kind === 'free_shipping' ? (
               <p className="muted" style={{ fontSize: 'var(--t-md)', lineHeight: 1.5 }}>
-                A delivery waiver reads no basket line, so it has no products to narrow.
-                Everything else below still applies to it.
+                Free delivery applies to the whole order.
               </p>
             ) : (
               <div className="stack stack--tight">
                 <h3 style={{ fontSize: 'var(--t-md)' }}>Applies to</h3>
                 <p className="muted" style={{ fontSize: 'var(--t-md)', lineHeight: 1.5 }}>
-                  Leave both lists empty and the discount reduces the whole cart. Choosing
-                  something narrows it: only the items that match come down, the rest pay
-                  full price, and the receipt says which items it was worth anything on. A
-                  product has to satisfy <strong>both</strong> lists when both are filled.
+                  Leave empty for everything. If you fill both, a product must match both.
                 </p>
                 <MultiPicker
                   label="Categories"
                   value={scopeCategories}
                   options={categoryOptions}
                   onChange={setScopeCategories}
-                  placeholder="Any category — the whole cart"
+                  placeholder="Any category"
                   addLabel="Add a category"
                   max={20}
-                  hint="Matches the category on the product."
-                  noneHint="Matches the category on the product. Any category if this list is empty."
+                  hint="Only these categories get the discount."
+                  noneHint="Any category if empty."
                 />
                 <MultiPicker
                   label="Tags"
                   value={scopeTags}
                   options={tagOptions}
                   onChange={setScopeTags}
-                  placeholder="Any tag — the whole cart"
+                  placeholder="Any tag"
                   addLabel="Add a tag"
                   max={20}
-                  hint="Matches any tag on the product."
-                  noneHint="Matches any tag on the product. Any tag if this list is empty."
+                  hint="Only products with these tags get the discount."
+                  noneHint="Any tag if empty."
                 />
               </div>
             )}
 
             <div className="stack stack--tight">
-              <h3 style={{ fontSize: 'var(--t-md)' }}>Active dates</h3>
+              <h3 style={{ fontSize: 'var(--t-md)' }}>Dates</h3>
               <div className="row row--fields">
                 <div style={{ flex: 1 }}>
                   <TextField
                     label="Starts"
                     type="datetime-local"
                     value={startsAt}
-                    hint="Leave empty to start straight away."
+                    hint="Empty means now."
                     onChange={(e) => setStartsAt(e.target.value)}
                   />
                 </div>
@@ -833,7 +828,7 @@ export default function DiscountNew() {
                     type="datetime-local"
                     value={endsAt}
                     error={show(windowError, endsAt.length > 0)}
-                    hint="Leave empty to keep it running until you turn it off."
+                    hint="Empty means no end."
                     onChange={(e) => setEndsAt(e.target.value)}
                   />
                 </div>
@@ -843,13 +838,13 @@ export default function DiscountNew() {
             <div className="stack stack--tight">
               <h3 style={{ fontSize: 'var(--t-md)' }}>Usage limit</h3>
               <Checkbox
-                label="Limit the number of times this can be used"
+                label="Limit how many orders can use it"
                 checked={capped}
                 onChange={setCapped}
               />
               {capped ? (
                 <TextField
-                  label="Most times it can be used"
+                  label="Number of orders"
                   type="number"
                   min={1}
                   step={1}
@@ -858,18 +853,13 @@ export default function DiscountNew() {
                   onChange={(e) => setMaxRedemptions(e.target.value)}
                 />
               ) : null}
-              <p className="muted" style={{ fontSize: 'var(--t-sm)', lineHeight: 1.5 }}>
-                A basket total is not one of the conditions a discount can be told — there is
-                no “spend at least” in the engine. Narrow the scope instead: a code for
-                Filament is a code for the spools, whatever the order comes to.
-              </p>
             </div>
 
             <TextArea
-              label="Internal note"
+              label="Team note"
               rows={3}
               value={note}
-              hint="Customers never see this. Clearing the box deletes the note."
+              hint="Only your team sees this."
               onChange={(e) => setNote((e.target as HTMLTextAreaElement).value)}
             />
           </Disclosure>
@@ -880,10 +870,10 @@ export default function DiscountNew() {
           <section className="card">
             <div className="card__body stack stack--tight">
               <div className="mono" style={{ fontSize: 'var(--t-lg)', fontWeight: 'var(--w-bold)' }}>
-                {automatic ? trimmedName || 'No programme name yet' : normalised || 'No discount code yet'}
+                {automatic ? trimmedName || 'No name yet' : normalised || 'No discount code yet'}
               </div>
               <div className="muted" style={{ fontSize: 'var(--t-sm)' }}>
-                {automatic ? `Automatic discount · ${normalised || 'no offer code'}` : 'Code'}
+                {automatic ? 'Automatic' : 'Code'}
               </div>
 
               <h3 style={{ marginTop: 'var(--s3)', fontSize: 'var(--t-md)' }}>Type</h3>
@@ -898,17 +888,6 @@ export default function DiscountNew() {
                 <li>{capped ? `Can be used ${capValue} times` : 'No usage limits'}</li>
                 <li>Cannot be combined with other codes</li>
               </ul>
-            </div>
-          </section>
-
-          <section className="card">
-            <div className="card__body stack stack--tight">
-              <h3 style={{ fontSize: 'var(--t-md)' }}>Storefront</h3>
-              <p className="muted" style={{ fontSize: 'var(--t-md)', lineHeight: 1.5 }}>
-                {automatic
-                  ? 'A member never types anything: the shop applies this at checkout because they are on the list. Saving creates the programme too, and that is where the list gets built.'
-                  : 'The code works at checkout as soon as it is active — the customer types it in and the total comes down before they pay.'}
-              </p>
             </div>
           </section>
         </aside>

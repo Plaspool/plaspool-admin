@@ -10,7 +10,6 @@ import {
   Recycle,
   Settings,
   ShoppingBag,
-  Sprout,
   Users,
 } from 'lucide-react';
 
@@ -83,16 +82,16 @@ export const NAV: NavEntry[] = [
     icon: <Users />,
     children: [{ to: '/customers/not-bought', label: 'Not bought yet' }],
   },
-  /* Promotions owns the rail slot Discounts used to hold, and Discounts is its child
-     rather than a sibling: an automatic promotion code is not typable, so the two
-     lists are really one question — "what is off, and who gets it". The child lives
-     UNDER the parent's path, the way `/products/add-ons` does, because the rail only
-     renders a group's children while the group is active. */
   {
     to: '/promotions',
     label: 'Promotions',
-    icon: <Sprout />,
-    children: [{ to: '/promotions/discounts', label: 'Discount codes' }],
+    icon: <Megaphone />,
+    children: [
+      { to: '/promotions/discounts', label: 'Discount codes' },
+      { to: '/promotions/audiences', label: 'Audiences' },
+      { to: '/promotions/banners', label: 'Banners' },
+      { to: '/promotions/points', label: 'Points' },
+    ],
   },
   {
     to: '/content',
@@ -101,11 +100,8 @@ export const NAV: NavEntry[] = [
     children: [
       { to: '/content/posts', label: 'Blog posts' },
       { to: '/content/featured', label: 'Featured' },
-      { to: '/content/banners', label: 'Banners' },
-      { to: '/content/audiences', label: 'Audiences' },
     ],
   },
-  { to: '/marketing', label: 'Marketing', icon: <Megaphone /> },
   {
     to: '/emails',
     label: 'Emails',

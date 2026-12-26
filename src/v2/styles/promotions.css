@@ -185,7 +185,7 @@
 
 .po__evid-row {
   display: grid;
-  grid-template-columns: minmax(7rem, 1fr) minmax(10rem, 2fr) minmax(6rem, 1fr) auto auto;
+  grid-template-columns: minmax(10rem, 2fr) minmax(7rem, 1fr) auto;
   align-items: end;
   gap: var(--s2);
 }
@@ -199,11 +199,15 @@
 
 @media (max-width: 900px) {
   .po__evid-row {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: 1fr;
+    padding-bottom: var(--s3);
+    border-bottom: 1px solid var(--border);
   }
 
   .po__evid-keep {
+    justify-content: space-between;
     min-height: 0;
+    padding: 0;
   }
 }
 
@@ -371,4 +375,85 @@ dl.po__proof > dd {
   font-size: var(--t-sm);
   color: var(--ink-sub);
   overflow-wrap: anywhere;
+}
+
+/* ═══════════════════════════════════════════════════════════ PROMOTION PAGE ══ */
+
+.folds {
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+
+.folds > .fold {
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.folds > .fold + .fold {
+  border-top: 1px solid var(--border);
+}
+
+.folds .fold__head {
+  min-height: 60px;
+  padding: var(--s3) var(--s4);
+  border-radius: 0;
+}
+
+.folds .card__title {
+  font-size: var(--t-md);
+}
+
+.folds .card__body {
+  padding-top: var(--s2);
+}
+
+.po__headline {
+  font-size: var(--t-xl);
+  font-weight: var(--w-semi);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.po__line {
+  margin: 0;
+  font-size: var(--t-md);
+  line-height: 1.5;
+}
+
+.po__stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--s2);
+  margin: 0;
+}
+
+.po__stats dt {
+  font-size: var(--t-sm);
+  color: var(--ink-sub);
+}
+
+.po__stats dd {
+  margin: 0;
+  font-size: var(--t-lg);
+  font-weight: var(--w-semi);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (min-width: 60.001rem) {
+  .po__side {
+    order: 2;
+  }
+}
+
+.po__new {
+  max-width: 44rem;
+  margin-inline: auto;
+}
+
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: var(--s4);
 }
