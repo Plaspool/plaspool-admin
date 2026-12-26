@@ -254,6 +254,13 @@ export function publicBannerImageRefExists(
      LIMIT 1)`;
 }
 
+/** The EMAIL half: a photo staff attached to an order email (migration 1640). */
+export function publicEmailImageRefExists(imageId: string): SQL {
+  return sql`EXISTS (
+    SELECT 1 FROM shop_order_email_intents
+     WHERE image_ids <> '{}' AND image_ids @> ARRAY[${normalizeBlobId(imageId)}::text])`;
+}
+
 /**
  * The POST half of the reference check.
  *
@@ -315,7 +322,7 @@ export function publicPostImageRefExists(
  * The whole check, so `isPubliclyReferencedImage` and `getPublicImage` ask
  * exactly the same question in exactly one place.
  *
- * FOUR SCOPES, OR-ED, NEVER MERGED INTO ONE QUERY. They read different tables with
+ * FIVE SCOPES, OR-ED, NEVER MERGED INTO ONE QUERY. They read different tables with
  * different notions of "live", and folding them together would mean one predicate
  * that has to be widened whenever either surface changes — which is how the
  * narrow side loses. Each half keeps its own default scope and its own test
@@ -334,7 +341,8 @@ export function publicImageRefExists(
   return sql`(${publicPostImageRefExists(imageId, scope)}
               OR ${publicProductImageRefExists(imageId, productScope)}
               OR ${publicAddOnImageRefExists(imageId, addOnScope)}
-              OR ${publicBannerImageRefExists(imageId, bannerScope)})`;
+              OR ${publicBannerImageRefExists(imageId, bannerScope)}
+              OR ${publicEmailImageRefExists(imageId)})`;
 }
 
 /**

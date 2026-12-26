@@ -3,7 +3,8 @@ import { ArrowDown } from 'lucide-react';
 import { shopApi, type ShopOrder, type ShopOrderLine } from '../../data/api-shop';
 import { ApiError } from '../../data/errors';
 import { money } from '../lib/format';
-import { SelectField, TextField, Toggle } from '../ui/Field';
+import { SelectField, TextArea, Toggle } from '../ui/Field';
+import { PhotoStrip } from '../ui/Img';
 import { Modal } from '../ui/Modal';
 import { Button } from '../ui/primitives';
 import { useToast } from '../ui/Toast';
@@ -15,6 +16,7 @@ const REFUSED: Record<string, string> = {
   already_packed: 'Some of these are already in a parcel. Cancel the parcel first.',
   order_closed: 'This order can’t be changed any more.',
   same_item: 'That is the item already on the order.',
+  photoIds: 'A photo did not finish uploading. Remove it and add it again.',
   mystery_box: 'Mystery boxes can’t be swapped here.',
 };
 
@@ -39,6 +41,8 @@ export function ChangeItemModal({
   const [qty, setQty] = useState(left);
   const [notify, setNotify] = useState(true);
   const [note, setNote] = useState('');
+  const [photoIds, setPhotoIds] = useState<string[]>([]);
+  const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -49,7 +53,7 @@ export function ChangeItemModal({
   const difference = picked?.price && picked.price.currency === order.currency ? picked.price.amount * qty - paid : 0;
 
   async function save() {
-    if (!picked || problem || busy) return;
+    if (!picked || problem || busy || (notify && uploading)) return;
     setBusy(true);
     setError(null);
     try {
@@ -59,6 +63,7 @@ export function ChangeItemModal({
         baseRevision: order.revision,
         notify,
         ...(notify && note.trim() ? { note: note.trim() } : {}),
+        ...(notify && photoIds.length ? { photoIds } : {}),
       });
       toast.show(notify ? 'Item changed. The customer will get an email.' : 'Item changed');
       onDone();
@@ -78,7 +83,7 @@ export function ChangeItemModal({
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button tone="primary" busy={busy} disabled={!picked || Boolean(problem)} onClick={() => void save()}>
+          <Button tone="primary" busy={busy} disabled={!picked || Boolean(problem) || (notify && uploading)} onClick={() => void save()}>
             Change item
           </Button>
         </>
@@ -123,15 +128,16 @@ export function ChangeItemModal({
             : `The new item normally costs ${money(Math.abs(difference), order.currency)} ${difference > 0 ? 'more' : 'less'}. The price paid won’t change, so settle that with the customer yourself.`}
         </p>
         <Toggle label="Email the customer about this" checked={notify} onChange={setNotify} />
-        {notify ? (
-          <TextField
+        <div className="stack" style={notify ? undefined : { display: 'none' }}>
+          <TextArea
             label="Note to the customer (optional)"
             value={note}
             maxLength={500}
             placeholder="As you asked on WhatsApp"
             onChange={(e) => setNote(e.target.value)}
           />
-        ) : null}
+          <PhotoStrip value={photoIds} onChange={setPhotoIds} max={4} onBusy={setUploading} />
+        </div>
         {error ? (
           <span className="field__error" role="alert">
             {error}

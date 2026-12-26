@@ -636,7 +636,7 @@ function registerAdminRoutes(
     const after = await changeOrderItem(
       db,
       read.order.id,
-      { ...body, orderLineId: pathParam(c, 'lineId'), note: emptyToNull(body.note) },
+      { ...body, orderLineId: pathParam(c, 'lineId'), note: emptyToNull(body.note), photoIds: body.photoIds ?? [] },
       currentUser(c),
       { link: linkFor(c, read, deps()), templates: await loadTemplates(db) },
       deps().now(),
@@ -1515,6 +1515,7 @@ const ChangeItemBody = z
     baseRevision: z.number().int().positive(),
     notify: z.boolean(),
     note: str().trim().max(500).optional(),
+    photoIds: z.array(str().min(1).max(64)).max(4).optional(),
   })
   .strict();
 

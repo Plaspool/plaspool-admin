@@ -685,6 +685,11 @@ const REFERENCE_SET = sql`
     SELECT DISTINCT regexp_replace(image_id, '^(asset|idb):', '')
       FROM marketing_banners
      WHERE image_id IS NOT NULL AND image_id <> ''
+    UNION
+    -- Photos in an email a customer has already received (migration 1640).
+    SELECT DISTINCT g.ref
+      FROM shop_order_email_intents
+      CROSS JOIN LATERAL unnest(image_ids) AS g(ref)
   ), referenced AS (
     SELECT id FROM scheme_refs WHERE id IS NOT NULL
     UNION

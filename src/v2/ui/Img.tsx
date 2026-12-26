@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Image as ImageIcon, ImagePlus, Star, Trash2, Upload } from 'lucide-react';
+import { Image as ImageIcon, ImagePlus, Star, Trash2, Upload, X } from 'lucide-react';
 import { acquireImageURL, releaseImageURL, storeImageFile, ImageError } from '../../data/images';
 import { Spinner } from './primitives';
 import { useToast } from './Toast';
@@ -258,6 +258,87 @@ function Tile({
           </button>
         </span>
       )}
+    </div>
+  );
+}
+
+/** A few photos to go with a message. Order kept, no cover. */
+export function PhotoStrip({
+  value,
+  onChange,
+  max,
+  onBusy,
+}: {
+  value: string[];
+  onChange: (next: string[]) => void;
+  max: number;
+  onBusy?: (busy: boolean) => void;
+}) {
+  const toast = useToast();
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(0);
+  const live = useRef(value);
+  live.current = value;
+
+  async function addFiles(files: File[]) {
+    const batch = files.slice(0, max - live.current.length);
+    if (batch.length < files.length) toast.show(`You can add up to ${max} photos.`, 'critical');
+    if (!batch.length) return;
+    setUploading(batch.length);
+    onBusy?.(true);
+    for (const file of batch) {
+      try {
+        const { id } = await storeImageFile(file);
+        if (!live.current.includes(id)) {
+          live.current = [...live.current, id];
+          onChange(live.current);
+        }
+      } catch (err) {
+        toast.show(err instanceof ImageError ? err.message : 'That image could not be added.', 'critical');
+      } finally {
+        setUploading((n) => n - 1);
+      }
+    }
+    onBusy?.(false);
+  }
+
+  return (
+    <div className="photostrip">
+      <input
+        ref={fileInput}
+        type="file"
+        accept={ACCEPT}
+        multiple
+        hidden
+        onChange={(e) => {
+          void addFiles([...(e.target.files ?? [])]);
+          e.target.value = '';
+        }}
+      />
+      {value.map((id) => (
+        <div key={id} className="photostrip__tile">
+          <StoredImg id={id} alt="Attached photo" />
+          <button
+            type="button"
+            className="photostrip__x"
+            aria-label="Remove photo"
+            onClick={() => onChange(value.filter((x) => x !== id))}
+          >
+            <X aria-hidden="true" />
+          </button>
+        </div>
+      ))}
+      {Array.from({ length: uploading }, (_, i) => (
+        <div key={`busy-${i}`} className="photostrip__tile" aria-label="Uploading photo">
+          <Spinner />
+        </div>
+      ))}
+      {uploading === 0 && value.length < max ? (
+        <button type="button" className="photostrip__add" onClick={() => fileInput.current?.click()}>
+          <ImagePlus aria-hidden="true" />
+          Add photos
+        </button>
+      ) : null}
     </div>
   );
 }
