@@ -148,6 +148,8 @@ export function Float({
       const target = event.target as Node;
       if (anchor.current?.contains(target)) return;
       if (panel.current?.contains(target)) return;
+      /* The guide card talks about this panel, so using it must not close it. */
+      if (target instanceof Element && target.closest('.spot')) return;
       closeRef.current();
     }
     function onKey(event: KeyboardEvent) {

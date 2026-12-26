@@ -1,10 +1,9 @@
 import { sql } from 'drizzle-orm';
 import type { Db } from '../../db/client';
-import type { Era } from '../era';
-import { analyticsWindow, discountName, discountParts, type AnalyticsDiscountSide, type AnalyticsProductRow } from './analytics';
+import { analyticsWindow, discountName, discountParts, type AnalyticsDiscountSide, type AnalyticsProductRow, type AnalyticsSpan } from './analytics';
 import { DISCOUNTED, SOLD_COLUMNS, readSold, soldCte, soldWhere, type SalesFilter } from './sold';
 
-type Scope = { now: number; days: number; era: Era } & SalesFilter;
+type Scope = AnalyticsSpan & SalesFilter;
 
 export interface DiscountRow extends AnalyticsDiscountSide {
   key: string;

@@ -32,7 +32,8 @@ import type { AppEnv } from '../app-env';
 
 interface Rule {
   prefix: string;
-  domain: Domain;
+  /** NULL opens it to every signed-in teammate, and the route decides the rest. */
+  domain: Domain | null;
 }
 
 /**
@@ -91,6 +92,8 @@ const RULES: readonly Rule[] = [
    * POST is `requireAdmin()` at the route — already stricter than any domain.
    */
   { prefix: '/api/shop/admin/sweep', domain: 'danger' },
+  /* Loopy is for everyone on the team. Each thing it reads or guides checks the role's own domains. */
+  { prefix: '/api/shop/admin/assistant', domain: null },
   // The catch-all AFTER every named slice: a new admin route is closed until
   // somebody adds its rule.
   { prefix: '/api/shop/admin/', domain: 'danger' },

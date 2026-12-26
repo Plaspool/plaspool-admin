@@ -63,6 +63,7 @@ import type { ProviderFactories } from './shop/payments/routing';
 import { createConsentRoutes, createOAuthRoutes } from './mcp/oauth';
 import { createGuideRoutes } from './mcp/guides';
 import { createMcpRoutes } from './mcp/server';
+import { createAssistantRoutes } from './shop/admin/assistant/routes';
 import { internalIdentity } from './mcp/identity';
 import { createSurveyRoutes } from './shop/survey/routes';
 import { createPrintAdminRoutes, createPrintCustomerRoutes, createPrintLinkRoutes } from './shop/prints/routes';
@@ -998,6 +999,7 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
    * conflict errors with a `product` rather than a `post`, falling through to
    * `toResponse` for every other row of the §8 table.
    */
+  app.route(`${API_PREFIX}${SHOP_PREFIX}`, createAssistantRoutes(() => app));
   app.route(
     `${API_PREFIX}${SHOP_PREFIX}`,
     shopApp({
