@@ -114,6 +114,9 @@
 .mcp__conn > .btn {
   flex: none;
 }
+.mcp__conn > .btn {
+  margin-left: auto;
+}
 .mcp__steps {
   display: grid;
   gap: var(--s2);
