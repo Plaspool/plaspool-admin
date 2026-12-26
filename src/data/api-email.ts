@@ -65,6 +65,7 @@ export const SYSTEM_TEMPLATE_STAGES: Record<string, string> = {
   'order.confirmation': 'Step 2 — payment confirmed',
   'order.shipment': 'Step 3 — parcel shipped',
   'order.delivered': 'Step 4 — parcel delivered',
+  'order.item_changed': 'Changed: an item was swapped before packing',
   'order.cancellation': 'Ends the order — cancelled',
   'order.refund': 'Ends the order — refunded',
   'order.refund_failed': 'Refund failed — needs a manual refund',

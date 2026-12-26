@@ -32,6 +32,7 @@ import { Card } from '../ui/Card';
 import { Defs, type DefRow } from '../ui/Defs';
 import { Checkbox, MoneyField, Radio, TextField } from '../ui/Field';
 import { BoxFillModal } from './BoxFillModal';
+import { ChangeItemModal } from './ChangeItemModal';
 import { Menu, MenuItem, MenuItemLink, MenuSeparator } from '../ui/Menu';
 import { Modal } from '../ui/Modal';
 import { Timeline, type TimelineEvent } from '../ui/Timeline';
@@ -361,6 +362,7 @@ export default function OrderDetail() {
     (location.state as { stockFailed?: ManualOrderStock['failed'] } | null)?.stockFailed ?? [];
 
   const [modal, setModal] = useState<'none' | 'fulfil' | 'cancel' | 'refund' | 'void'>('none');
+  const [changing, setChanging] = useState<ShopOrderLine | null>(null);
   const [combineOpen, setCombineOpen] = useState(false);
   /* Migration 1220. The mystery box being filled, if any. */
   const [filling, setFilling] = useState<{ lineId: string; boxNo: number } | null>(null);
@@ -489,6 +491,12 @@ export default function OrderDetail() {
     (order.status === 'paid' ||
       order.status === 'fulfilled' ||
       order.status === 'partially_refunded');
+
+  const canChange = (line: ShopOrderLine) =>
+    !isManual &&
+    (order.status === 'paid' || order.status === 'partially_refunded') &&
+    line.fulfilledQty < line.qty &&
+    !boxLines.some((b) => b.orderLineId === line.id);
 
   const done = () => {
     setModal('none');
@@ -908,6 +916,13 @@ export default function OrderDetail() {
                               {optionLabel(line.optionValues) ? `${optionLabel(line.optionValues)} · ` : ''}
                               <span className="mono">{line.sku}</span>
                             </span>
+                            {canChange(line) ? (
+                              <span style={{ marginTop: 'var(--s2)' }}>
+                                <Button aria-label={`Change ${line.title}`} onClick={() => setChanging(line)}>
+                                  Change item
+                                </Button>
+                              </span>
+                            ) : null}
                           </span>
                         </span>
                       </td>
@@ -1161,6 +1176,17 @@ export default function OrderDetail() {
         )}
       </div>
 
+      {changing ? (
+        <ChangeItemModal
+          order={order}
+          line={changing}
+          onClose={() => setChanging(null)}
+          onDone={() => {
+            setChanging(null);
+            reload();
+          }}
+        />
+      ) : null}
       {modal === 'void' ? (
         <VoidModal order={data} onClose={() => setModal('none')} onDone={done} />
       ) : null}

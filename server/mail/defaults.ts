@@ -69,6 +69,7 @@ export const SYSTEM_KEYS = [
   'order.confirmation',
   'order.shipment',
   'order.delivered',
+  'order.item_changed',
   'order.cancellation',
   'order.refund',
   'order.refund_failed',
@@ -350,6 +351,44 @@ const ORDER_DELIVERED: SystemTemplate = {
     orderSummaryText() +
     `If anything is missing, damaged, or not what you ordered, reply to this\n` +
     `message within seven days and we will put it right.\n` +
+    viewOrderText() +
+    orderFooterText(),
+};
+
+const ORDER_ITEM_CHANGED: SystemTemplate = {
+  key: 'order.item_changed',
+  name: 'Order item changed',
+  description: 'Sent when staff swap an item on a paid order before it is packed, if they choose to tell the customer.',
+  variables: [...ORDER_VARS, '{{changed_from}}', '{{changed_to}}', '{{shop_note}}'],
+  subject: 'We updated your order {{order_number}}',
+  html: shell({
+    title: 'We updated your order {{order_number}}',
+    preheader: 'You will now get {{changed_to}}.',
+    body:
+      badge('Order updated', 'accent') +
+      h1('We changed an item in your order') +
+      p('Here is what changed in order <strong>{{order_number}}</strong>.') +
+      facts(
+        [
+          { label: 'Before', value: '{{changed_from}}' },
+          { label: 'Now', value: '{{changed_to}}' },
+        ],
+        'accent',
+      ) +
+      `{{shop_note}}` +
+      p('What you paid stays the same. Not what you wanted? Reply to this email before we ship it.') +
+      orderSummary() +
+      viewOrder(),
+    footer: orderFooter(),
+  }),
+  text:
+    `We changed an item in your order {{order_number}}.\n\n` +
+    `Before: {{changed_from}}\n` +
+    `Now: {{changed_to}}\n\n` +
+    `{{shop_note}}\n\n` +
+    `What you paid stays the same. Not what you wanted? Reply to this email before\n` +
+    `we ship it.\n\n` +
+    orderSummaryText() +
     viewOrderText() +
     orderFooterText(),
 };
@@ -1104,6 +1143,7 @@ export const DEFAULT_TEMPLATES: Record<SystemKey, SystemTemplate> = {
   'order.confirmation': ORDER_CONFIRMATION,
   'order.shipment': ORDER_SHIPMENT,
   'order.delivered': ORDER_DELIVERED,
+  'order.item_changed': ORDER_ITEM_CHANGED,
   'order.cancellation': ORDER_CANCELLATION,
   'order.refund': ORDER_REFUND,
   'order.refund_failed': ORDER_REFUND_FAILED,
