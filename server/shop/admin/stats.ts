@@ -382,7 +382,7 @@ async function scopedRevenue(
              lower(coalesce(l.category_name, nullif(p.category, ''))) AS cat,
              o.currency, o.paid_at,
              o.grand_total, o.subtotal, o.shipping_total, o.shipping_waived, o.tax_total,
-             o.refunded_total,
+             o.add_on_total, o.refunded_total,
              CASE WHEN sum(l.line_total) OVER (PARTITION BY l.order_id) <> 0
                   THEN l.line_total::numeric / sum(l.line_total) OVER (PARTITION BY l.order_id)
                   WHEN sum(l.qty) OVER (PARTITION BY l.order_id) <> 0
