@@ -1,7 +1,22 @@
-import { useMemo } from 'react';
-import type { AssistantBlock, DaysBlock, DonutBlock } from '../../../shared/assistant';
+import { createContext, useContext, useMemo } from 'react';
+import { Footprints } from 'lucide-react';
+import type { AssistantBlock, DaysBlock, DonutBlock, LoopyGuide } from '../../../shared/assistant';
 import { EChart } from '../ui/EChart';
 import { BarList, cssColour, dayAxes, dayLabel, esc, naira, plural, tooltipRow } from '../ui/analytics';
+
+const STEPS_LISTED = 6;
+
+/** Starts a guide on the page, and gets the panel out of its way where the two would overlap. */
+export const StartGuide = createContext<(guide: LoopyGuide) => void>(() => undefined);
+
+function ShowMe({ guide }: { guide: LoopyGuide }) {
+  const start = useContext(StartGuide);
+  return (
+    <button type="button" className="lp-show" onClick={() => start(guide)}>
+      <Footprints size={15} aria-hidden="true" /> Show me
+    </button>
+  );
+}
 
 const SLICES = ['#2e2a6b', '#ff8a4c', '#0c7a52', '#b26b00', '#8e1f0b', '#7d78b8', '#8a8782'];
 
@@ -112,6 +127,34 @@ function Body({ block }: { block: AssistantBlock }) {
           </table>
         </div>
       );
+    case 'guide':
+      return (
+        <div className="lp-guide">
+          {block.guide.steps.length <= STEPS_LISTED ? (
+            <ol>
+              {block.guide.steps.map((s, i) => (
+                <li key={i}>{s.title}</li>
+              ))}
+            </ol>
+          ) : null}
+          <ShowMe guide={block.guide} />
+          <span className="lp-guide__promise">{plural(block.guide.steps.length, 'step')}. You make the change yourself.</span>
+        </div>
+      );
+    case 'todo':
+      return (
+        <ul className="lp-todo">
+          {block.rows.map((r) => (
+            <li key={r.title}>
+              <span>
+                <strong>{r.title}</strong>
+                {r.detail}
+              </span>
+              {r.guide ? <ShowMe guide={r.guide} /> : null}
+            </li>
+          ))}
+        </ul>
+      );
     case 'stats':
       return (
         <dl className="lp-rows">
@@ -133,7 +176,7 @@ export function Block({ block }: { block: AssistantBlock }) {
   return (
     <section className="lp-block">
       <h3>{block.title}</h3>
-      <p className="lp-block__period">{block.period}</p>
+      {block.period ? <p className="lp-block__period">{block.period}</p> : null}
       <Body block={block} />
       {block.note ? <p className="lp-block__note">{block.note}</p> : null}
     </section>

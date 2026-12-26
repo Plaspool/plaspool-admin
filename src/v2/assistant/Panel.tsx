@@ -4,10 +4,10 @@ import { ASSISTANT_NAME, QUESTIONS_PER_CHAT, QUESTION_MAX, type AssistantBlock, 
 import { assistantApi } from '../../data/api-assistant';
 import { Answer } from './Answer';
 import { Block } from './blocks';
+import { Feedback } from './Feedback';
 import { Loopy } from './Loopy';
+import { useStarters } from './starters';
 import type { Assistant } from './useAssistant';
-
-const STARTERS = ['How are sales doing this month?', 'What are my best sellers?', 'Are discounts hurting my profit?', 'Which day sold the most?'];
 
 export interface Draft {
   text: string;
@@ -50,7 +50,7 @@ function Meter({ label, share, value }: { label: string; share: number; value: s
 function Limits({ assistant }: { assistant: Assistant }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  const { usage, asked } = assistant;
+  const { usage, asked, refreshUsage } = assistant;
   useEffect(() => {
     if (!open) return;
     const away = (event: PointerEvent) => !box.current?.contains(event.target as Node) && setOpen(false);
@@ -59,13 +59,26 @@ function Limits({ assistant }: { assistant: Assistant }) {
   }, [open]);
   if (!usage) return null;
   const used = Math.max(usage.you, usage.shop);
+  /* The rest of the team uses the same allowance, so the figures are read again each time. */
+  const toggle = () => {
+    if (!open) refreshUsage();
+    setOpen((v) => !v);
+  };
   const resets = new Date(usage.resetsAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
   return (
     <div className="lp-limits" ref={box}>
-      <button type="button" className="lp-ring" aria-expanded={open} aria-label={`Limits: ${used}% of today used`} onClick={() => setOpen((v) => !v)}>
+      <button type="button" className="lp-ring" aria-expanded={open} aria-label={`Limits: ${used}% of today used`} onClick={toggle}>
         <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
           <circle cx="10" cy="10" r="8" />
-          <circle className={used >= 90 ? 'is-low' : undefined} cx="10" cy="10" r="8" pathLength="100" strokeDasharray={`${used} 100`} transform="rotate(-90 10 10)" />
+          <circle
+            className={used >= 90 ? 'is-low' : undefined}
+            cx="10"
+            cy="10"
+            r="8"
+            pathLength="100"
+            strokeDasharray={`${used} 100`}
+            transform="rotate(-90 10 10)"
+          />
         </svg>
         <span className="num">{used}%</span>
       </button>
@@ -78,6 +91,13 @@ function Limits({ assistant }: { assistant: Assistant }) {
           <Meter label="This chat" share={Math.min(100, (asked / QUESTIONS_PER_CHAT) * 100)} value={`${asked} of ${QUESTIONS_PER_CHAT} questions`} />
           <Meter label="You, today" share={usage.you} value={`${usage.you}%`} />
           <Meter label="Everyone, today" share={usage.shop} value={`${usage.shop}%`} />
+          <p className="lp-limits__left">
+            {usage.spent
+              ? 'Used up for today.'
+              : usage.questionsLeft === 1
+                ? 'About 1 more question today.'
+                : `About ${usage.questionsLeft} more questions today. Longer answers use more.`}
+          </p>
         </div>
       ) : null}
     </div>
@@ -95,19 +115,29 @@ function Actions({ message, onRate }: { message: AssistantMessage; onRate: Assis
       setCopied(false);
     }
   };
-  const vote = (rating: 'up' | 'down') => () => onRate(message.id, message.rating === rating ? null : rating);
+  const [asking, setAsking] = useState(false);
+  const vote = (rating: 'up' | 'down') => () => {
+    const next = message.rating === rating ? null : rating;
+    setAsking(next !== null);
+    void onRate(message.id, next);
+  };
   return (
-    <div className="lp-actions">
-      <button type="button" aria-label={copied ? 'Copied' : 'Copy answer'} onClick={() => void copy()}>
-        {copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
-      </button>
-      <button type="button" aria-label="Good answer" aria-pressed={message.rating === 'up'} onClick={vote('up')}>
-        <ThumbsUp size={15} aria-hidden="true" />
-      </button>
-      <button type="button" aria-label="Bad answer" aria-pressed={message.rating === 'down'} onClick={vote('down')}>
-        <ThumbsDown size={15} aria-hidden="true" />
-      </button>
-    </div>
+    <>
+      <div className="lp-actions">
+        <button type="button" aria-label={copied ? 'Copied' : 'Copy answer'} onClick={() => void copy()}>
+          {copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+        </button>
+        <button type="button" aria-label="Good answer" aria-pressed={message.rating === 'up'} onClick={vote('up')}>
+          <ThumbsUp size={15} aria-hidden="true" />
+        </button>
+        <button type="button" aria-label="Bad answer" aria-pressed={message.rating === 'down'} onClick={vote('down')}>
+          <ThumbsDown size={15} aria-hidden="true" />
+        </button>
+      </div>
+      {message.rating && (asking || message.feedback) ? (
+        <Feedback key={message.rating} message={message} onRate={onRate} onSkip={() => setAsking(false)} />
+      ) : null}
+    </>
   );
 }
 
@@ -223,7 +253,13 @@ function Status({ text }: { text: string }) {
   );
 }
 
-function Reply({ message, status, blocks, fresh, onRate }: {
+function Reply({
+  message,
+  status,
+  blocks,
+  fresh,
+  onRate,
+}: {
   message: AssistantMessage | null;
   status: string | null;
   blocks: AssistantBlock[];
@@ -270,6 +306,7 @@ export function Panel({
   onClose: () => void;
 }) {
   const [view, setView] = useState<'chat' | 'recents'>('chat');
+  const starters = useStarters();
   const log = useRef<HTMLDivElement>(null);
   const { messages, status, blocks, error, freshId, chat } = assistant;
 
@@ -296,7 +333,13 @@ export function Panel({
             <ArrowLeft size={16} aria-hidden="true" />
           </button>
         ) : (
-          <button type="button" className={chat ? 'lp-round' : 'lp-round is-worded'} aria-label="Recent chats" title="Recent chats" onClick={() => setView('recents')}>
+          <button
+            type="button"
+            className={chat ? 'lp-round' : 'lp-round is-worded'}
+            aria-label="Recent chats"
+            title="Recent chats"
+            onClick={() => setView('recents')}
+          >
             <History size={16} aria-hidden="true" />
             {chat ? null : 'Recents'}
           </button>
@@ -307,7 +350,13 @@ export function Panel({
             <SquarePen size={15} aria-hidden="true" />
           </button>
         ) : null}
-        <button type="button" className="lp-round lp-wide" aria-label={wide ? 'Make smaller' : 'Make bigger'} title={wide ? 'Make smaller' : 'Make bigger'} onClick={onWide}>
+        <button
+          type="button"
+          className="lp-round lp-wide"
+          aria-label={wide ? 'Make smaller' : 'Make bigger'}
+          title={wide ? 'Make smaller' : 'Make bigger'}
+          onClick={onWide}
+        >
           {wide ? <Minimize2 size={15} aria-hidden="true" /> : <Maximize2 size={15} aria-hidden="true" />}
         </button>
         <button type="button" className="lp-round" aria-label="Close" title="Close" onClick={onClose}>
@@ -334,7 +383,7 @@ export function Panel({
                 <h2>{chat ? 'Opening your chat' : 'What would you like to know?'}</h2>
                 {chat ? null : (
                   <div className="lp-starters">
-                    {STARTERS.map((s) => (
+                    {starters.map((s) => (
                       <button key={s} type="button" disabled={assistant.spent} onClick={() => onAsk(s)}>
                         {s}
                       </button>
@@ -346,7 +395,9 @@ export function Panel({
               <div className="lp-thread">
                 {messages.flatMap((m, i) => {
                   if (m.role === 'assistant') {
-                    return <Reply key={`re-${messages[i - 1]?.id}`} message={m} status={null} blocks={m.blocks} fresh={m.id === freshId} onRate={assistant.rate} />;
+                    return (
+                      <Reply key={`re-${messages[i - 1]?.id}`} message={m} status={null} blocks={m.blocks} fresh={m.id === freshId} onRate={assistant.rate} />
+                    );
                   }
                   const mine = (
                     <div key={m.id} className="lp-mine">
@@ -358,12 +409,16 @@ export function Panel({
                     ? [mine, <Reply key={`re-${m.id}`} message={null} status={status} blocks={blocks} fresh={false} onRate={assistant.rate} />]
                     : [mine];
                 })}
-                {error ? <p className="lp-error" role="alert">{error}</p> : null}
+                {error ? (
+                  <p className="lp-error" role="alert">
+                    {error}
+                  </p>
+                ) : null}
               </div>
             )}
           </div>
           <Composer assistant={assistant} draft={draft} setDraft={setDraft} input={input} onSend={onSend} />
-          <p className="lp-foot">{ASSISTANT_NAME} can make mistakes. Check important figures.</p>
+          <p className="lp-foot">{ASSISTANT_NAME} only reads and guides. Check important figures.</p>
         </div>
       )}
     </aside>

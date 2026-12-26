@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Quote } from 'lucide-react';
 import { ASSISTANT_NAME, QUOTE_MAX } from '../../../shared/assistant';
 import { Loopy } from './Loopy';
@@ -24,13 +24,13 @@ interface Spot {
   text: string;
 }
 
-/** Hover a figure, or select any words, to ask about it. */
+/** Select any words to ask about them. Where `hover` is on, resting on a figure does it too. */
 export function AskAbout({
-  area,
+  hover,
   onAsk,
   onQuote,
 }: {
-  area: RefObject<HTMLElement | null>;
+  hover: boolean;
   onAsk: (text: string) => void;
   onQuote: (text: string) => void;
 }) {
@@ -39,9 +39,9 @@ export function AskAbout({
   const selected = useRef(false);
 
   useEffect(() => {
-    const root = area.current;
+    const root = document.querySelector<HTMLElement>('.shell .main');
     if (!root) return;
-    const canHover = window.matchMedia('(hover: hover)').matches;
+    const canHover = hover && window.matchMedia('(hover: hover)').matches;
     let timer = 0;
     const close = () => {
       window.clearTimeout(timer);
@@ -76,7 +76,9 @@ export function AskAbout({
       window.setTimeout(() => {
         const selection = window.getSelection();
         const text = selection && !selection.isCollapsed ? tidy(selection.toString()) : '';
-        if (!text || !selection || !root.contains(selection.anchorNode)) {
+        const at = selection?.anchorNode;
+        const typing = (at instanceof Element ? at : at?.parentElement)?.closest('input, textarea, [contenteditable="true"]');
+        if (!text || !selection || typing || !root.contains(at ?? null)) {
           if (selected.current) close();
           return;
         }
@@ -99,7 +101,7 @@ export function AskAbout({
       document.removeEventListener('scroll', close, true);
       document.removeEventListener('keydown', key);
     };
-  }, [area]);
+  }, [hover]);
 
   if (!spot) return null;
   const act = (run: (text: string) => void) => () => {

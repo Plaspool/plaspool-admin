@@ -2,8 +2,9 @@
  * Guided walkthroughs an assistant hands to a person.
  *
  * Money moves only when a person presses the button, so the admin MCP server
- * cannot refund, price or discount anything. It builds one of these and returns
- * a link that walks the person to the right control with the values to type.
+ * cannot refund, price or discount anything, and Loopy cannot change anything at
+ * all. They build one of these, which walks the person to the right control with
+ * the values to type.
  */
 
 export type GuideAdvance =
@@ -17,6 +18,10 @@ export type GuideAdvance =
 export interface GuideStep {
   /** A `data-spotlight` value on a real admin screen. */
   anchor: GuideAnchor;
+  /** For `field`, `button`, `section` and `row`: the words on the screen that pick out which one. */
+  target?: string;
+  /** Opens this screen first, for a guide that visits more than one. */
+  path?: string;
   title: string;
   body: string;
   /** What to type or pick, shown with a copy button. */
@@ -65,6 +70,11 @@ export const GUIDE_ANCHORS = {
   'print-price': 'Price field for a 3D print',
   'print-weight': 'Packed weight field for a 3D print',
   'print-send': 'Send quote button for a 3D print',
+  field: 'Any field or tick box, on any screen. Pass target: its label',
+  button: 'Any button or menu item, on any screen. Pass target: its words',
+  section: 'Any card, on any screen. Pass target: its title',
+  row: 'Any table row, on any screen. Pass target: words in it',
+  screen: 'The whole screen',
 } as const;
 
 export type GuideAnchor = keyof typeof GUIDE_ANCHORS;

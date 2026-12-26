@@ -64,7 +64,7 @@ import Posts from './routes/Posts';
 import PostEditor from './routes/PostEditor';
 import PostEditorAdvanced from './routes/PostEditorAdvanced';
 import Analytics from './routes/Analytics';
-import { AnalyticsWithAssistant } from './assistant/AnalyticsWithAssistant';
+import { AnalyticsArea } from './assistant/LoopyEverywhere';
 import AnalyticsProducts from './routes/AnalyticsProducts';
 import AnalyticsProduct from './routes/AnalyticsProduct';
 import AnalyticsDiscounts from './routes/AnalyticsDiscounts';
@@ -280,7 +280,7 @@ const router = createHashRouter([
       { path: '/emails/subscribers', element: <EmailSubscribers /> },
       { path: '/emails/outbox', element: <EmailOutbox /> },
       {
-        element: <AnalyticsWithAssistant />,
+        element: <AnalyticsArea />,
         children: [
           { path: '/analytics', element: <Analytics /> },
           { path: '/analytics/products', element: <AnalyticsProducts /> },
