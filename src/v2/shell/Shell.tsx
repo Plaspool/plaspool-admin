@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { CircleAlert, CornerDownRight, LogOut, Menu as MenuIcon, Search, Sparkles } from 'lucide-react';
+import { CircleAlert, CornerDownRight, LogOut, Menu as MenuIcon, Search } from 'lucide-react';
+import { McpMark } from '../ui/McpMark';
 import { NAV, NAV_FOOT, type NavEntry } from './nav';
 import { Menu, MenuItem, MenuSeparator } from '../ui/Menu';
 import { adoptUser, getSession, logout } from '../../data/session';
@@ -302,13 +303,13 @@ export function Shell({ storeName, userName }: { storeName: string; userName: st
                 </div>
                 <MenuSeparator />
                 <MenuItem
-                  icon={<Sparkles aria-hidden="true" />}
+                  icon={<McpMark />}
                   onSelect={() => {
                     close();
                     navigate('/settings/assistant');
                   }}
                 >
-                  Connect an AI assistant
+                  AI assistant
                 </MenuItem>
                 <MenuItem
                   icon={<LogOut aria-hidden="true" />}

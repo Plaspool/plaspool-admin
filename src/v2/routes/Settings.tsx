@@ -10,10 +10,10 @@ import {
   PenLine,
   Send,
   Settings as SettingsIcon,
-  Sparkles,
   Truck,
   Users,
 } from 'lucide-react';
+import { McpMark } from '../ui/McpMark';
 import { PageHeader } from '../ui/Page';
 import { Card } from '../ui/Card';
 
@@ -42,9 +42,9 @@ interface SettingsDoor {
 const DOORS: SettingsDoor[] = [
   {
     to: '/settings/assistant',
-    icon: <Sparkles />,
+    icon: <McpMark />,
     title: 'AI assistant',
-    body: 'Connect Claude, ChatGPT or another assistant and run the store by asking.',
+    body: 'Ask about orders and stock from Claude, ChatGPT and more.',
   },
   {
     to: '/settings/payments',
