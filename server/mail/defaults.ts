@@ -359,7 +359,7 @@ const ORDER_ITEM_CHANGED: SystemTemplate = {
   key: 'order.item_changed',
   name: 'Order item changed',
   description: 'Sent when staff swap an item on a paid order before it is packed, if they choose to tell the customer.',
-  variables: [...ORDER_VARS, '{{changed_from}}', '{{changed_to}}', '{{shop_note}}'],
+  variables: [...ORDER_VARS, '{{changed_from}}', '{{changed_to}}', '{{change_panel}}', '{{shop_note}}'],
   subject: 'We updated your order {{order_number}}',
   html: shell({
     title: 'We updated your order {{order_number}}',
@@ -368,13 +368,7 @@ const ORDER_ITEM_CHANGED: SystemTemplate = {
       badge('Order updated', 'accent') +
       h1('We changed an item in your order') +
       p('Here is what changed in order <strong>{{order_number}}</strong>.') +
-      facts(
-        [
-          { label: 'Before', value: '{{changed_from}}' },
-          { label: 'Now', value: '{{changed_to}}' },
-        ],
-        'accent',
-      ) +
+      `{{change_panel}}` +
       `{{shop_note}}` +
       p('What you paid stays the same. Not what you wanted? Reply to this email before we ship it.') +
       orderSummary() +
@@ -383,8 +377,7 @@ const ORDER_ITEM_CHANGED: SystemTemplate = {
   }),
   text:
     `We changed an item in your order {{order_number}}.\n\n` +
-    `Before: {{changed_from}}\n` +
-    `Now: {{changed_to}}\n\n` +
+    `{{change_panel}}\n\n` +
     `{{shop_note}}\n\n` +
     `What you paid stays the same. Not what you wanted? Reply to this email before\n` +
     `we ship it.\n\n` +

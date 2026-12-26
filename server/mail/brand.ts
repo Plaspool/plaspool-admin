@@ -511,6 +511,52 @@ export function facts(
   </table>`;
 }
 
+/** Before and now, each with its picture. */
+export function swapPanel(rows: { label: string; value: string; imageUrl: string | null }[]): string {
+  const withImages = rows.some((r) => Boolean(r.imageUrl));
+  const cells = rows
+    .map(
+      (r) => `<tr>
+      ${
+        withImages
+          ? `<td width="86" valign="middle" style="width:86px;padding:7px 14px 7px 0">${
+              r.imageUrl
+                ? `<img src="${esc(r.imageUrl)}" alt="" width="72" height="72" style="display:block;width:72px;height:72px;border-radius:8px;border:1px solid ${BRAND.rule};object-fit:cover;background:${BRAND.paperInset}">`
+                : ''
+            }</td>`
+          : ''
+      }
+      <td valign="middle" style="padding:7px 0;font-family:${FONT_UI}">
+        <span class="b-ink3" style="font-size:12px;letter-spacing:0.04em;text-transform:uppercase;color:${BRAND.ink4}">${esc(r.label)}</span><br>
+        <span class="b-ink" style="font-size:15px;line-height:1.45;font-weight:600;color:${BRAND.ink}">${esc(r.value)}</span>
+      </td>
+    </tr>`,
+    )
+    .join('\n');
+  const t = TONES.accent;
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" class="b-soft" style="margin:2px 0 20px 0;background:${t.bg};border:1px solid ${t.line};border-radius:10px">
+    <tr><td class="b-pad" style="padding:9px 18px">
+      <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">${cells}</table>
+    </td></tr>
+  </table>`;
+}
+
+/** Photos under a note, two to a row, each opening full size. */
+export function photoGrid(urls: string[]): string {
+  if (urls.length === 0) return '';
+  const cell = (url: string | undefined, side: 'left' | 'right') =>
+    `<td width="50%" valign="top" style="width:50%;padding:0 ${side === 'left' ? '5px 10px 0' : '0 10px 5px'}">${
+      url
+        ? `<a href="${esc(url)}"><img src="${esc(url)}" alt="Photo from PlaSpool" width="250" style="display:block;width:100%;max-width:100%;height:auto;border-radius:10px;border:1px solid ${BRAND.rule}"></a>`
+        : ''
+    }</td>`;
+  const body =
+    urls.length === 1
+      ? `<tr><td style="padding:0 0 10px 0"><a href="${esc(urls[0])}"><img src="${esc(urls[0])}" alt="Photo from PlaSpool" width="516" style="display:block;width:100%;max-width:100%;height:auto;border-radius:10px;border:1px solid ${BRAND.rule}"></a></td></tr>`
+      : Array.from({ length: Math.ceil(urls.length / 2) }, (_, i) => `<tr>${cell(urls[i * 2], 'left')}${cell(urls[i * 2 + 1], 'right')}</tr>`).join('');
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:0 0 12px 0">${body}</table>`;
+}
+
 export interface Step {
   label: string;
   /** `done` is behind the reader, `now` is where the order is, `next` is ahead. */

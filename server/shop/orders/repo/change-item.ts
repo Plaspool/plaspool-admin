@@ -16,6 +16,7 @@ export interface ChangeItemInput {
   baseRevision: number;
   notify: boolean;
   note: string | null;
+  photoIds: string[];
 }
 
 const itemName = (title: string, options: Record<string, string>) =>
@@ -50,17 +51,31 @@ export async function changeOrderItem(
   if (input.variantId === line.variantId) throw new BadRequestError('same_item');
 
   const found = await db.execute(sql`
-    SELECT v.id, v.sku, v.option_values, v.image_id, p.title, p.box_mode,
+    SELECT v.id, v.sku, v.option_values, v.image_id, p.title, p.box_mode, p.cover_image_id,
            (SELECT op.box_mode FROM shop_variants ov JOIN shop_products op ON op.id = ov.product_id
-             WHERE ov.id = ${line.variantId}) AS old_box_mode
+             WHERE ov.id = ${line.variantId}) AS old_box_mode,
+           (SELECT COALESCE(NULLIF(ov.image_id, ''), op.cover_image_id)
+              FROM shop_variants ov JOIN shop_products op ON op.id = ov.product_id
+             WHERE ov.id = ${line.variantId}) AS old_image_id
       FROM shop_variants v JOIN shop_products p ON p.id = v.product_id
      WHERE v.id = ${input.variantId} AND p.deleted_at IS NULL`);
   const next = found.rows[0];
   if (!next) throw new BadRequestError('variantId');
   if (next.box_mode != null || next.old_box_mode != null) throw new BadRequestError('mystery_box');
 
+  const photoIds = input.notify ? [...new Set(input.photoIds)] : [];
+  if (photoIds.length > 0) {
+    const ready = await db.execute(sql`
+      SELECT count(*) AS n FROM images
+       WHERE committed_at IS NOT NULL
+         AND id IN (${sql.join(photoIds.map((id) => sql`${id}`), sql`, `)})`);
+    if (Number(ready.rows[0]?.n) !== photoIds.length) throw new BadRequestError('photoIds');
+  }
+
   const options = (next.option_values ?? {}) as Record<string, string>;
   const imageId = next.image_id == null ? null : String(next.image_id);
+  const shownImage = imageId || (next.cover_image_id == null ? null : String(next.cover_image_id));
+  const oldImage = line.imageId || (next.old_image_id == null ? null : String(next.old_image_id));
   const whole = input.qty === line.qty;
   const moved = whole ? line.lineTotal : Math.round((line.lineTotal * input.qty) / line.qty);
   const from = `${input.qty} × ${itemName(line.title, line.optionValues)}`;
@@ -72,7 +87,7 @@ export async function changeOrderItem(
     sku: String(next.sku),
     qty: input.qty,
     lineTotal: moved,
-    imageId,
+    imageId: shownImage,
   };
   const view = mailView(read);
   const lines = view.lines.flatMap((l, i) => {
@@ -83,7 +98,16 @@ export async function changeOrderItem(
   });
   const send = input.notify && read.order.email !== '';
   const email = renderItemChanged(
-    { ...view, lines, from, to, note: rejectNul((input.note ?? '').trim(), 'note') || null },
+    {
+      ...view,
+      lines,
+      from,
+      to,
+      fromImageId: oldImage,
+      toImageId: shownImage,
+      note: rejectNul((input.note ?? '').trim(), 'note') || null,
+      photoIds,
+    },
     mail.link,
     mail.templates,
   );
@@ -164,9 +188,10 @@ export async function changeOrderItem(
       RETURNING 1
     ), mail AS (
       INSERT INTO shop_order_email_intents
-        (id, order_id, kind, to_email, subject, body, html, created_at, dedupe_key)
+        (id, order_id, kind, to_email, subject, body, html, created_at, dedupe_key, image_ids)
       SELECT ${newId(ID.emailIntent)}, go.id, 'item_changed', ${email.to}, ${email.subject}, ${email.body},
-             ${email.html ?? null}::text, ${now}, ${`item_changed:${orderId}:${input.baseRevision}`}
+             ${email.html ?? null}::text, ${now}, ${`item_changed:${orderId}:${input.baseRevision}`},
+             ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(photoIds)}::jsonb))
         FROM go WHERE ${send}::boolean
       RETURNING 1
     )

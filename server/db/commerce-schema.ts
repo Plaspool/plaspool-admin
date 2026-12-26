@@ -573,6 +573,8 @@ export const shopOrderEmailIntents = pgTable(
     /** The designed HTML part (migration 0320). Nullable because rows written
      * before it have none and are history, not a gap to backfill. */
     html: text('html'),
+    /** Photos staff attached to this email (migration 1640). */
+    imageIds: text('image_ids').array().notNull().default(sql`'{}'::text[]`),
     createdAt: bigint('created_at', { mode: 'number' }).notNull(),
     sentAt: bigint('sent_at', { mode: 'number' }),
     attempts: integer('attempts').notNull().default(0),

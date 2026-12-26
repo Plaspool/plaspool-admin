@@ -54,7 +54,7 @@
  * provider being up.
  */
 
-import { facts, lineTable, timeline } from '../../mail/brand';
+import { facts, lineTable, photoGrid, swapPanel, timeline } from '../../mail/brand';
 import { normalizeBlobId, publicImageUrl } from '../../repo/public-projection';
 import { BUILT_IN } from '../../email/system-templates';
 import { render, textLines, textTimeline } from '../../mail/transactional';
@@ -706,16 +706,34 @@ export function renderCancellation(
 }
 
 export function renderItemChanged(
-  view: OrderMailView & { from: string; to: string; note: string | null },
+  view: OrderMailView & {
+    from: string;
+    to: string;
+    fromImageId: string | null;
+    toImageId: string | null;
+    note: string | null;
+    photoIds: string[];
+  },
   link: AccessLink | null,
   templates: TemplateSet = BUILT_IN,
 ): RenderedEmail {
   const values = baseValues(view, link, 'item_changed');
   values.scalars.changed_from = view.from;
   values.scalars.changed_to = view.to;
-  values.blocks.shop_note = view.note
-    ? { html: facts([{ label: 'Note from us', value: view.note }], 'accent'), text: `Note from us: ${view.note}` }
-    : { html: '', text: '' };
+  values.blocks.change_panel = {
+    html: swapPanel([
+      { label: 'Before', value: view.from, imageUrl: imageUrlFor(view.fromImageId) },
+      { label: 'Now', value: view.to, imageUrl: imageUrlFor(view.toImageId) },
+    ]),
+    text: `Before: ${view.from}\nNow: ${view.to}`,
+  };
+  const photos = view.photoIds.flatMap((id) => imageUrlFor(id) ?? []);
+  values.blocks.shop_note = {
+    html: (view.note ? facts([{ label: 'Note from us', value: view.note }]) : '') + photoGrid(photos),
+    text: [view.note ? `Note from us: ${view.note}` : '', ...photos.map((url) => `Photo: ${url}`)]
+      .filter(Boolean)
+      .join('\n'),
+  };
   return renderKind('order.item_changed', view, values, templates);
 }
 

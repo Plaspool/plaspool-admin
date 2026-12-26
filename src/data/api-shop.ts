@@ -2997,7 +2997,7 @@ export const shopApi = {
   async changeOrderItem(
     id: string,
     lineId: string,
-    body: { variantId: string; qty: number; baseRevision: number; notify: boolean; note?: string },
+    body: { variantId: string; qty: number; baseRevision: number; notify: boolean; note?: string; photoIds?: string[] },
   ): Promise<ShopOrderDetail> {
     return shopFetch<ShopOrderDetail>(`${BASE}/orders/${seg(id)}/lines/${seg(lineId)}/change`, {
       method: 'POST',
