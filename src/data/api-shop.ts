@@ -2993,6 +2993,20 @@ export const shopApi = {
     });
   },
 
+  /** Swap an item on a paid order that is not packed yet. The price paid stays. */
+  async changeOrderItem(
+    id: string,
+    lineId: string,
+    body: { variantId: string; qty: number; baseRevision: number; notify: boolean; note?: string },
+  ): Promise<ShopOrderDetail> {
+    return shopFetch<ShopOrderDetail>(`${BASE}/orders/${seg(id)}/lines/${seg(lineId)}/change`, {
+      method: 'POST',
+      body,
+      id,
+      subject: 'Order',
+    });
+  },
+
   /** Every saved state of a manual order, newest first. */
   async listOrderRevisions(id: string, signal?: AbortSignal): Promise<ManualOrderRevision[]> {
     const res = await shopFetch<{ items: ManualOrderRevision[] }>(

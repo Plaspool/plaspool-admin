@@ -1856,3 +1856,14 @@ a.idcell__title:hover {
   justify-content: space-between;
   gap: var(--s3);
 }
+
+.swap {
+  display: grid;
+  gap: var(--s2);
+  padding: var(--s3);
+  border: 1px solid var(--border-sub);
+  border-radius: var(--r-md, 8px);
+}
+.swap > div { display: grid; gap: 2px; }
+.swap > div > .muted { font-size: var(--t-sm); }
+.swap > svg { width: 16px; height: 16px; color: var(--ink-sub); }
