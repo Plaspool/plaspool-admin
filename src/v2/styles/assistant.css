@@ -224,6 +224,8 @@
 .lp-starters button:hover:not(:disabled) { background: #fafafa; color: var(--ink-strong); }
 .lp-starters button:disabled { color: var(--ink-muted); cursor: default; }
 
+.lp-day { display: flex; align-items: center; gap: var(--s3); font-size: var(--t-sm); color: var(--ink-sub); }
+.lp-day::before, .lp-day::after { content: ''; flex: 1; height: 1px; background: var(--border); }
 .lp-mine { align-self: flex-end; max-width: 85%; display: grid; justify-items: end; gap: var(--s1); animation: lp-rise 320ms var(--ease-out); }
 .lp-mine > p { padding: var(--s3) var(--s4); border-radius: 1.1rem; background: var(--surface-active); color: var(--ink-strong); font-size: var(--t-lg); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .lp-reply { display: grid; justify-items: start; gap: var(--s3); min-width: 0; }
@@ -337,7 +339,10 @@
 
 /* ── recents ── */
 .lp-empty { margin: auto; padding: var(--s6); text-align: center; color: var(--ink-sub); }
-.lp-chats { margin: 0; padding: var(--s2); list-style: none; }
+.lp-chats { padding: var(--s2); }
+.lp-chats section + section { margin-top: var(--s3); padding-top: var(--s3); border-top: 1px solid var(--border); }
+.lp-chats h3 { padding: var(--s1) var(--s3); font-size: var(--t-sm); font-weight: var(--w-medium); color: var(--ink-sub); }
+.lp-chats ul { margin: 0; padding: 0; list-style: none; }
 .lp-chats li { display: flex; align-items: center; border-radius: var(--r-md); padding-right: var(--s1); }
 .lp-chats li:hover { background: var(--surface-hover); }
 .lp-chats__open { flex: 1; min-width: 0; display: flex; justify-content: space-between; gap: var(--s3); padding: var(--s3); border: 0; background: none; color: var(--ink-strong); font: inherit; font-size: var(--t-lg); text-align: left; cursor: pointer; }
