@@ -64,7 +64,7 @@ import { createConsentRoutes, createOAuthRoutes } from './mcp/oauth';
 import { createGuideRoutes } from './mcp/guides';
 import { createMcpRoutes } from './mcp/server';
 import { internalIdentity } from './mcp/identity';
-import { createPrintAdminRoutes, createPrintLinkRoutes } from './shop/prints/routes';
+import { createPrintAdminRoutes, createPrintCustomerRoutes, createPrintLinkRoutes } from './shop/prints/routes';
 import type { AppEnv } from './app-env';
 
 export type { AppEnv } from './app-env';
@@ -754,6 +754,7 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
    */
   app.route(API_PREFIX, createConsentRoutes());
   app.route(API_PREFIX, createGuideRoutes());
+  app.route(API_PREFIX, createPrintCustomerRoutes(deps.mailer ?? resendMailer()));
   app.route(API_PREFIX, createPrintAdminRoutes(deps.mailer ?? resendMailer()));
   app.route(API_PREFIX, users);
   /*
