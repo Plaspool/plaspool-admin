@@ -235,7 +235,7 @@ function Reply({ message, status, blocks, fresh, onRate }: {
       {message ? (
         <div className="lp-bubble">
           <Answer text={message.text} fresh={fresh} />
-          {message.checked ? null : <p className="lp-warn">One figure here could not be matched to your data. Check it before you use it.</p>}
+          {message.checked ? null : <p className="lp-warn">This is an older answer from before Loopy checked every figure. Ask it again for a correct one.</p>}
         </div>
       ) : status ? (
         <Status text={status} />

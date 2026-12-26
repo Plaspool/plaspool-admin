@@ -277,22 +277,34 @@ const SOLD_MONEY = sql.raw(`
   COALESCE(round(sum(line_total - off + (add_on_total + shipping_total + tax_total) * w)), 0)::bigint AS "charged",
   COALESCE(round(sum(refunded_total * w)), 0)::bigint AS "refunded",
   COALESCE(round(sum(line_total - off + (add_on_total + shipping_total + tax_total - refunded_total) * w)), 0)::bigint AS "net"`);
-const SOLD_CHARGED = 'line_total - off + (add_on_total + shipping_total + tax_total) * w';
+export const SOLD_CHARGED = 'line_total - off + (add_on_total + shipping_total + tax_total) * w';
 const SOLD_DAY = sql.raw(
   `to_char(to_timestamp((paid_at + 3600000) / 1000.0) AT TIME ZONE 'UTC', 'YYYY-MM-DD')`,
 );
 
+export interface AnalyticsSpan {
+  now: number;
+  days: number;
+  era: Era;
+  /** Exact instants, `[from, to)`, in place of `days`. */
+  range?: { from: number; to: number };
+}
+
 /** The window a filter asks for, kept inside the era on screen. */
-export function analyticsWindow(a: { now: number; days: number; era: Era }) {
+export function analyticsWindow(a: AnalyticsSpan) {
   const bounds = eraBounds(a.era, a.now);
-  return { from: Math.max(a.now - a.days * DAY_MS, bounds.from), to: bounds.to, eraFrom: bounds.from };
+  return {
+    from: Math.max(a.range?.from ?? a.now - a.days * DAY_MS, bounds.from),
+    to: Math.min(a.range?.to ?? bounds.to, bounds.to),
+    eraFrom: bounds.from,
+  };
 }
 
 const profitOf = (s: SoldFigures) => s.costedGross - s.costedDiscount - s.cost;
 
 export async function shopAnalytics(
   db: Db,
-  a: { now: number; days: number; era: Era } & SalesFilter,
+  a: AnalyticsSpan & SalesFilter,
 ): Promise<ShopAnalytics> {
   const { from, to, eraFrom } = analyticsWindow(a);
   const byLine = picksLines(a);
@@ -319,8 +331,8 @@ export async function shopAnalytics(
         FROM sold WHERE source = 'manual' AND ${where}
        GROUP BY 1 ORDER BY charged DESC, 1 ASC`);
 
-  const start = a.now - a.days * DAY_MS;
-  const before = start - a.days * DAY_MS;
+  const start = a.range?.from ?? a.now - a.days * DAY_MS;
+  const before = start - (a.range ? a.range.to - a.range.from : a.days * DAY_MS);
   const comparable = before >= eraFrom && start < to;
 
   const [
