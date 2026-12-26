@@ -732,8 +732,12 @@ export const marketingEmailIntents = pgTable(
   'marketing_email_intents',
   {
     id: text('id').primaryKey(),
-    kind: text('kind').$type<'return_awarded' | 'return_rejected'>().notNull(),
-    returnRequestId: text('return_request_id').notNull(),
+    kind: text('kind').$type<'return_awarded' | 'return_rejected' | 'promotion_letter'>().notNull(),
+    /** NULLABLE since migration 1520: a promotion letter is about a programme, not a
+     *  return, and `marketing_email_intents_subject_ck` makes exactly one of the two
+     *  owner columns non-NULL per kind. */
+    returnRequestId: text('return_request_id'),
+    promotionId: text('promotion_id'),
     /** `'<kind>:<request_id>'`. The insert is `ON CONFLICT DO NOTHING`, so this
      * is what turns a replayed inspect into a no-op rather than a second mail. */
     dedupeKey: text('dedupe_key').notNull(),
@@ -753,7 +757,15 @@ export const marketingEmailIntents = pgTable(
   },
   (t) => [
     uniqueIndex('marketing_email_intents_dedupe_uq').on(t.dedupeKey),
-    check('marketing_email_intents_kind_ck', sql`${t.kind} IN ('return_awarded','return_rejected')`),
+    check(
+      'marketing_email_intents_kind_ck',
+      sql`${t.kind} IN ('return_awarded','return_rejected','promotion_letter')`,
+    ),
+    check(
+      'marketing_email_intents_subject_ck',
+      sql`(${t.kind} IN ('return_awarded','return_rejected') AND ${t.returnRequestId} IS NOT NULL AND ${t.promotionId} IS NULL)
+        OR (${t.kind} = 'promotion_letter' AND ${t.promotionId} IS NOT NULL AND ${t.returnRequestId} IS NULL)`,
+    ),
     check(
       'marketing_email_intents_bodies_ck',
       sql`${t.toEmail} <> '' AND ${t.subject} <> '' AND ${t.text} <> '' AND ${t.html} <> ''`,
@@ -839,6 +851,10 @@ export const AUDIENCE_KINDS = [
   'not_subscribed',
   'has_basket',
   'has_ordered',
+  /* Migration 1500. The retention rule the other seven cannot express: an open
+   * basket AND no paid order anywhere, which `has_basket` alone would widen to
+   * every returning customer sitting on a half-built order. */
+  'has_basket_not_ordered',
 ] as const;
 
 export type AudienceKind = (typeof AUDIENCE_KINDS)[number];
@@ -858,7 +874,7 @@ export const marketingAudiences = pgTable(
     check('marketing_audiences_name_ck', sql`${t.name} <> '' AND ${t.name} = btrim(${t.name})`),
     check(
       'marketing_audiences_kind_ck',
-      sql`${t.kind} IN ('everyone','signed_in','signed_in_not_educator','subscribed','not_subscribed','has_basket','has_ordered')`,
+      sql`${t.kind} IN ('everyone','signed_in','signed_in_not_educator','subscribed','not_subscribed','has_basket','has_ordered','has_basket_not_ordered')`,
     ),
     check('marketing_audiences_revision_ck', sql`${t.revision} > 0`),
   ],
@@ -1121,6 +1137,27 @@ export const marketingPromotions = pgTable(
      *  carries" at the same time — an affiliate who buys their own code would
      *  otherwise silently take the programme's own discount. */
     memberCodeTemplateId: text('member_code_template_id'),
+    /** Who this programme is AIMED at, as a saved bucket (migration 1500).
+     *
+     * ADDS A ROUTE TO THE OFFER, NEVER REPLACES ONE. A grant is still permission and
+     * this is still aim: the checkout resolver offers the discount when the shopper
+     * holds an approved grant OR falls inside this bucket, so aiming a programme at
+     * "everyone" cannot silently retire the member list it already has.
+     *
+     * NULLABLE WITH NO FOREIGN KEY, the `marketing_banners.audience_id` precedent —
+     * the route refuses a bucket that has been deleted, because only it can say so to
+     * an operator in the form that set it. */
+    audienceId: text('audience_id'),
+    /** Queue a letter to everybody the programme reaches when it goes live
+     *  (migration 1520). Default FALSE: a programme that never promised anybody an
+     *  email must not grow one because the column appeared. */
+    notifyEmail: boolean('notify_email').notNull().default(false),
+    /** The operator's one free-text line inside the letter, rendered verbatim by the
+     *  `promotion.offer` template. */
+    letterNote: text('letter_note'),
+    /** When letters were last queued, epoch ms. NULL means never, so the pair
+     *  (`notify_email`, `notified_at`) is also the audit of the campaign mailing. */
+    notifiedAt: epochMs('notified_at'),
     /** The admin-defined proof this programme asks for, in order: an array of
      *  `{key,label,kind,required}`. `marketing_programs.conditions` is the precedent
      *  for a JSONB column that a widened schema plus an interpreter can change with
@@ -1155,6 +1192,19 @@ export const marketingPromotions = pgTable(
       'marketing_promotions_join_mode_ck',
       sql`${t.joinMode} IN ('auto','apply','staff')`,
     ),
+    /* Shape only, the banner precedent again: an empty or padded bucket reference
+     * names nothing, and `btrim` is the same rule `name_ck` above holds. Whether the
+     * audience EXISTS is the route's question, because a CHECK cannot say which
+     * screen to send the operator back to. */
+    check(
+      'marketing_promotions_audience_id_ck',
+      sql`${t.audienceId} IS NULL OR (${t.audienceId} <> '' AND ${t.audienceId} = btrim(${t.audienceId}))`,
+    ),
+    check(
+      'marketing_promotions_letter_note_ck',
+      sql`${t.letterNote} IS NULL OR (length(${t.letterNote}) <= 500 AND ${t.letterNote} = btrim(${t.letterNote}))`,
+    ),
+    check('marketing_promotions_notified_at_ck', sql`${t.notifiedAt} IS NULL OR ${t.notifiedAt} >= 0`),
     check(
       'marketing_promotions_reapply_policy_ck',
       sql`${t.reapplyPolicy} IN ('free','cooldown_days','final_until_reopened')`,

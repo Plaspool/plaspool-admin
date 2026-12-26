@@ -18,6 +18,10 @@ export interface AudienceRow {
   kind: AudienceKind;
   memberCount: number;
   bannerCount: number;
+  /** Programmes aimed at this bucket (migration 1500). Counted for the same reason the
+   *  banners are: a promotion whose aim has been deleted stops reaching everybody the
+   *  rule used to cover, and only its member list keeps working — silently. */
+  promotionCount: number;
   revision: number;
   createdAt: number;
   updatedAt: number;
@@ -57,6 +61,7 @@ function rowToAudience(row: Record<string, unknown>): AudienceRow {
     kind: row.kind as AudienceKind,
     memberCount: Number(row.member_count ?? 0),
     bannerCount: Number(row.banner_count ?? 0),
+    promotionCount: Number(row.promotion_count ?? 0),
     revision: Number(row.revision),
     createdAt: toMs(row.created_at),
     updatedAt: toMs(row.updated_at),
@@ -65,7 +70,8 @@ function rowToAudience(row: Record<string, unknown>): AudienceRow {
 
 const COUNTS = sql.raw(`
   (SELECT count(*)::int FROM marketing_audience_members m WHERE m.audience_id = a.id) AS member_count,
-  (SELECT count(*)::int FROM marketing_banners b WHERE b.audience_id = a.id) AS banner_count`);
+  (SELECT count(*)::int FROM marketing_banners b WHERE b.audience_id = a.id) AS banner_count,
+  (SELECT count(*)::int FROM marketing_promotions p WHERE p.audience_id = a.id) AS promotion_count`);
 
 function memberRelation(list: string[]): SQL {
   if (list.length === 0) return sql`SELECT NULL::text AS email WHERE false`;
@@ -144,6 +150,7 @@ export async function createAudience(
     members,
     memberCount: members.length,
     bannerCount: 0,
+    promotionCount: 0,
   };
 }
 
@@ -216,6 +223,7 @@ export async function patchAudience(
     members,
     memberCount: members.length,
     bannerCount: current.bannerCount,
+    promotionCount: current.promotionCount,
   };
 }
 
@@ -225,9 +233,12 @@ export async function deleteAudience(
   opts: { expectedRevision: number; now: number },
 ): Promise<void> {
   const open = await db.execute(sql`
-    SELECT count(*)::int AS n FROM marketing_banners WHERE audience_id = ${id}`);
-  const banners = Number(open.rows[0]?.n ?? 0);
-  if (banners > 0) throw new AudienceInUseError(banners);
+    SELECT
+      (SELECT count(*)::int FROM marketing_banners WHERE audience_id = ${id}) AS banners,
+      (SELECT count(*)::int FROM marketing_promotions WHERE audience_id = ${id}) AS promotions`);
+  const banners = Number(open.rows[0]?.banners ?? 0);
+  const promotions = Number(open.rows[0]?.promotions ?? 0);
+  if (banners > 0 || promotions > 0) throw new AudienceInUseError(banners, promotions);
 
   const res = await db.execute(sql`
     WITH gone AS (

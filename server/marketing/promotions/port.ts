@@ -1,7 +1,9 @@
 import { sql } from 'drizzle-orm';
 import { MAX_PROMOTION_CANDIDATES } from '../../../shared/marketing/promotions';
 import { codeTextList, discountRule } from '../discounts/port';
+import { audienceMatch } from '../audiences/membership';
 import type { Db } from '../../db/client';
+import type { AudienceViewer } from '../audiences/membership';
 import type { PromotionCandidate, PromotionPort } from '../../../shared/marketing/promotions';
 import type { CodeRow } from '../discounts/port';
 import type { PromotionPurpose } from '../schema';
@@ -10,13 +12,23 @@ import type { PromotionPurpose } from '../schema';
  * `PromotionPort`, implemented — the marketing half of the automatic-offer seam.
  *
  * ════════════════════════════════════════════════════════════════════════════
- * ONE READ, THREE TABLES, NO ARITHMETIC. The question is "which of this person's
- * approved grants carry an offer that is live right now", and the answer is a list of
- * `CodeDiscount`s identical to the ones a typed code produces. `priceCart()` then
- * prices each through the pure totals engine and keeps the cheapest, because "largest"
- * is a statement about a cart and this subsystem is not allowed to look at one —
- * `discounts/port.ts` states the rule and the header of `shared/marketing/promotions.ts`
- * explains what complying with it costs, which is exactly this file and nothing more.
+ * ONE READ, FOUR TABLES, NO ARITHMETIC. The question is "which of the offers this
+ * person is covered by are live right now", and covered by means EITHER holding an
+ * approved grant on the programme OR falling inside the bucket it is aimed at
+ * (migration 1500). The answer is a list of `CodeDiscount`s identical to the ones a
+ * typed code produces. `priceCart()` then prices each through the pure totals engine
+ * and keeps the cheapest, because "largest" is a statement about a cart and this
+ * subsystem is not allowed to look at one — `discounts/port.ts` states the rule and
+ * the header of `shared/marketing/promotions.ts` explains what complying with it
+ * costs, which is exactly this file and nothing more.
+ *
+ * THE GRANT AND THE AUDIENCE ARE ALTERNATIVES, NEVER OVERRIDES. An aimed programme
+ * does not retire its member list and a member list does not narrow an aimed
+ * programme, because the two answer different questions — "did we promise this person"
+ * and "who is this campaign for" — and a shop that made both true for one customer
+ * must not have to pick which half it believes. `audienceMatch` is reached through
+ * `audiences/membership.ts` rather than restated here, so a bucket means the same
+ * thing to a banner, a popup and a checkout.
  *
  * WHY THE PROMOTION'S OWN WINDOW IS JUDGED HERE AND NOT ONLY THE CODE'S. A grant is
  * permission and the code is a price, and either can be withdrawn independently: an
@@ -47,7 +59,17 @@ export function promotionPort(db: Db): PromotionPort {
         const raw = res.rows[0]?.email;
         address = raw == null ? null : String(raw).trim().toLowerCase();
       }
-      if (address === null || address === '') return { ok: false, reason: 'no_identity' };
+      /* An account alone is an identity now. Before aimed programmes, a shopper with
+         no address anywhere could not be matched by anything, so the early return
+         covered both halves; `signed_in` is judged from the account, and refusing it
+         because the cart predates the contact step would be the support burden this
+         file's header already rules out. */
+      if (address === null && customerId === null) return { ok: false, reason: 'no_identity' };
+
+      const viewer: AudienceViewer = { customerId, email: address };
+      /* A missing address matches no grant, and `= ''` says so without leaning on
+         three-valued logic in a predicate that also carries an OR. */
+      const holder = address ?? '';
 
       const res = await db.execute(sql`
         SELECT p.id AS promotion_id, p.key AS promotion_key, p.purpose,
@@ -55,14 +77,18 @@ export function promotionPort(db: Db): PromotionPort {
                d.currency, d.shipping_cap_minor, d.status, d.apply_mode,
                d.scope_categories, d.scope_tags,
                d.starts_at, d.ends_at, d.max_redemptions, d.redeemed_count
-          FROM marketing_promotion_grants g
-          JOIN marketing_promotions p ON p.id = g.promotion_id
+          FROM marketing_promotions p
           JOIN marketing_discount_codes d ON d.id = p.discount_code_id
-         WHERE g.customer_email = ${address}
-           AND g.status = 'approved'
-           AND p.status = 'active'
+         WHERE p.status = 'active'
            AND (p.starts_at IS NULL OR p.starts_at <= ${now})
            AND (p.ends_at IS NULL OR p.ends_at > ${now})
+           AND (
+                 EXISTS (SELECT 1 FROM marketing_promotion_grants g
+                          WHERE g.promotion_id = p.id
+                            AND g.customer_email = ${holder}
+                            AND g.status = 'approved')
+                 OR ${audienceMatch(sql`p.audience_id`, viewer)}
+               )
            AND d.apply_mode = 'auto'
            AND d.status = 'active'
            AND (d.starts_at IS NULL OR d.starts_at <= ${now})
@@ -74,16 +100,25 @@ export function promotionPort(db: Db): PromotionPort {
 
       if (res.rows.length === 0) {
         /* Two different truths, and the operator debugging "why didn't she get the
-           educator rate" needs them told apart: no grant at all, or a grant whose
-           programme carries no price (a credit-only affiliate join, which is normal).
-           The second read is indexed by the grant's primary key, so it is one cheap
-           probe on the path that already produced an empty list. */
-        const holder = await db.execute(sql`
-          SELECT 1 FROM marketing_promotion_grants g
-            JOIN marketing_promotions p ON p.id = g.promotion_id
-           WHERE g.customer_email = ${address} AND g.status = 'approved'
+           educator rate" needs them told apart: nothing covers this person at all, or
+           something does but carries no priceable automatic code (a credit-only
+           affiliate join, or a code switched off, which is normal). The probe asks the
+           coverage half of the predicate above and nothing else, so an aimed programme
+           answers it exactly as a granted one does. */
+        const covered = await db.execute(sql`
+          SELECT 1 FROM marketing_promotions p
+           WHERE p.status = 'active'
+             AND (p.starts_at IS NULL OR p.starts_at <= ${now})
+             AND (p.ends_at IS NULL OR p.ends_at > ${now})
+             AND (
+                   EXISTS (SELECT 1 FROM marketing_promotion_grants g
+                            WHERE g.promotion_id = p.id
+                              AND g.customer_email = ${holder}
+                              AND g.status = 'approved')
+                   OR ${audienceMatch(sql`p.audience_id`, viewer)}
+                 )
            LIMIT 1`);
-        return { ok: false, reason: holder.rows.length === 0 ? 'no_grant' : 'no_offer' };
+        return { ok: false, reason: covered.rows.length === 0 ? 'no_grant' : 'no_offer' };
       }
 
       const candidates: PromotionCandidate[] = res.rows.map((raw) => {

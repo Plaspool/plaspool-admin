@@ -9,9 +9,12 @@ import {
   Sprout,
   Ticket,
   TicketPercent,
+  Users,
 } from 'lucide-react';
 import { moneyRefusalMessage, parseMajor } from '../../data/api-shop';
+import { marketingApi, type Audience } from '../../data/api-marketing';
 import { ApiError, serverWords } from '../../data/errors';
+import { KIND_COPY } from '../../routes/marketing/audience-kinds';
 import {
   blankDraft,
   CODE_PATTERN,
@@ -39,7 +42,7 @@ import {
 import { money } from '../lib/format';
 import { useAsync } from '../lib/useAsync';
 import { PageHeader } from '../ui/Page';
-import { Banner, Button } from '../ui/primitives';
+import { Banner, Button, ButtonLink } from '../ui/primitives';
 import { AffixField, Checkbox, MoneyField, Segmented, SelectField, TextArea, TextField } from '../ui/Field';
 import { Advanced, useAdvanced, WizardRail, type WizardStep } from '../ui/Wizard';
 import { EvidenceBuilder, evidenceProblems } from './PromotionEvidence';
@@ -96,6 +99,11 @@ interface Draft {
   discountCodeId: string;
   joinMode: PromotionJoinMode;
   evidence: EvidenceField[];
+  /** `''` in the draft means "no saved bucket — only the people on the member list".
+   *  A real id aims the programme at everyone matching that audience as well. */
+  audienceId: string;
+  notifyEmail: boolean;
+  letterNote: string;
   reapplyPolicy: PromotionReapplyPolicy;
   reapplyCooldownDays: string;
   attributionMode: PromotionAttributionMode;
@@ -162,6 +170,9 @@ function draftFromTemplate(t: PromotionTemplate | null): Draft {
     discountCodeId: '',
     joinMode: p.joinMode ?? 'apply',
     evidence: p.evidenceFields ?? [],
+    audienceId: '',
+    notifyEmail: false,
+    letterNote: '',
     reapplyPolicy: p.reapplyPolicy ?? 'free',
     reapplyCooldownDays: p.reapplyCooldownDays != null ? String(p.reapplyCooldownDays) : '',
     attributionMode: p.attributionMode ?? 'code',
@@ -291,6 +302,11 @@ function compile(d: Draft, takenKeys: string[]): { body: PromotionCreateBody | n
   const evidence = d.joinMode === 'apply' ? d.evidence : [];
   for (const problem of evidenceProblems(evidence)) say('evidence', problem);
 
+  const audienceId = d.audienceId.trim() || null;
+
+  const letterNote = d.letterNote.trim();
+  if (letterNote.length > 500) say('letterNote', 'That line is over 500 characters.');
+
   let cooldown: number | null = null;
   if (d.reapplyPolicy === 'cooldown_days') {
     const n = Number(d.reapplyCooldownDays);
@@ -361,6 +377,9 @@ function compile(d: Draft, takenKeys: string[]): { body: PromotionCreateBody | n
     evidenceFields: evidence,
     discountCodeId,
     memberCodeTemplateId,
+    audienceId,
+    notifyEmail: d.notifyEmail,
+    letterNote: letterNote === '' ? null : letterNote,
     note: d.note.trim() || null,
     offer: d.offerMode === 'new' ? offer ?? null : null,
     rewardType: d.rewardType,
@@ -386,6 +405,9 @@ const FIELD_STEP: Record<string, string> = {
   maxRedemptions: 'offer',
   evidence: 'members',
   reapplyCooldownDays: 'members',
+  audienceId: 'members',
+  notifyEmail: 'members',
+  letterNote: 'members',
   rewardPercent: 'reward',
   rewardPoints: 'reward',
   rewardAmount: 'reward',
@@ -425,6 +447,9 @@ const SERVER_FIELD: Record<string, { step: string; panel?: Panel }> = {
   evidenceFields: { step: 'members' },
   reapplyCooldownDays: { step: 'members', panel: 'members' },
   joinMode: { step: 'members' },
+  audienceId: { step: 'members' },
+  notifyEmail: { step: 'members' },
+  letterNote: { step: 'members' },
   rewardMode: { step: 'reward' },
   rewardBps: { step: 'reward' },
   rewardPoints: { step: 'reward' },
@@ -504,6 +529,17 @@ export default function PromotionNew() {
         .filter((r) => r.discountCodeId !== null && r.offerCode !== null)
         .map((r) => ({ id: r.discountCodeId as string, code: r.offerCode as string, via: r.name })),
     [existing],
+  );
+
+  /* The saved audience buckets, read once. A programme may aim at one of these in
+     addition to its own member list (migration 1500) — the checkout resolver offers the
+     discount to `EXISTS(grant) OR audienceMatch(audience_id, viewer)`, so the picker here
+     widens who benefits without granting anyone anything. Same loading rules as
+     `Banners.tsx`: a 403 means the operator can manage promotions but not read the
+     buckets, and only the “member list only” answer is selectable. */
+  const { data: buckets, error: bucketError } = useAsync(
+    (signal) => marketingApi.listAudiences(signal),
+    [],
   );
 
   const { body, errors } = useMemo(() => compile(d, takenKeys), [d, takenKeys]);
@@ -628,11 +664,19 @@ export default function PromotionNew() {
         <StepOffer d={d} set={set} err={err} adv={adv.offer} codes={codeOptions} />
       ) : null}
       {step === 'members' ? (
-        <StepMembers d={d} set={set} err={err} adv={adv.members} codes={codeOptions} />
+        <StepMembers
+          d={d}
+          set={set}
+          err={err}
+          adv={adv.members}
+          codes={codeOptions}
+          buckets={buckets ?? []}
+          bucketError={bucketError}
+        />
       ) : null}
       {step === 'reward' ? <StepReward d={d} set={set} err={err} adv={adv.reward} /> : null}
       {step === 'when' ? <StepWhen d={d} set={set} err={err} /> : null}
-      {step === 'review' ? <StepReview d={d} errors={errors} /> : null}
+      {step === 'review' ? <StepReview d={d} errors={errors} buckets={buckets ?? []} /> : null}
 
       {step !== 'template' ? (
         <div className="row" style={{ justifyContent: 'space-between', marginTop: 'var(--s4)' }}>
@@ -1018,8 +1062,21 @@ function StepOffer({ d, set, err, adv, codes }: StepProps & { codes: CodeOption[
   );
 }
 
-function StepMembers({ d, set, err, adv, codes }: StepProps & { codes: CodeOption[] }) {
+function StepMembers({
+  d,
+  set,
+  err,
+  adv,
+  codes,
+  buckets,
+  bucketError,
+}: StepProps & {
+  codes: CodeOption[];
+  buckets: Audience[];
+  bucketError: string | null;
+}) {
   const setEvidence = (next: EvidenceField[]) => set('evidence', next);
+  const aimed = d.audienceId === '' ? null : buckets.find((b) => b.id === d.audienceId) ?? null;
 
   return (
     <>
@@ -1043,6 +1100,62 @@ function StepMembers({ d, set, err, adv, codes }: StepProps & { codes: CodeOptio
 
           {d.joinMode === 'apply' ? (
             <EvidenceBuilder fields={d.evidence} onChange={setEvidence} error={err('evidence')} />
+          ) : null}
+
+          {/* Aim vs. permission: the member list answers "did we promise this person",
+              the bucket answers "who is this campaign for". Both are consulted at
+              checkout (`promotions/port.ts`), and neither overrides the other, so this
+              picker can widen a programme beyond its queue without approving anybody. */}
+          <SelectField
+            label="Who else gets it, without applying?"
+            value={d.audienceId}
+            error={err('audienceId')}
+            onChange={(e) => set('audienceId', e.target.value)}
+          >
+            <option value="">Only the members — everyone must join first</option>
+            {buckets.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name} · {KIND_COPY[b.kind].label} · {b.memberCount.toLocaleString()}{b.promotionCount > 0 ? ` · aimed by ${b.promotionCount} programme${b.promotionCount === 1 ? '' : 's'}` : ''}
+              </option>
+            ))}
+            {d.audienceId !== '' && aimed === null ? (
+              <option value={d.audienceId}>A bucket this page can’t name</option>
+            ) : null}
+          </SelectField>
+          <span className="field__hint">
+            {bucketError
+              ? 'The audience buckets didn’t load, so only “Only the members” can be picked.'
+              : aimed === null
+                ? d.audienceId === ''
+                  ? 'Nobody outside the member list gets the offer automatically.'
+                  : 'Check the bucket still exists before you switch this on.'
+                : KIND_COPY[aimed.kind].help}
+          </span>
+          <div>
+            <ButtonLink to="/content/audiences">
+              <Users aria-hidden="true" />
+              Name specific people instead
+            </ButtonLink>
+            <span className="field__hint">
+              A bucket can also be a list you typed by hand — add the addresses there, then pick it above.
+            </span>
+          </div>
+
+          <Checkbox
+            label="Email these people when it goes out"
+            checked={d.notifyEmail}
+            onChange={(notifyEmail) => set('notifyEmail', notifyEmail)}
+            hint="The letter carries the code, what it takes off and the day it stops working. Nothing is mailed from this wizard — you press send on the programme page once it exists, and pressing it twice doesn't write to anybody twice."
+          />
+          {d.notifyEmail ? (
+            <TextArea
+              label="A line for the letter"
+              rows={2}
+              value={d.letterNote}
+              error={err('letterNote')}
+              onChange={(e) => set('letterNote', e.target.value)}
+              hint="Optional, 500 characters. Leave it blank and the letter uses a plain standing sentence instead."
+            />
           ) : null}
         </div>
       </section>
@@ -1270,8 +1383,17 @@ function StepWhen({ d, set, err }: Omit<StepProps, 'adv'>) {
   );
 }
 
-function StepReview({ d, errors }: { d: Draft; errors: Record<string, string> }) {
+function StepReview({
+  d,
+  errors,
+  buckets,
+}: {
+  d: Draft;
+  errors: Record<string, string>;
+  buckets: Audience[];
+}) {
   const bps = d.offerKind === 'percent' ? parsePercentToBps(d.offerPercent) : null;
+  const aimed = d.audienceId === '' ? null : buckets.find((b) => b.id === d.audienceId) ?? null;
 
   /* One parse per money field, narrowed once. A half-typed amount renders as "still
      needed" rather than as a confident 0, because the summary has to be the same truth
@@ -1363,6 +1485,18 @@ function StepReview({ d, errors }: { d: Draft; errors: Record<string, string> })
                     : d.joinMode === 'staff'
                       ? 'Only staff can add members'
                       : `Members apply${d.evidence.length ? `, answering ${d.evidence.length} question${d.evidence.length === 1 ? '' : 's'}` : ' with no questions'}`}
+                </li>
+                <li>
+                  {aimed
+                    ? `Also aimed at “${aimed.name}” (${KIND_COPY[aimed.kind].label}) — its ${aimed.memberCount.toLocaleString()} matching people get the offer without joining`
+                    : d.audienceId === ''
+                      ? 'Only the members get the offer; nobody else is aimed at'
+                      : 'Aimed at a bucket this page can’t name — check it still exists'}
+                </li>
+                <li>
+                  {d.notifyEmail
+                    ? `A letter is queued for the members and the aimed people when you press send${d.letterNote.trim() ? ', with your line in it' : ', on the standing wording'}`
+                    : 'No letters — nobody is emailed about this programme'}
                 </li>
                 <li>
                   {d.reapplyPolicy === 'free'

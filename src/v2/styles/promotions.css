@@ -297,6 +297,31 @@
   overflow-wrap: anywhere;
 }
 
+/* THE SAME LIST AS A DEFINITION LIST, AND IT NEEDS ITS OWN LAYOUT.
+   `.po__proof > li` is what pairs a key with its value, but three of these cards
+   are `<dl>`s, and a `<dl>` has no wrapper element per row — every `<dt>` and
+   `<dd>` is a direct child, so the flex column above gives each one its own line:
+   the label, then the value dropped below it and shoved right by the key's 8rem
+   floor. Grid does the pairing the markup cannot, one row per term. */
+dl.po__proof {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--s1) var(--s2);
+}
+
+/* The column is sized to the longest label, so the floor that keeps the flex
+   version's column readable would only waste the rail's narrow width here. */
+dl.po__proof > dt {
+  min-width: 0;
+  font-size: var(--t-sm);
+}
+
+dl.po__proof > dd {
+  margin: 0;
+  font-size: var(--t-sm);
+}
+
 /* Decisions belong next to the evidence they were made from, so the queue's actions
    sit under each card rather than in a trailing column a phone would drop anyway. */
 .po__apply {

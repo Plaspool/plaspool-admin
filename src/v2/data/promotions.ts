@@ -77,6 +77,17 @@ export interface Promotion {
   rewardDelayDays: number | null;
   discountCodeId: string | null;
   memberCodeTemplateId: string | null;
+  /** The saved audience this programme is aimed at (migration 1500), or null for
+   *  "only the people on the member list". An ADDITION to the member list, never a
+   *  replacement of it. */
+  audienceId: string | null;
+  /** Migration 1520. Whether this programme has a campaign letter at all, and the extra
+   *  sentence it carries. `notifiedAt` is written only by the send, never by a form — it
+   *  is evidence that a letter went out, which is a different kind of fact from the
+   *  settings that decide one. */
+  notifyEmail: boolean;
+  letterNote: string | null;
+  notifiedAt: number | null;
   evidenceFields: EvidenceField[];
   seeded: boolean;
   note: string | null;
@@ -149,6 +160,9 @@ export interface PromotionCreateBody {
   evidenceFields?: EvidenceField[];
   discountCodeId?: string | null;
   memberCodeTemplateId?: string | null;
+  audienceId?: string | null;
+  notifyEmail?: boolean;
+  letterNote?: string | null;
   note?: string | null;
   offer?: OfferDraft | null;
   rewardType: PromotionRewardType;
@@ -181,9 +195,39 @@ export interface PromotionPatchBody {
   evidenceFields?: EvidenceField[];
   discountCodeId?: string | null;
   memberCodeTemplateId?: string | null;
+  /** Send it EXPLICITLY, including `null`. An omitted `audienceId` means "leave the aim
+   *  where it is", so a form that reads Everyone would never be able to clear a bucket —
+   *  the same trap `Banners.tsx` documents for its own picker. */
+  audienceId?: string | null;
+  /** Both letter fields are optional on the wire, unlike `audienceId`: an omitted one
+   *  means "leave it", and a form that wants to CLEAR a note says so with `null`. */
+  notifyEmail?: boolean;
+  letterNote?: string | null;
   note?: string | null;
   offer?: OfferPatch | null;
 }
+
+/** `notify/letters.ts#LetterReport`, the whole truth of one send. */
+export type LetterRefusal =
+  | 'no_promotion'
+  | 'letters_off'
+  | 'no_code'
+  | 'archived'
+  | 'nobody';
+
+export interface LetterReport {
+  queued: number;
+  repeated: number;
+  members: number;
+  aimed: number;
+  over: number;
+  refused: LetterRefusal | null;
+}
+
+/** `notify/letters.ts#PROMOTION_LETTER_LIMIT`. A mirror rather than an import — the
+ *  client cannot reach a server module, and the screen needs the number as COPY
+ *  ("500 at a time, the rest waits") instead of as a rule the form enforces. */
+export const LETTER_CAP = 500;
 
 /** The two policy columns every patch has to repeat, read straight off a loaded row. */
 export function patchPolicy(row: Promotion): Pick<PromotionPatchBody, 'joinMode' | 'reapplyPolicy'> {
@@ -255,6 +299,15 @@ export const promotionsApi = {
       `${BASE}/promotions/${encodeURIComponent(id)}/events`,
       { query: { email }, id, subject: 'Promotion', signal },
     ).then((r) => r.events ?? []),
+
+  /** Queues the campaign letters and returns the counts. NOTHING IS SENT HERE — the
+   *  rows land in the marketing outbox and the sweeper drains them, so a provider being
+   *  down cannot fail this call, and the numbers describe a queue rather than an inbox. */
+  sendLetters: (id: string) =>
+    apiFetch<{ letters: LetterReport }>(
+      `${BASE}/promotions/${encodeURIComponent(id)}/letters`,
+      { method: 'POST', id, subject: 'Promotion' },
+    ).then((r) => r.letters),
 };
 
 /* ─────────────────────────────────────────────────────────── form helpers ── */

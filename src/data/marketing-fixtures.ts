@@ -901,6 +901,8 @@ export const bannerWithAudience: Banner = {
  * `bannerCount` is a number a row CARRIES, not a join this file keeps in step:
  * only `notEducatorsAudience` points at a banner fixture that exists here
  * (`bannerWithAudience`), so nobody should read the three as one dataset.
+ * `promotionCount` (migration 1500) follows the same rule, and one row carries a
+ * non-zero figure so the aim state of a screen is renderable without a live server.
  */
 export const everyoneAudience: Audience = {
   id: 'aud_everyone',
@@ -908,6 +910,7 @@ export const everyoneAudience: Audience = {
   kind: 'everyone',
   memberCount: 0,
   bannerCount: 0,
+  promotionCount: 0,
   revision: 1,
   createdAt: NOW - 20 * DAY,
   updatedAt: NOW - 20 * DAY,
@@ -920,6 +923,7 @@ export const notEducatorsAudience: Audience = {
   kind: 'signed_in_not_educator',
   memberCount: 2,
   bannerCount: 1,
+  promotionCount: 1,
   revision: 3,
   createdAt: NOW - 6 * DAY,
   updatedAt: NOW - DAY,
@@ -932,6 +936,7 @@ export const subscribedAudience: Audience = {
   kind: 'subscribed',
   memberCount: 120,
   bannerCount: 2,
+  promotionCount: 0,
   revision: 2,
   createdAt: NOW - 40 * DAY,
   updatedAt: NOW - 12 * DAY,
