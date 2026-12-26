@@ -82,7 +82,8 @@
   z-index: 40;
   top: calc(var(--topbar-h) + 20px + var(--down) * (100dvh - var(--topbar-h) - 3.5rem - 40px));
 }
-.lp-float { width: 3.5rem; height: 3.5rem; animation: lp-rise 420ms var(--ease-out); }
+.lp-float { width: 3.5rem; height: 3.5rem; }
+.lp-float.is-new { animation: lp-rise 420ms var(--ease-out); }
 .lp-float.is-right { right: 20px; }
 .lp-float.is-left { left: 20px; }
 .lp-float__face { display: grid; place-items: center; width: 100%; height: 100%; padding: 0; border: 0; border-radius: var(--r-full); background: var(--lp-face); box-shadow: var(--lp-slab); cursor: pointer; touch-action: none; transition: transform 180ms var(--ease-spring); }
@@ -99,7 +100,8 @@
 @media (hover: none) { .lp-float__hide { opacity: 1; } }
 
 /* Tucked away: a sliver of him at the edge brings him back. */
-.lp-peek { display: grid; align-items: center; width: 1.75rem; height: 3rem; padding: 0; border: 0; background: var(--lp-face); box-shadow: var(--lp-slab); overflow: hidden; cursor: pointer; transition: width 180ms var(--ease-out); animation: lp-rise 320ms var(--ease-out); }
+.lp-peek { display: grid; align-items: center; width: 1.75rem; height: 3rem; padding: 0; border: 0; background: var(--lp-face); box-shadow: var(--lp-slab); overflow: hidden; cursor: pointer; transition: width 180ms var(--ease-out); }
+.lp-peek.is-new { animation: lp-rise 320ms var(--ease-out); }
 .lp-peek.is-right { right: 0; justify-items: start; padding-left: 5px; border-radius: 1rem 0 0 1rem; }
 .lp-peek.is-left { left: 0; justify-items: end; padding-right: 5px; border-radius: 0 1rem 1rem 0; }
 .lp-peek:hover, .lp-peek:focus-visible { width: 2.5rem; }
@@ -153,10 +155,10 @@
   .lp-dock input, .lp-composer textarea { font-size: 1rem; }
 }
 
-/* ── moving between the three ──
-   The bar and the panel share one name, so the bar itself grows into the panel, and back. */
-.lp-morph .lp-dock, .lp-morph .lp-panel { view-transition-name: lp-loopy; }
-.lp-morph .lp-dock > .loopy, .lp-morph .lp-composer .loopy { view-transition-name: lp-face; }
+/* ── moving between them ──
+   The bar, the circle and the panel share one name, so whichever is showing grows into the panel, and back. */
+.lp-morph :is(.lp-dock, .lp-float__face, .lp-peek, .lp-panel) { view-transition-name: lp-loopy; }
+.lp-morph :is(.lp-dock, .lp-float__face, .lp-peek) > .loopy, .lp-morph .lp-composer .loopy { view-transition-name: lp-face; }
 .lp-morph .shell__body { view-transition-name: lp-page; }
 .lp-morph .main { view-transition-name: lp-main; }
 .lp-morph::view-transition-group(*) { animation-duration: 440ms; animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1); }
@@ -171,8 +173,15 @@
 .lp-morph::view-transition-old(root), .lp-morph::view-transition-old(lp-page), .lp-morph::view-transition-old(lp-main) { display: none; }
 .lp-morph::view-transition-new(root), .lp-morph::view-transition-new(lp-page) { animation: none; }
 .lp-morph::view-transition-new(lp-main) { animation: v2-fade 220ms var(--ease) both; }
+/* Here the panel covers the page, which stays as it was, so it must not blink. */
+@media (max-width: 75rem) { .lp-morph::view-transition-new(lp-main) { animation: none; } }
 .lp-morph::view-transition-old(lp-loopy) { inset-block: auto 0; animation: v2-fade 130ms var(--ease) reverse both; }
 .lp-morph::view-transition-new(lp-loopy) { animation: v2-fade 260ms 100ms var(--ease) both; }
+/* The circle springs open, and its own picture stays out of the way while it is another size. */
+.lp-from-circle::view-transition-group(lp-loopy), .lp-from-circle::view-transition-group(lp-face) { animation-duration: 520ms; animation-timing-function: cubic-bezier(0.3, 1.18, 0.4, 1); }
+.lp-from-circle::view-transition-old(lp-loopy) { display: none; }
+.lp-to-circle::view-transition-new(lp-loopy) { animation: v2-fade 140ms 300ms var(--ease) both; }
+.lp-morph .lp-float__face { transition: none; }
 
 .lp-head { flex: none; display: flex; align-items: center; gap: var(--s2); padding: var(--s3) var(--s3) var(--s2); }
 .lp-head strong { flex: 1; min-width: 0; padding: 0 var(--s1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-strong); font-size: var(--t-lg); font-weight: var(--w-medium); animation: v2-fade 260ms var(--ease); }
