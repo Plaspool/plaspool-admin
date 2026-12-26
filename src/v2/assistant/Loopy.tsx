@@ -1,29 +1,25 @@
-/** Our own helper: the loop from the PlaSpool logo, with a face. */
-export function Loopy({ size = 28, busy = false }: { size?: number; busy?: boolean }) {
+/** One unbroken line, like the loop in the logo: its inner end is the smile. It winds itself up again while thinking. */
+export function Loopy({ size = 24, busy = false }: { size?: number; busy?: boolean }) {
   return (
-    <svg className={busy ? 'loopy is-busy' : 'loopy'} width={size} height={size} viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+    <svg
+      className={busy ? 'loopy is-busy' : 'loopy'}
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
       <path
-        className="loopy__curl"
-        d="M31 21C29 12 34 4 41 5c7 1 7 11 0 12-5 1-8-4-5-8"
-        fill="none"
-        stroke="#ff8a4c"
-        strokeWidth="4"
-        strokeLinecap="round"
+        className="loopy__line"
+        pathLength="100"
+        d="M7.8 14.2c.9 1.7 2.3 2.5 4 2.5 2.7 0 4.7-2.1 4.7-5.2 0-3.7-2.7-6.2-6.3-6.2-4 0-7 3.2-7 7.4 0 5 3.7 8.5 8.7 8.5 5.2 0 8.9-3.8 8.9-9.3 0-3.9-1.6-7-4.3-9.1"
       />
-      <g className="loopy__body">
-        <path d="M32 17c15 0 26 9 26 22S47 61 32 61 6 52 6 39s11-22 26-22Z" fill="#2e2a6b" />
-        <path d="M13 32c3-7 10-11 19-11" fill="none" stroke="#6f68c9" strokeWidth="3" strokeLinecap="round" />
-        <rect x="13" y="27" width="38" height="27" rx="13.5" fill="#fff6ea" />
-        <g className="loopy__eyes" fill="#221f52">
-          <ellipse cx="24.5" cy="38.5" rx="3.4" ry="4.4" />
-          <ellipse cx="39.5" cy="38.5" rx="3.4" ry="4.4" />
-          <circle cx="25.8" cy="36.8" r="1.3" fill="#fff" />
-          <circle cx="40.8" cy="36.8" r="1.3" fill="#fff" />
-        </g>
-        <circle cx="18.8" cy="44.6" r="2.6" fill="#ffb59a" />
-        <circle cx="45.2" cy="44.6" r="2.6" fill="#ffb59a" />
-        <path d="M28.5 44.5c1 2.6 6 2.6 7 0" fill="none" stroke="#221f52" strokeWidth="2.2" strokeLinecap="round" />
-      </g>
+      <path className="loopy__eyes" strokeWidth="1.8" d="M8.2 9.75v1.9M12.2 9.75v1.9" />
     </svg>
   );
 }
