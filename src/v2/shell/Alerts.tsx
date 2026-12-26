@@ -3,10 +3,10 @@ import { useNavigate } from 'react-router-dom';
 import { Bell, BellRing, Check, CheckCheck, Inbox } from 'lucide-react';
 import {
   fetchAlerts,
-  isOrderAlert,
   isUnread,
   markAllRead,
   markRead,
+  ringsOut,
   type OpsAlert,
 } from '../data/alerts';
 import {
@@ -103,7 +103,7 @@ export function AlertsBell() {
          before raising anything means a notification that somehow throws (it
          cannot — `showAlertNotification` swallows everything) still cannot
          make the same order ring twice on the next tick. */
-      const orders = next.filter(isOrderAlert);
+      const orders = next.filter(ringsOut);
       const seen = seenOrders.current;
       seenOrders.current = new Set(orders.map((alert) => alert.id));
       if (seen !== null) {
@@ -283,8 +283,8 @@ export function AlertsBell() {
               </span>
               <span className="alerts__itemtitle">You’re all caught up</span>
               <span className="alerts__body">
-                New orders, failed emails, reviews waiting to be checked, and low stock show up
-                here.
+                New orders, people asking to join, failed emails, reviews to check and low stock
+                show up here.
               </span>
             </div>
           ) : (

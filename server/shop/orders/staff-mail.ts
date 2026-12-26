@@ -8,6 +8,7 @@ import { adminOrigin } from '../../admin-url';
 import { foldAddress, getNotificationSettings } from '../notifications/repo';
 import { listUsers } from '../../repo/users';
 import { hasDomain } from '../../../shared/roles';
+import type { Domain } from '../../../shared/roles';
 import { BUILT_IN } from '../../email/system-templates';
 import type { TemplateSet } from '../../email/system-templates';
 
@@ -68,6 +69,7 @@ export async function resolveRecipients(
   db: Db,
   typed: readonly string[],
   includeTeam: boolean,
+  domain: Domain = 'orders',
 ): Promise<string[]> {
   const seen = new Set<string>();
   const out: string[] = [];
@@ -94,7 +96,7 @@ export async function resolveRecipients(
      */
     for (const user of await listUsers(db)) {
       if (user.disabledAt !== null) continue;
-      if (!hasDomain(user.role, 'orders')) continue;
+      if (!hasDomain(user.role, domain)) continue;
       add(user.email);
     }
   }
