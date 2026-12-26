@@ -13,6 +13,7 @@ import {
   type ShopBoxFill,
   type ShopBoxLine,
   type ShopFulfillment,
+  type ShopOrder,
   type ShopOrderDetail,
   type ShopOrderLine,
   type ShopRestockChoice,
@@ -72,6 +73,20 @@ import { isAdminRole } from '../../../shared/roles';
  * The lines are THE page's one table. Fulfilments, the timeline and the
  * queued emails are cards, and the rail carries the customer and the payment.
  */
+
+/** What came off, read as the gap between the parts and the total. */
+function discountRows(order: ShopOrder): DefRow[] {
+  const off =
+    order.subtotal + order.shippingTotal + order.taxTotal + (order.addOnTotal ?? 0) - order.grandTotal;
+  const names = [order.discountCode, order.redemptionPoints ? 'points' : null].filter(Boolean).join(' + ');
+  if (off <= 0) return names ? [{ label: 'Discount used', value: names }] : [];
+  return [
+    {
+      label: names ? `Discount · ${names}` : 'Discount',
+      value: <span className="num">−{money(off, order.currency)}</span>,
+    },
+  ];
+}
 
 function optionLabel(values: Record<string, string>): string | null {
   const parts = Object.values(values).filter(Boolean);
@@ -1086,6 +1101,7 @@ export default function OrderDetail() {
                   ? [{ label: 'Add-ons', value: <span className="num">{money(order.addOnTotal, currency)}</span> } satisfies DefRow]
                   : []),
                 { label: 'Tax', value: <span className="num">{money(order.taxTotal, currency)}</span> },
+                ...discountRows(order),
                 {
                   label: 'Total',
                   value: <span className="num">{money(order.grandTotal, currency)}</span>,
@@ -1266,10 +1282,6 @@ function ManualRail({ detail, itemCount }: { detail: ShopOrderDetail; itemCount:
   const manual = detail.manual ?? null;
   const currency = order.currency;
   const customer = manual?.customer ?? null;
-  /* No discount figure rides the detail; it is what the parts add up to
-     beyond the total. Never shown when it is nothing. */
-  const discount =
-    order.subtotal + order.shippingTotal + order.taxTotal + (order.addOnTotal ?? 0) - order.grandTotal;
   /* The stored address carries the buyer's name and phone too (the same keys
      an online order's does); both already sit in the rows above, so the
      address block shows only the place. */
@@ -1340,9 +1352,7 @@ function ManualRail({ detail, itemCount }: { detail: ShopOrderDetail; itemCount:
             },
             ...(order.shippingTotal > 0 ? [{ label: 'Delivery', value: num(order.shippingTotal) }] : []),
             ...(order.taxTotal > 0 ? [{ label: 'Tax', value: num(order.taxTotal) }] : []),
-            ...(discount > 0
-              ? [{ label: 'Discount', value: <span className="num">−{money(discount, currency)}</span> }]
-              : []),
+            ...discountRows(order),
             { label: 'Total', value: num(order.grandTotal), total: true },
           ]}
         />

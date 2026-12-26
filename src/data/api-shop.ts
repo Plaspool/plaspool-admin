@@ -627,6 +627,8 @@ export interface ShopOrder {
   grandTotal: number;
   /** Σ add-on amounts, frozen. 0 for orders placed before add-ons. */
   addOnTotal: number;
+  discountCode?: string | null;
+  redemptionPoints?: number | null;
   refundedTotal: number;
   status: OrderStatus;
   shippingAddress: Record<string, unknown>;

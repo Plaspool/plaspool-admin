@@ -14,6 +14,8 @@ import { READ, WRITE, tool } from './tool';
 const RESOURCES = {
   stats: '/shop/admin/stats',
   analytics: '/shop/admin/analytics',
+  discount_analytics: '/shop/admin/analytics/discounts',
+  heard_from: '/shop/admin/analytics/heard-from',
   orders: '/shop/admin/orders',
   order: '/shop/admin/orders/:id',
   order_by_number: '/shop/admin/orders/by-number/:id',
@@ -193,7 +195,7 @@ export function registerAdminTools(
 
   tool(server, 'read_store', {
     description:
-      'Read store data. Use order, product and print with an id; order_by_number with an order number. Useful query keys: orders {status, search, limit, cursor}, products {status, category, limit, cursor}, analytics {days, category}, inventory {belowOnly, threshold}, prints {status: awaiting_file, submitted, quoted, paid, printing, done, shipped, delivered, declined}, returns {view, q}, not_bought {tab, query}. Money is in kobo.',
+      'Read store data. Use order, product and print with an id; order_by_number with an order number. Useful query keys: orders {status, search, limit, cursor}, products {status, category, limit, cursor}, analytics and discount_analytics {days: 7, 30, 90 or 365, category, product: variant id, source: online or manual, discount: with, without, points, other or code:<CODE>}, heard_from {days}, inventory {belowOnly, threshold}, prints {status: awaiting_file, submitted, quoted, paid, printing, done, shipped, delivered, declined}, returns {view, q}, not_bought {tab, query}. Money is in kobo.',
     input: {
       resource: z.enum(Object.keys(RESOURCES) as [Resource, ...Resource[]]),
       id: Id.optional(),

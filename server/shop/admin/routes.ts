@@ -1,8 +1,10 @@
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { z } from 'zod';
-import { pathParam, readQuery, str } from '../../middleware/errors';
-import { requireAuth } from '../../middleware/session';
-import { currentDb } from '../../app-env';
+import { hasDomain } from '../../../shared/roles';
+import { pathParam, readJson, readQuery, str } from '../../middleware/errors';
+import { requireAdmin, requireAuth } from '../../middleware/session';
+import { currentDb, currentUser } from '../../app-env';
 import type { AppEnv } from '../../app-env';
 import { BadRequestError } from '../../repo/errors';
 import { listAudit } from './audit';
@@ -11,7 +13,9 @@ import { listBuyers } from './customers';
 import { inventoryByCategory, listInventory } from './inventory';
 import { basketFor, listProspects, sendsFor, type ProspectTab } from './prospects';
 import { shopStats } from './stats';
-import { ANALYTICS_RANGES, shopAnalytics } from './analytics';
+import { ANALYTICS_RANGES, analyticsWindow, shopAnalytics } from './analytics';
+import { discountAnalytics, recentSales } from './discount-analytics';
+import { SurveySettingsBody, getSurveySettings, saveSurveySettings, surveyResults } from '../survey/repo';
 import { requestEra } from '../era';
 
 /**
@@ -152,22 +156,45 @@ const NoQueryParams = z.object({}).strict();
 const AnalyticsQueryParams = z
   .object({
     days: z.enum(ANALYTICS_RANGES).optional(),
-    /* A resolved category key (or the Uncategorised sentinel); `all`/absent is
-     * the whole store. Free text, so bounded rather than enumerated. */
-    category: z.string().max(200).optional(),
+    category: str().max(200).optional(),
+    product: str().max(64).optional(),
+    source: z.enum(['online', 'manual']).optional(),
+    discount: str()
+      .max(80)
+      .regex(/^(all|with|without|points|other|code:.+)$/)
+      .optional(),
   })
   .strict();
 
-shopAdminRoutes.get('/admin/analytics', auth, async (c) => {
-  const q = readQuery(c, AnalyticsQueryParams);
+const analyticsScope = (c: Context<AppEnv>) => {
+  const { days, ...filter } = readQuery(c, AnalyticsQueryParams);
+  return { now: Date.now(), days: Number(days ?? '30'), era: requestEra(c), ...filter };
+};
+
+shopAdminRoutes.get('/admin/analytics', auth, async (c) =>
+  c.json(await shopAnalytics(currentDb(c), analyticsScope(c))),
+);
+shopAdminRoutes.get('/admin/analytics/discounts', auth, async (c) =>
+  c.json(await discountAnalytics(currentDb(c), analyticsScope(c))),
+);
+shopAdminRoutes.get('/admin/analytics/sales', auth, async (c) =>
+  c.json(await recentSales(currentDb(c), analyticsScope(c))),
+);
+
+shopAdminRoutes.get('/admin/analytics/heard-from', auth, async (c) => {
+  const { days } = readQuery(c, z.object({ days: z.enum(ANALYTICS_RANGES).optional() }).strict());
   return c.json(
-    await shopAnalytics(currentDb(c), {
-      now: Date.now(),
-      days: Number(q.days ?? '30'),
-      era: requestEra(c),
-      category: q.category,
+    await surveyResults(currentDb(c), {
+      ...analyticsWindow({ now: Date.now(), days: Number(days ?? '30'), era: requestEra(c) }),
+      withEmails: hasDomain(currentUser(c).role, 'customers'),
     }),
   );
+});
+
+shopAdminRoutes.put('/admin/analytics/heard-from/settings', requireAdmin(), async (c) => {
+  const body = await readJson(c, SurveySettingsBody);
+  if (!(await saveSurveySettings(currentDb(c), body, currentUser(c).id))) return c.json({ error: 'conflict' }, 409);
+  return c.json({ settings: await getSurveySettings(currentDb(c)) });
 });
 
 shopAdminRoutes.get('/admin/stats', auth, async (c) => {

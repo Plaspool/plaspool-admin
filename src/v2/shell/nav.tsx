@@ -117,7 +117,11 @@ export const NAV: NavEntry[] = [
     to: '/analytics',
     label: 'Analytics',
     icon: <BarChart3 />,
-    children: [{ to: '/analytics/products', label: 'Best sellers' }],
+    children: [
+      { to: '/analytics/products', label: 'Best sellers' },
+      { to: '/analytics/discounts', label: 'Discounts' },
+      { to: '/analytics/heard-from', label: 'How they found you' },
+    ],
   },
 ];
 

@@ -9,6 +9,7 @@ import './styles/add-ons.css';
 import './styles/shipping.css';
 import './styles/manual-orders.css';
 import './styles/promotions.css';
+import './styles/analytics.css';
 import './styles/shell.css';
 import './styles/mcp.css';
 
@@ -61,6 +62,9 @@ import PostEditor from './routes/PostEditor';
 import PostEditorAdvanced from './routes/PostEditorAdvanced';
 import Analytics from './routes/Analytics';
 import AnalyticsProducts from './routes/AnalyticsProducts';
+import AnalyticsProduct from './routes/AnalyticsProduct';
+import AnalyticsDiscounts from './routes/AnalyticsDiscounts';
+import AnalyticsHeardFrom from './routes/AnalyticsHeardFrom';
 import Discounts from './routes/Discounts';
 import DiscountNew from './routes/DiscountNew';
 import Promotions from './routes/Promotions';
@@ -271,6 +275,9 @@ const router = createHashRouter([
       { path: '/emails/outbox', element: <EmailOutbox /> },
       { path: '/analytics', element: <Analytics /> },
       { path: '/analytics/products', element: <AnalyticsProducts /> },
+      { path: '/analytics/products/:id', element: <AnalyticsProduct /> },
+      { path: '/analytics/discounts', element: <AnalyticsDiscounts /> },
+      { path: '/analytics/heard-from', element: <AnalyticsHeardFrom /> },
 
       /* ── settings ────────────────────────────────────────────────────── */
       { path: '/settings', element: <Settings /> },
