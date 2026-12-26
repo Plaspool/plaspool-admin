@@ -2,6 +2,7 @@ import { shopApi } from '../../data/api-shop';
 import { ForbiddenError } from '../../data/errors';
 import { listReviews } from '../../data/api-reviews';
 import { money } from '../lib/format';
+import { promotionsApi, type PromotionGrant } from './promotions';
 
 /**
  * The bell's content — REAL operational alerts assembled from endpoints that
@@ -48,6 +49,21 @@ const ORDER_PREFIX = 'order-';
 
 export function isOrderAlert(alert: OpsAlert): boolean {
   return alert.id.startsWith(ORDER_PREFIX);
+}
+
+const APPLICATION_PREFIX = 'application-';
+
+/** The alerts worth a chime and a pop-up: a paid order, or somebody asking to join. */
+export function ringsOut(alert: OpsAlert): boolean {
+  return isOrderAlert(alert) || alert.id.startsWith(APPLICATION_PREFIX);
+}
+
+const NAMED_APPLICATIONS = 5;
+
+async function waitingApplications(): Promise<PromotionGrant[]> {
+  const waiting = (await promotionsApi.list()).filter((promotion) => promotion.pendingCount > 0);
+  const lists = await Promise.all(waiting.map((promotion) => promotionsApi.grants(promotion.id, 'pending')));
+  return lists.flat().sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 function readMap(): Record<string, string> {
@@ -107,12 +123,13 @@ export async function fetchAlerts(signal?: AbortSignal): Promise<OpsAlert[]> {
      them; the reviews alert can still ride if their role may moderate. Any
      OTHER failure still throws, so the shell keeps treating a real outage as
      "keep the last list" rather than as an empty bell. */
-  const [stats, reviews] = await Promise.all([
+  const [stats, reviews, applications] = await Promise.all([
     shopApi.stats({}, signal).catch((cause: unknown) => {
       if (cause instanceof ForbiddenError) return null;
       throw cause;
     }),
     listReviews({ status: 'pending', limit: 25 }).catch(() => null),
+    waitingApplications().catch(() => []),
   ]);
 
   const alerts: OpsAlert[] = [];
@@ -256,6 +273,33 @@ export async function fetchAlerts(signal?: AbortSignal): Promise<OpsAlert[]> {
       at: stats.generatedAt,
       to: '/orders',
       signature: String(unnamed),
+    });
+  }
+
+  for (const grant of applications.slice(0, NAMED_APPLICATIONS)) {
+    alerts.push({
+      /* The time is in the id so that applying again after a "no" rings again. */
+      id: `${APPLICATION_PREFIX}${grant.promotionId}-${grant.customerEmail}-${grant.updatedAt}`,
+      source: 'Promotions',
+      tone: 'info',
+      title: `New application: ${grant.promotionName}`,
+      body: `${grant.customerEmail} wants to join.`,
+      at: grant.updatedAt,
+      to: `/promotions/${grant.promotionId}/members?tab=pending`,
+      signature: 'pending',
+    });
+  }
+  const moreApplications = applications.length - NAMED_APPLICATIONS;
+  if (moreApplications > 0) {
+    alerts.push({
+      id: 'applications-more',
+      source: 'Promotions',
+      tone: 'info',
+      title: `${moreApplications} more waiting to join`,
+      body: 'Open Promotions to review them.',
+      at: applications[NAMED_APPLICATIONS]!.updatedAt,
+      to: '/promotions',
+      signature: String(moreApplications),
     });
   }
 

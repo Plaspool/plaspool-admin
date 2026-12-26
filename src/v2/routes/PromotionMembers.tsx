@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { useParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
 import { Ban, Check, MessageSquarePlus, Plus, RotateCcw, Search, ThumbsDown, Users } from 'lucide-react';
 import { ApiError, serverWords } from '../../data/errors';
 import {
@@ -143,7 +143,8 @@ type Ask = { grant: PromotionGrant; mode: 'decide'; decision: GrantDecision } | 
 export default function PromotionMembers() {
   const { id = '' } = useParams<{ id: string }>();
   const toast = useToast();
-  const [tab, setTab] = useState<Tab>('all');
+  const [params] = useSearchParams();
+  const [tab, setTab] = useState<Tab>(params.get('tab') === 'pending' ? 'pending' : 'all');
   const [search, setSearch] = useState('');
   const [busyEmail, setBusyEmail] = useState<string | null>(null);
   const [conflict, setConflict] = useState<string | null>(null);
