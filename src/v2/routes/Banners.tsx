@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { LayoutTemplate, Megaphone, MoreHorizontal, Plus } from 'lucide-react';
 import {
   deriveBannerStatus,
@@ -8,12 +8,7 @@ import {
   type Banner as MarketingBanner,
   type DerivedBannerStatus,
 } from '../../data/api-marketing';
-import { ApiError } from '../../data/errors';
 import { bannerEnd } from '../../../shared/marketing/banners';
-import { useReach } from '../data/launch';
-import { promotionsApi } from '../data/promotions';
-import { useAsync } from '../lib/useAsync';
-import { BannerEditor } from './BannerEditor';
 import { humanise, shortDate } from '../lib/format';
 import { PageHeader } from '../ui/Page';
 import { Badge, Banner, Button, EmptyState, type BadgeTone } from '../ui/primitives';
@@ -70,27 +65,13 @@ function windowLabel(b: MarketingBanner): string {
 
 export default function Banners() {
   const toast = useToast();
-  const [params, setParams] = useSearchParams();
-  const reach = useReach();
-  const promotions = useAsync((signal) => promotionsApi.list(signal), []).data ?? null;
+  const navigate = useNavigate();
+  const [params] = useSearchParams();
   const [banners, setBanners] = useState<MarketingBanner[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [tab, setTab] = useState<DerivedBannerStatus | 'all'>('all');
   const [search, setSearch] = useState('');
-  const [editing, setEditing] = useState<'closed' | 'new' | MarketingBanner>(
-    params.has('promotion') ? 'new' : 'closed',
-  );
-  const wanted = params.get('edit');
-  useEffect(() => {
-    const found = wanted === null ? undefined : banners?.find((b) => b.id === wanted);
-    if (found) setEditing(found);
-  }, [wanted, banners]);
-  const close = () => {
-    setEditing('closed');
-    if (params.size > 0) setParams({}, { replace: true });
-  };
   const [buckets, setBuckets] = useState<Audience[] | null>(null);
-  const [bucketProblem, setBucketProblem] = useState<string | null>(null);
 
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -107,17 +88,7 @@ export default function Banners() {
     marketingApi
       .listAudiences(ac.signal)
       .then((list) => setBuckets(list))
-      .catch((cause: unknown) => {
-        if (ac.signal.aborted) return;
-        setBuckets(null);
-        setBucketProblem(
-          cause instanceof ApiError && cause.status === 403
-            ? 'You can’t see audiences, so only Everyone can be picked.'
-            : cause instanceof Error && cause.message
-              ? cause.message
-              : 'Your audiences didn’t load.',
-        );
-      });
+      .catch(() => undefined);
     return () => ac.abort();
   }, []);
 
@@ -136,6 +107,7 @@ export default function Banners() {
           : [next, ...list],
     );
 
+  const linked = params.get('edit');
   const now = Date.now();
   const names = useMemo(() => new Map((buckets ?? []).map((b) => [b.id, b.name])), [buckets]);
   const rows = useMemo(() => {
@@ -197,7 +169,7 @@ export default function Banners() {
           <span className="muted">Everyone</span>
         ) : (
           <Badge tone="info">
-            {names.get(b.audienceId) ?? 'Not found'}
+            {names.get(b.audienceId) ?? 'Chosen audience'}
           </Badge>
         ),
     },
@@ -226,9 +198,11 @@ export default function Banners() {
       header: <span className="sr">Actions</span>,
       label: 'Actions',
       tight: true,
-      render: (row) => <RowMenu row={row} onEdit={() => setEditing(row.banner)} onStatus={setStatus} />,
+      render: (row) => <RowMenu row={row} onEdit={() => navigate(`/promotions/banners/${row.banner.id}`)} onStatus={setStatus} />,
     },
   ];
+
+  if (linked) return <Navigate to={`/promotions/banners/${linked}`} replace />;
 
   return (
     <div className="page">
@@ -237,7 +211,7 @@ export default function Banners() {
         title="Banners"
         subtitle="Messages customers see in your shop."
         actions={
-          <Button tone="primary" size="lg" onClick={() => setEditing('new')}>
+          <Button tone="primary" size="lg" onClick={() => navigate('/promotions/banners/new')}>
             <Plus aria-hidden="true" />
             Create banner
           </Button>
@@ -255,7 +229,7 @@ export default function Banners() {
         columns={columns}
         rows={rows}
         rowKey={(r) => r.banner.id}
-        onRowClick={(r) => setEditing(r.banner)}
+        onRowClick={(r) => navigate(`/promotions/banners/${r.banner.id}`)}
         loading={banners === null && !loadError}
         tabs={{ value: tab, tabs: TABS, onChange: setTab }}
         search={{ value: search, placeholder: 'Filter banners', onChange: setSearch }}
@@ -272,7 +246,7 @@ export default function Banners() {
               title="No banners yet"
               body="A banner is a strip at the top of your shop, a popup, or a section. You can set dates for it, or leave it running."
               actions={
-                <Button tone="primary" onClick={() => setEditing('new')}>
+                <Button tone="primary" onClick={() => navigate('/promotions/banners/new')}>
                   <Plus aria-hidden="true" />
                   Create banner
                 </Button>
@@ -284,22 +258,6 @@ export default function Banners() {
         }
         footer={null}
       />
-
-      {editing !== 'closed' ? (
-        <BannerEditor
-          banner={editing === 'new' ? null : editing}
-          promotionId={params.get('promotion')}
-          promotions={promotions}
-          reach={reach}
-          buckets={buckets}
-          bucketProblem={bucketProblem}
-          onClose={close}
-          onDone={(next) => {
-            adopt(next);
-            close();
-          }}
-        />
-      ) : null}
     </div>
   );
 }
@@ -332,7 +290,7 @@ function RowMenu({
               onEdit();
             }}
           >
-            Edit banner…
+            Edit banner
           </MenuItem>
           {b.status === 'draft' ? (
             <MenuItem

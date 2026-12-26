@@ -59,7 +59,7 @@ export const GUIDE_ANCHORS = {
   'promotion-discount': 'Discount section on a promotion (/promotions/:id)',
   'promotion-links': 'Banners and blog posts section on a promotion (/promotions/:id)',
   'promotion-new': 'The steps for a new promotion (/promotions/new)',
-  'banner-save': 'Save button in the banner window (/promotions/banners)',
+  'banner-save': 'Save button on the banner page (/promotions/banners/new or /promotions/banners/:id)',
   'save-changes': 'Save button in the bar that appears after any change',
   'print-files': 'The model and what the customer asked for (/prints/:id)',
   'print-price': 'Price field for a 3D print',
