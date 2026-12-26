@@ -40,6 +40,7 @@ const KIND_LABELS: Record<string, string> = {
   confirmation: 'Order confirmed',
   shipment: 'Order shipped',
   delivered: 'Order delivered',
+  item_changed: 'Order item changed',
   cancellation: 'Order cancelled',
   refund: 'Refund issued',
   refund_failed: 'Refund failed',

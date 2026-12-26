@@ -562,6 +562,8 @@ export const shopOrderEmailIntents = pgTable(
          * anything reading the outbox as "what we told the buyer" must exclude
          * it. */
         | 'staff_new_order'
+        /** Staff swapped an item before packing (migration 1620). */
+        | 'item_changed'
       >()
       .notNull(),
     toEmail: text('to_email').notNull(),
@@ -571,6 +573,8 @@ export const shopOrderEmailIntents = pgTable(
     /** The designed HTML part (migration 0320). Nullable because rows written
      * before it have none and are history, not a gap to backfill. */
     html: text('html'),
+    /** Photos staff attached to this email (migration 1640). */
+    imageIds: text('image_ids').array().notNull().default(sql`'{}'::text[]`),
     createdAt: bigint('created_at', { mode: 'number' }).notNull(),
     sentAt: bigint('sent_at', { mode: 'number' }),
     attempts: integer('attempts').notNull().default(0),
@@ -587,7 +591,7 @@ export const shopOrderEmailIntents = pgTable(
       'shop_order_email_intents_kind_ck',
       sql`${t.kind} IN ('placed', 'confirmation', 'shipment', 'delivered', 'cancellation',
                         'refund', 'refund_failed', 'review_invite', 'review_approved',
-                        'staff_new_order')`,
+                        'staff_new_order', 'item_changed')`,
     ),
   ],
 );

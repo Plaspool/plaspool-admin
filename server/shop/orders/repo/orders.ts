@@ -69,7 +69,7 @@ export type OrderTimelineType =
   | 'fulfillment_created' | 'shipped' | 'delivered' | 'fulfillment_cancelled'
   | 'cancelled' | 'refunded' | 'refund_failed'
   | 'courier_booked' | 'courier_update' | 'courier_cancelled'
-  /** A manual order was edited (migration 1110). */
+  /** A manual order was edited (1110), or an online order's item was swapped (1620). */
   | 'edited'
   /** Orders were combined into, or removed from, one physical shipment (1440). */
   | 'shipment_grouped' | 'shipment_ungrouped';
@@ -1593,7 +1593,7 @@ function cancelReasonText(reason: OrderCancelReason): string {
   }
 }
 
-function mailView(read: OrderRead) {
+export function mailView(read: OrderRead) {
   return {
     orderNumber: read.order.orderNumber,
     email: read.order.email,

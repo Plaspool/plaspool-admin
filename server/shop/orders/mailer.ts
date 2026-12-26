@@ -54,7 +54,7 @@
  * provider being up.
  */
 
-import { facts, lineTable, timeline } from '../../mail/brand';
+import { facts, lineTable, photoGrid, swapPanel, timeline } from '../../mail/brand';
 import { normalizeBlobId, publicImageUrl } from '../../repo/public-projection';
 import { BUILT_IN } from '../../email/system-templates';
 import { render, textLines, textTimeline } from '../../mail/transactional';
@@ -82,7 +82,9 @@ export type EmailKind =
   /* The first kind here whose reader is STAFF (migration 0980). Every other
      message in this file is addressed to the person who spent the money; this
      one tells the people who pack the parcel that money arrived. */
-  | 'staff_new_order';
+  | 'staff_new_order'
+  /** Staff swapped an item before packing (migration 1620). */
+  | 'item_changed';
 
 /**
  * A rendered message. `html` is nullable ONLY because rows written before
@@ -437,6 +439,7 @@ function stepsFor(kind: EmailKind): Step[] {
        are being shown a customer's view — what the reader needs from it is
        "nothing has shipped yet", and that is what it says. */
     case 'staff_new_order':
+    case 'item_changed':
       return path(1);
     case 'shipment':
       return path(2);
@@ -700,6 +703,38 @@ export function renderCancellation(
   const reason = (view.reason ?? '').trim();
   values.scalars.cancel_reason = reason === '' ? 'Cancelled by the shop' : reason;
   return renderKind('order.cancellation', view, values, templates);
+}
+
+export function renderItemChanged(
+  view: OrderMailView & {
+    from: string;
+    to: string;
+    fromImageId: string | null;
+    toImageId: string | null;
+    note: string | null;
+    photoIds: string[];
+  },
+  link: AccessLink | null,
+  templates: TemplateSet = BUILT_IN,
+): RenderedEmail {
+  const values = baseValues(view, link, 'item_changed');
+  values.scalars.changed_from = view.from;
+  values.scalars.changed_to = view.to;
+  values.blocks.change_panel = {
+    html: swapPanel([
+      { label: 'Before', value: view.from, imageUrl: imageUrlFor(view.fromImageId) },
+      { label: 'Now', value: view.to, imageUrl: imageUrlFor(view.toImageId) },
+    ]),
+    text: `Before: ${view.from}\nNow: ${view.to}`,
+  };
+  const photos = view.photoIds.flatMap((id) => imageUrlFor(id) ?? []);
+  values.blocks.shop_note = {
+    html: (view.note ? facts([{ label: 'Note from us', value: view.note }]) : '') + photoGrid(photos),
+    text: [view.note ? `Note from us: ${view.note}` : '', ...photos.map((url) => `Photo: ${url}`)]
+      .filter(Boolean)
+      .join('\n'),
+  };
+  return renderKind('order.item_changed', view, values, templates);
 }
 
 export function renderRefund(

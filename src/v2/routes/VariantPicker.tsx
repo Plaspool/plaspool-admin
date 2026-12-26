@@ -49,9 +49,11 @@ function stockText(available: number | null): string {
 export function VariantPicker({
   onPick,
   error,
+  placeholder = 'Search products to add',
 }: {
   onPick: (variant: PickedVariant) => void;
   error?: string | null;
+  placeholder?: string;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -175,7 +177,7 @@ export function VariantPicker({
           aria-controls="vpick-list"
           aria-autocomplete="list"
           autoComplete="off"
-          placeholder="Search products to add"
+          placeholder={placeholder}
           value={query}
           onFocus={() => {
             start();

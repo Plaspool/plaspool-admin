@@ -67,6 +67,7 @@ import {
   sweepEmailIntents,
 } from './repo/emails';
 import { MAX_SEARCH_LENGTH, readOrderByNumber, searchOrders } from '../admin/orders';
+import { changeOrderItem } from './repo/change-item';
 import { readRestock, restockCancelledOrder } from './repo/restock';
 import { boxLinesFor, boxShortAt, listBoxFills, revealedBoxes, saveBoxFill } from '../boxes/fills';
 import { processMysteryBoxes } from '../boxes/auto';
@@ -625,6 +626,22 @@ function registerAdminRoutes(
     const body = await readJson(c, VoidManualOrderBody);
     const result = await voidManualOrder(db, id, body.baseRevision, emptyToNull(body.reason), currentUser(c));
     return c.json({ ...(await orderDetail(db, result.read, deps())), stock: result.stock });
+  });
+
+  /** Swap an item on a paid online order that is not packed yet (migration 1620). */
+  routes.post('/admin/orders/:id/lines/:lineId/change', auth, async (c) => {
+    const db = currentDb(c);
+    const body = await readJson(c, ChangeItemBody);
+    const read = await requireOrder(db, pathParam(c, 'id'));
+    const after = await changeOrderItem(
+      db,
+      read.order.id,
+      { ...body, orderLineId: pathParam(c, 'lineId'), note: emptyToNull(body.note), photoIds: body.photoIds ?? [] },
+      currentUser(c),
+      { link: linkFor(c, read, deps()), templates: await loadTemplates(db) },
+      deps().now(),
+    );
+    return c.json(await orderDetail(db, after, deps()));
   });
 
   /** Every save of an order, newest first — the edit history. */
@@ -1490,6 +1507,17 @@ function linkFor(c: Context<AppEnv>, read: OrderRead, deps: ResolvedDeps): Acces
 }
 
 // ------------------------------------------------------------ manual orders
+
+const ChangeItemBody = z
+  .object({
+    variantId: str().min(1).max(64),
+    qty: z.number().int().min(1).max(10_000),
+    baseRevision: z.number().int().positive(),
+    notify: z.boolean(),
+    note: str().trim().max(500).optional(),
+    photoIds: z.array(str().min(1).max(64)).max(4).optional(),
+  })
+  .strict();
 
 /** Minor units (kobo), whole, never negative, bounded well past any real sale. */
 const Minor = z.number().int().min(0).max(100_000_000_000);

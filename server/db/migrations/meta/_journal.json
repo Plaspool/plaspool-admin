@@ -659,6 +659,20 @@
                         "when":  1798728000000,
                         "tag":  "1600_heard_from",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  94,
+                        "version":  "7",
+                        "when":  1798814400000,
+                        "tag":  "1620_change_order_item",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  95,
+                        "version":  "7",
+                        "when":  1798900800000,
+                        "tag":  "1640_order_email_photos",
+                        "breakpoints":  true
                     }
                 ]
 }
