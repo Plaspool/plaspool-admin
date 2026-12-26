@@ -645,6 +645,13 @@
                         "when":  1798555200000,
                         "tag":  "1560_mcp_and_prints",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  92,
+                        "version":  "7",
+                        "when":  1798641600000,
+                        "tag":  "1580_print_queue",
+                        "breakpoints":  true
                     }
                 ]
 }

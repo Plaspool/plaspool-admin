@@ -193,7 +193,7 @@ export function registerAdminTools(
 
   tool(server, 'read_store', {
     description:
-      'Read store data. Use order, product and print with an id; order_by_number with an order number. Useful query keys: orders {status, search, limit, cursor}, products {status, category, limit, cursor}, analytics {days, category}, inventory {belowOnly, threshold}, prints {status}, returns {view, q}, not_bought {tab, query}. Money is in kobo.',
+      'Read store data. Use order, product and print with an id; order_by_number with an order number. Useful query keys: orders {status, search, limit, cursor}, products {status, category, limit, cursor}, analytics {days, category}, inventory {belowOnly, threshold}, prints {status: awaiting_file, submitted, quoted, paid, printing, done, shipped, delivered, declined}, returns {view, q}, not_bought {tab, query}. Money is in kobo.',
     input: {
       resource: z.enum(Object.keys(RESOURCES) as [Resource, ...Resource[]]),
       id: Id.optional(),

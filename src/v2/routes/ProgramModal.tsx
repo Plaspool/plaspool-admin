@@ -171,14 +171,14 @@ export function ProgramModal({
 
   return (
     <Modal
-      title={creating ? 'New programme' : `Edit ${program.name}`}
+      title={creating ? (unit ? 'New programme' : 'New points reason') : `Edit ${program.name}`}
       onClose={onClose}
       wide
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button tone="primary" busy={busy} onClick={() => void commit()}>
-            {creating ? 'Create programme' : 'Save programme'}
+            {creating ? 'Create' : 'Save'}
           </Button>
         </>
       }
@@ -188,7 +188,7 @@ export function ProgramModal({
           <span className="field__hint">
             {unit
               ? 'Pays points for each item a customer sends back and you accept.'
-              : 'Lets you add points to a customer yourself, with a reason — goodwill, a prize, a thank-you.'}
+              : 'For points you give yourself, like a prize or a thank-you.'}
           </span>
         ) : (
           <span className="field__hint">

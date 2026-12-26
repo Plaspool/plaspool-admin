@@ -59,11 +59,11 @@ import { useToast } from '../ui/Toast';
 type Tab = PromotionGrantStatus | 'all';
 
 const TABS: { value: Tab; label: string }[] = [
-  { value: 'all', label: 'Everyone' },
-  { value: 'pending', label: 'Pending' },
-  { value: 'approved', label: 'Approved' },
-  { value: 'rejected', label: 'Rejected' },
-  { value: 'suspended', label: 'Suspended' },
+  { value: 'all', label: 'All' },
+  { value: 'pending', label: 'Waiting' },
+  { value: 'approved', label: 'Members' },
+  { value: 'rejected', label: 'Declined' },
+  { value: 'suspended', label: 'Removed' },
 ];
 
 const STATUS_TONE: Record<PromotionGrantStatus, 'ok' | 'warn' | 'critical' | 'info'> = {
@@ -77,13 +77,13 @@ const STATUS_TONE: Record<PromotionGrantStatus, 'ok' | 'warn' | 'critical' | 'in
 const PRIMARY: Record<PromotionGrantStatus, { decision: GrantDecision; label: string; icon: ReactNode }[]> = {
   pending: [
     { decision: 'approve', label: 'Approve', icon: <Check aria-hidden="true" /> },
-    { decision: 'reject', label: 'Reject', icon: <ThumbsDown aria-hidden="true" /> },
+    { decision: 'reject', label: 'Decline', icon: <ThumbsDown aria-hidden="true" /> },
   ],
-  approved: [{ decision: 'revoke', label: 'Revoke', icon: <Ban aria-hidden="true" /> }],
+  approved: [{ decision: 'revoke', label: 'Remove', icon: <Ban aria-hidden="true" /> }],
   // `approve.from` includes `rejected`: a school that turns up with proof six weeks
   // later should not have to file a second application for the same thing.
-  rejected: [{ decision: 'approve', label: 'Approve after all', icon: <Check aria-hidden="true" /> }],
-  suspended: [{ decision: 'reinstate', label: 'Reinstate', icon: <RotateCcw aria-hidden="true" /> }],
+  rejected: [{ decision: 'approve', label: 'Approve', icon: <Check aria-hidden="true" /> }],
+  suspended: [{ decision: 'reinstate', label: 'Add back', icon: <RotateCcw aria-hidden="true" /> }],
 };
 
 /**
@@ -94,28 +94,42 @@ const PRIMARY: Record<PromotionGrantStatus, { decision: GrantDecision; label: st
  * rarer one just waits in the menu.
  */
 const SECONDARY: Record<PromotionGrantStatus, { decision: GrantDecision; label: string }[]> = {
-  pending: [{ decision: 'revoke', label: 'Block them instead of rejecting' }],
+  pending: [{ decision: 'revoke', label: 'Block' }],
   approved: [],
   rejected: [],
   suspended: [],
 };
 
+const DONE: Record<GrantDecision, string> = {
+  approve: 'approved',
+  reject: 'declined',
+  revoke: 'removed',
+  reinstate: 'added back',
+};
+
+const STATUS_LABEL: Record<PromotionGrantStatus, string> = {
+  pending: 'Waiting',
+  approved: 'Member',
+  rejected: 'Declined',
+  suspended: 'Removed',
+};
+
 const DECISION_COPY: Record<GrantDecision, { title: string; body: string; confirm: string }> = {
-  approve: { title: 'Approve this application', body: '', confirm: 'Approve' },
+  approve: { title: 'Approve this person?', body: '', confirm: 'Approve' },
   reject: {
-    title: 'Reject this application',
-    body: 'They get nothing off, and they may apply again once the programme’s reapply policy allows it. Write the reason — it is the only record of why, and it is what an answer to them has to be based on.',
-    confirm: 'Reject',
+    title: 'Decline this request?',
+    body: 'They won’t get the discount. Write why, so your team knows.',
+    confirm: 'Decline',
   },
   revoke: {
-    title: 'Revoke this membership',
-    body: 'The discount stops on their next order. Anything already earned on past orders is still owed to them and stays in the ledger — revoking a membership is not cancelling a debt. They cannot reapply until you reinstate them.',
-    confirm: 'Revoke',
+    title: 'Remove this member?',
+    body: 'They stop getting the discount and can’t ask again until you add them back. They keep what they already earned.',
+    confirm: 'Remove',
   },
   reinstate: {
-    title: 'Reinstate this membership',
-    body: 'They are a member again and the offer applies automatically from their next order. Rewards earned while they were suspended are untouched.',
-    confirm: 'Reinstate',
+    title: 'Add this member back?',
+    body: 'They get the discount again from their next order.',
+    confirm: 'Add back',
   },
 };
 
@@ -178,7 +192,7 @@ export default function PromotionMembers() {
         note: why ?? undefined,
         expectedRevision: grant.revision,
       });
-      toast.show(`${grant.customerEmail} — ${decision === 'revoke' ? 'revoked' : `${decision}d`}`);
+      toast.show(`${grant.customerEmail} ${DONE[decision]}`);
       closeAsk();
       refresh();
     } catch (cause) {
@@ -189,7 +203,7 @@ export default function PromotionMembers() {
         setConflict(grant.customerEmail);
         refresh();
       } else {
-        toast.show(serverWords(cause, 'That decision did not save'), 'critical');
+        toast.show(serverWords(cause, 'That did not save'), 'critical');
       }
     } finally {
       setBusyEmail(null);
@@ -245,7 +259,7 @@ export default function PromotionMembers() {
   if (promotionAsync.error) {
     return (
       <div className="page">
-        <Banner tone="critical" title="Couldn’t load this programme">
+        <Banner tone="critical" title="Couldn’t load this promotion">
           {promotionAsync.error}
         </Banner>
       </div>
@@ -266,19 +280,8 @@ export default function PromotionMembers() {
     <div className="page">
       <PageHeader
         icon={<Users />}
-        title="Members & applications"
+        title="Members"
         titleBadge={counts.pending > 0 ? <Badge tone="warn">{counts.pending} waiting</Badge> : undefined}
-        subtitle={
-          <>
-            Everyone in <strong>{promotion.name}</strong>, with the paperwork their application
-            arrived with.{' '}
-            {promotion.joinMode === 'apply'
-              ? 'New applications land here as pending and stay out of the offer until you decide.'
-              : promotion.joinMode === 'auto'
-                ? 'Joining is instant, so these people were approved the moment they asked.'
-                : 'Only staff add people here, so nothing arrives on its own.'}
-          </>
-        }
         backTo={`/promotions/${promotion.id}`}
         backLabel={promotion.name}
         actions={
@@ -292,20 +295,19 @@ export default function PromotionMembers() {
       />
 
       {promotion.status === 'archived' ? (
-        <Banner tone="warn" title="This programme is archived">
-          The decisions below still work — people are already in it and some of them are owed
-          money. What cannot happen is admitting anyone new.
+        <Banner tone="warn" title="This promotion is archived">
+          You can’t add anyone new.
         </Banner>
       ) : null}
 
       {conflict ? (
         <Banner tone="warn" title={`Someone else changed ${conflict} first`}>
-          The list now shows what is stored. Read their decision before making another one.
+          The list is up to date now. Check it before you decide.
         </Banner>
       ) : null}
 
       {grantsAsync.error ? (
-        <Banner tone="critical" title="Couldn’t load the applications">
+        <Banner tone="critical" title="Couldn’t load the members">
           {grantsAsync.error}
         </Banner>
       ) : null}
@@ -313,14 +315,7 @@ export default function PromotionMembers() {
       <div className="form2">
         <div className="form2__main">
           {adding && canAdd ? (
-            <Card title="Add someone directly">
-              <p className="muted" style={{ margin: 0, fontSize: 'var(--t-md)', lineHeight: 1.55 }}>
-                A member you add here is <strong>approved immediately</strong> — they never
-                enter the pending queue, because there is no application to review.
-                {promotion.offerCode
-                  ? ` Their ${promotion.offerCode} applies automatically from the next order they place.`
-                  : ' This programme gives no discount of its own, so adding them only opens the reward.'}
-              </p>
+            <Card title="Add a member">
               <TextField
                 label="Email address"
                 type="email"
@@ -328,14 +323,14 @@ export default function PromotionMembers() {
                 placeholder="teacher@school.example"
                 value={member.email}
                 onChange={(e) => setMember((m) => ({ ...m, email: e.target.value }))}
-                hint="Exactly as it is on their customer account — a grant matches an order by this address."
+                hint="The email they use in your shop."
               />
               {questions.map((q) => (
                 <TextField
                   key={q.key}
                   label={q.label}
                   type={q.kind === 'email' ? 'email' : q.kind === 'link' ? 'url' : 'text'}
-                  placeholder={q.required ? 'Required of applicants, optional for staff' : 'Optional'}
+                  placeholder="Optional"
                   value={member.answers[q.key] ?? ''}
                   onChange={(e) =>
                     setMember((m) => ({ ...m, answers: { ...m.answers, [q.key]: e.target.value } }))
@@ -343,11 +338,11 @@ export default function PromotionMembers() {
                 />
               ))}
               <TextArea
-                label="Why are you adding them?"
+                label="Note (optional)"
                 rows={2}
                 value={member.note}
                 onChange={(e) => setMember((m) => ({ ...m, note: e.target.value }))}
-                hint="Goes in the programme’s history, not to the customer. Worth filling in whenever the person did not apply themselves."
+                hint="Only your team sees this."
               />
               <div className="po__apply">
                 <Button
@@ -386,22 +381,22 @@ export default function PromotionMembers() {
                   className="input"
                   type="search"
                   aria-label="Search by email address"
-                  placeholder="Find an address"
+                  placeholder="Search by email"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                 />
               </div>
 
               {grantsAsync.loading ? (
-                <Loading what="applications" />
+                <Loading what="members" />
               ) : rows.length === 0 ? (
                 <EmptyState
                   icon={<Users />}
-                  title={grants.length === 0 ? 'Nobody has joined yet' : 'Nothing in this tab'}
+                  title={grants.length === 0 ? 'No members yet' : 'Nobody here'}
                   body={
                     grants.length === 0
-                      ? 'People get here by applying on the storefront, or you can add them yourself.'
-                      : 'Another tab may hold them — deciding a person moves them out of the list you were looking at.'
+                      ? 'Add the people who should get this promotion.'
+                      : 'Try another tab.'
                   }
                   actions={
                     grants.length === 0 ? (
@@ -421,11 +416,11 @@ export default function PromotionMembers() {
                         <span>
                           <span className="po__gmail">{g.customerEmail}</span>
                           <span className="po__gsub">
-                            {g.source === 'admin' ? 'Added by staff' : 'Applied'} · {dateTime(g.createdAt)}
-                            {g.decidedAt ? ` · decided ${dateTime(g.decidedAt)}` : ''}
+                            {g.source === 'admin' ? 'Added by staff' : 'Asked to join'} · {dateTime(g.createdAt)}
+                            {g.decidedAt ? ` · answered ${dateTime(g.decidedAt)}` : ''}
                           </span>
                         </span>
-                        <Badge tone={STATUS_TONE[g.status]}>{humanise(g.status)}</Badge>
+                        <Badge tone={STATUS_TONE[g.status]}>{STATUS_LABEL[g.status]}</Badge>
                       </div>
 
                       {Object.keys(g.evidence).length > 0 ? (
@@ -442,18 +437,11 @@ export default function PromotionMembers() {
                             </li>
                           ))}
                         </ul>
-                      ) : questions.length > 0 ? (
-                        <p className="po__gsub" style={{ marginTop: 'var(--s2)' }}>
-                          No answers attached —{' '}
-                          {g.source === 'admin'
-                            ? 'added without them.'
-                            : 'they applied before these questions existed.'}
-                        </p>
                       ) : null}
 
                       {g.decisionNote ? (
                         <p className="po__gsub" style={{ marginTop: 'var(--s2)' }}>
-                          <strong>Decision note:</strong> {g.decisionNote}
+                          <strong>Note:</strong> {g.decisionNote}
                         </p>
                       ) : null}
 
@@ -494,7 +482,7 @@ export default function PromotionMembers() {
                                   setAsk({ grant: g, mode: 'note' });
                                 }}
                               >
-                                Add a note without deciding
+                                Add a note
                               </MenuItem>
                             </>
                           )}
@@ -509,49 +497,12 @@ export default function PromotionMembers() {
         </div>
 
         <aside className="form2__side">
-          <Card title="What membership means here">
-            <ul className="po__log">
-              <li>
-                <p className="po__log-body" style={{ margin: 0 }}>
-                  <strong>Offer.</strong>{' '}
-                  {promotion.offerCode
-                    ? `${promotion.offerCode} is applied to their order automatically — nobody types anything, and the code does nothing for anyone off this list.`
-                    : 'This programme carries no discount of its own; it credits rather than discounts.'}
-                </p>
-              </li>
-              <li>
-                <p className="po__log-body" style={{ margin: 0 }}>
-                  <strong>Reward.</strong>{' '}
-                  {promotion.rewardType === 'none'
-                    ? 'Nothing is owed to a member for placing an order.'
-                    : `Approved members earn on their own orders once ${
-                        promotion.rewardTrigger === 'at_capture'
-                          ? 'payment lands'
-                          : promotion.rewardTrigger === 'at_fulfillment_plus_days'
-                            ? `the order has been delivered ${promotion.rewardDelayDays ?? 0} days`
-                            : 'the order is delivered'
-                      }. A revoked membership is still paid what it earned before.`}
-                </p>
-              </li>
-              <li>
-                <p className="po__log-body" style={{ margin: 0 }}>
-                  <strong>Reapplying.</strong>{' '}
-                  {promotion.reapplyPolicy === 'free'
-                    ? 'Anyone rejected may apply again straight away.'
-                    : promotion.reapplyPolicy === 'cooldown_days'
-                      ? `Anyone rejected must wait ${promotion.reapplyCooldownDays ?? 0} days before applying again.`
-                      : 'Once rejected, they cannot apply again until you change the policy on the programme page.'}
-                </p>
-              </li>
-            </ul>
-          </Card>
-
           <Card title="Recent activity">
             {eventsAsync.loading ? (
               <Loading what="history" />
             ) : (eventsAsync.data ?? []).length === 0 ? (
               <p className="muted" style={{ margin: 0, fontSize: 'var(--t-md)' }}>
-                Nothing has happened on this programme yet.
+                Nothing yet.
               </p>
             ) : (
               <ul className="po__log">
@@ -562,8 +513,8 @@ export default function PromotionMembers() {
                       <span className="po__log-when">{dateTime(e.occurredAt)}</span>
                     </div>
                     <p className="po__log-body">
-                      {e.customerEmail ? <span className="mono">{e.customerEmail}</span> : 'the programme'}
-                      {e.note ? ` — ${e.note}` : ''}
+                      {e.customerEmail ? <span className="mono">{e.customerEmail}</span> : 'This promotion'}
+                      {e.note ? `: ${e.note}` : ''}
                     </p>
                   </li>
                 ))}
@@ -599,7 +550,7 @@ export default function PromotionMembers() {
         >
           <p style={{ fontSize: 'var(--t-md)', lineHeight: 1.55, marginTop: 0 }}>
             {ask.mode === 'note'
-              ? `Nothing about ${ask.grant.customerEmail} changes. This only joins the history — the right box for “emailed the school, waiting for a reply”.`
+              ? 'Only your team sees this.'
               : askCopy.body}
           </p>
           <p className="po__gsub" style={{ margin: '0 0 var(--s3)' }}>{ask.grant.customerEmail}</p>
@@ -611,8 +562,8 @@ export default function PromotionMembers() {
             onChange={(e) => setNote(e.target.value)}
             hint={
               ask.mode === 'decide' && NEEDS_REASON.has(ask.decision)
-                ? 'Required. Who it is, what they showed you, what you told them. 2,000 characters.'
-                : 'Optional. 2,000 characters.'
+                ? 'Required.'
+                : undefined
             }
           />
         </Modal>

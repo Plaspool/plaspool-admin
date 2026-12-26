@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Bell,
+  Box,
   ChevronRight,
   CreditCard,
   Gift,
@@ -65,6 +66,12 @@ const DOORS: SettingsDoor[] = [
     icon: <Send />,
     title: 'Delivery courier',
     body: 'Who carries parcels to customers — by hand, Fez Delivery or Terminal Africa.',
+  },
+  {
+    to: '/settings/prints',
+    icon: <Box />,
+    title: '3D printing',
+    body: 'Turn print requests on or off, and set materials and file size.',
   },
   {
     to: '/settings/mystery-box',

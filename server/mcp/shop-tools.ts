@@ -4,9 +4,12 @@ import type { Db } from '../db/client';
 import type { Customer } from '../shop/cart/identity/customers';
 import { openCartFor } from '../shop/cart/cart/merge';
 import { getAddress } from '../shop/cart/checkout/repo';
+import { Address as CheckoutAddress } from '../shop/cart/routes/checkout';
 import { ADDRESS_MAX_LENGTHS } from '../shop/settings/config';
-import { PRINT_FILE_TYPES, MAX_PRINT_FILE_BYTES, PrintSpec, createPrint, getPrint, listPrints, movePrint, renewLink } from '../shop/prints/repo';
-import { customerPrint, payForPrint, printLink } from '../shop/prints/service';
+import { PRINT_FILE_TYPES, PrintSpec, claimLinks, getPrint, getPrintSettings, listPrints, movePrint } from '../shop/prints/repo';
+import type { PrintRequest } from '../shop/prints/repo';
+import { customerPrint, payForPrint, printCheckout, printLink } from '../shop/prints/service';
+import type { CheckoutChange } from '../shop/prints/service';
 import { storefrontOrigin } from '../shop/storefront-url';
 import { moneyText, openPayment } from './internal';
 import type { Call, Json } from './internal';
@@ -289,34 +292,36 @@ export function registerShopTools(
     },
   });
 
-  const uploadHelp = (link: string) => ({
+  const uploadHelp = async (link: string) => ({
     uploadPage: printLink(link),
     uploadApi: {
       how: `curl -T model.stl "${a.apiOrigin}/api/prints/link/${link}/file?name=model.stl"`,
       note: 'If you hold the file yourself, send it with this. Otherwise give the customer uploadPage.',
     },
     accepts: PRINT_FILE_TYPES,
-    maxMegabytes: Math.floor(MAX_PRINT_FILE_BYTES / 1024 / 1024),
+    maxMegabytes: (await getPrintSettings(db)).maxFileMb,
   });
+  const ownPrint = async (reference: string) => {
+    const print = await getPrint(db, reference, customer.id);
+    await claimLinks(db, [print]);
+    return print;
+  };
+  const printView = (print: PrintRequest) => ({ ...customerPrint(print), page: printLink(print.link) });
 
   tool(server, 'request_3d_print', {
     description:
-      'Ask PlaSpool to 3D print something. Collect material, colour, quantity, finished size and purpose from the customer first; do not guess size. Returns where to upload the model. The shop then sends a price, and nothing is charged until the customer pays it.',
+      'Ask PlaSpool to 3D print something. Collect material, colour, quantity, finished size, purpose and where to deliver from the customer first; do not guess size. Returns where to upload the model. The shop then sends a price, and nothing is charged until the customer pays it.',
     input: { ...PrintSpec.shape, address: Address.optional().describe('Leave out to use the last address they ordered to') },
     hints: WRITE,
     run: async ({ address, ...raw }) => {
       const spec = PrintSpec.parse(raw);
-      const open = (await listPrints(db, { customerId: customer.id })).filter(
-        (p) => p.status === 'awaiting_file' || p.status === 'submitted',
-      );
-      if (open.length >= 10) throw new Error('There are already 10 print requests waiting. Cancel one or wait for a price.');
       const to = address ?? (await lastAddress());
       if (!to) throw new Error('There is no saved address. Ask the customer where to deliver the print.');
-      const created = await createPrint(db, { customerId: customer.id, spec, address: to });
+      const created = await call('POST', '/shop/prints', { spec, address: to });
       return {
         reference: created.reference,
         status: spec.modelUrl ? 'submitted' : 'awaiting_file',
-        ...uploadHelp(created.link),
+        ...(await uploadHelp(created.link)),
         next: 'The shop prices it after the file arrives and emails the customer. Check with get_3d_print.',
       };
     },
@@ -330,28 +335,62 @@ export function registerShopTools(
   });
 
   tool(server, 'get_3d_print', {
-    description: 'One 3D print request.',
+    description: 'One 3D print request. page is where the customer can see the model, follow it and pay.',
     input: { reference: Reference },
     hints: READ,
-    run: async ({ reference }) => customerPrint(await getPrint(db, reference, customer.id)),
+    run: async ({ reference }) => printView(await ownPrint(reference)),
   });
 
   tool(server, 'get_3d_print_upload_link', {
-    description: 'A fresh upload link for a print whose file is missing or wrong. The previous link stops working.',
+    description: 'Where to upload the model for a print whose file is missing or wrong.',
     input: { reference: Reference },
     hints: WRITE,
     run: async ({ reference }) => {
-      const print = await getPrint(db, reference, customer.id);
+      const print = await ownPrint(reference);
       if (print.status !== 'awaiting_file' && print.status !== 'submitted') {
         throw new Error('The file cannot be changed once the shop has priced it.');
       }
-      return uploadHelp(await renewLink(db, print.id));
+      return uploadHelp(print.link);
+    },
+  });
+
+  tool(server, 'review_3d_print_price', {
+    description:
+      'Everything a quoted print costs before paying: the print, delivery, tax and the discount already applied. Pass one change to switch the delivery option, deliver somewhere else, use a discount code, or pick another discount (promotionId, or none).',
+    input: {
+      reference: Reference,
+      deliveryOptionId: z.string().min(1).max(64).optional(),
+      address: Address.optional(),
+      code: z.string().trim().min(1).max(64).optional(),
+      promotionId: z.string().min(1).max(64).optional(),
+      none: z.literal(true).optional().describe('Pay without a discount'),
+    },
+    hints: { ...WRITE, idempotentHint: true },
+    run: async ({ reference, deliveryOptionId, address, code, promotionId, none }) => {
+      if ([deliveryOptionId, address, code, promotionId, none].filter(Boolean).length > 1) throw new Error('Pass one change at a time.');
+      const change: CheckoutChange | undefined = deliveryOptionId
+        ? { optionId: deliveryOptionId }
+        : address
+          ? { address: CheckoutAddress.parse(address) }
+          : code
+            ? { code }
+            : promotionId || none
+              ? { promotionId: promotionId ?? null }
+              : undefined;
+      const view = await printCheckout(db, call, await getPrint(db, reference, customer.id), change);
+      return {
+        deliverTo: view.address,
+        delivery: view.chosen?.label ?? null,
+        deliveryOptions: view.options.map((o) => ({ id: o.id, label: o.label, price: moneyText(o.amount.amount, o.amount.currency) })),
+        refusal: view.refusal,
+        ...(view.totals ? { ...totalsView(view.totals), discounts: discountsView(view.totals, view.promotions) } : {}),
+      };
     },
   });
 
   tool(server, 'pay_for_3d_print', {
     description:
-      'Accept a quoted price and get a payment link, delivery included. This does not charge anyone: the customer pays on the payment provider\'s page. Only call it once they agree to the price.',
+      'Accept a quoted price and get a payment link, delivery and discounts included. This does not charge anyone: the customer pays on the payment provider\'s page. Show them review_3d_print_price first and only call this once they agree.',
     input: { reference: Reference },
     hints: WRITE,
     run: async ({ reference }) => {

@@ -51,6 +51,7 @@ import SettingsDeliveryCourier from './routes/SettingsDeliveryCourier';
 import SettingsTeam from './routes/SettingsTeam';
 import SettingsWriting from './routes/SettingsWriting';
 import SettingsMysteryBox from './routes/SettingsMysteryBox';
+import { SettingsPrints } from './routes/SettingsPrints';
 import EmailBroadcasts from './routes/EmailBroadcasts';
 import EmailTemplates from './routes/EmailTemplates';
 import EmailSubscribers from './routes/EmailSubscribers';
@@ -240,6 +241,9 @@ const router = createHashRouter([
          router's own ranking, and it is listed first anyway. */
       { path: '/promotions/discounts', element: <Discounts /> },
       { path: '/promotions/discounts/new', element: <DiscountNew /> },
+      { path: '/promotions/audiences', element: <Audiences /> },
+      { path: '/promotions/banners', element: <Banners /> },
+      { path: '/promotions/points', element: <Marketing /> },
       { path: '/promotions/:id', element: <PromotionDetail /> },
       { path: '/promotions/:id/members', element: <PromotionMembers /> },
       { path: '/discounts', element: <Navigate to="/promotions/discounts" replace /> },
@@ -255,11 +259,11 @@ const router = createHashRouter([
          Writing). */
       { path: '/content/posts/:id/advanced', element: <PostEditorAdvanced /> },
       { path: '/content/featured', element: <Featured /> },
-      { path: '/content/banners', element: <Banners /> },
-      { path: '/content/audiences', element: <Audiences /> },
+      { path: '/content/banners', element: <Navigate to="/promotions/banners" replace /> },
+      { path: '/content/audiences', element: <Navigate to="/promotions/audiences" replace /> },
 
       /* ── marketing, emails ───────────────────────────────────────────── */
-      { path: '/marketing', element: <Marketing /> },
+      { path: '/marketing', element: <Navigate to="/promotions/points" replace /> },
       { path: '/emails', element: <Navigate to="/emails/broadcasts" replace /> },
       { path: '/emails/broadcasts', element: <EmailBroadcasts /> },
       { path: '/emails/templates', element: <EmailTemplates /> },
@@ -278,6 +282,7 @@ const router = createHashRouter([
       { path: '/settings/team', element: <SettingsTeam /> },
       { path: '/settings/writing', element: <SettingsWriting /> },
       { path: '/settings/mystery-box', element: <SettingsMysteryBox /> },
+      { path: '/settings/prints', element: <SettingsPrints /> },
 
       /* A typo lands on Home rather than on a blank. `replace`, so Back does
          not return to the URL that matched nothing. */

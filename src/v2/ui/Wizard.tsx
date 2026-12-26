@@ -106,6 +106,7 @@ export function useAdvanced(initial = false) {
 
 export function Advanced({
   id,
+  title = 'Advanced',
   sub,
   open,
   onToggle,
@@ -113,6 +114,7 @@ export function Advanced({
 }: {
   /** Must match the panel's own `id` for `aria-controls`. */
   id: string;
+  title?: string;
   /** What is behind the panel, in one line — the sentence that tells an owner they
    *  do or do not need to open it. Never "More options". */
   sub: ReactNode;
@@ -130,7 +132,7 @@ export function Advanced({
         onClick={onToggle}
       >
         <span>
-          <span className="card__title">Advanced</span>
+          <span className="card__title">{title}</span>
           <span className="wz__disclosure-sub">{sub}</span>
         </span>
         <ChevronDown aria-hidden="true" className={open ? 'wz__chev is-open' : 'wz__chev'} />

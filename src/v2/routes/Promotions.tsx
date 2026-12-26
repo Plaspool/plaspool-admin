@@ -7,14 +7,16 @@ import {
   Megaphone,
   Pause,
   Play,
-  Sprout,
   TicketPercent,
   Users,
 } from 'lucide-react';
 import { patchPolicy, promotionsApi, type Promotion, type PromotionStatus } from '../data/promotions';
 import { serverWords } from '../../data/errors';
 import { useAsync } from '../lib/useAsync';
-import { money, shortDate } from '../lib/format';
+import { marketingApi } from '../../data/api-marketing';
+import { discountsApi } from '../data/discounts';
+import { audienceWords, dateWords, discountWords, promotionState, type PromotionTab } from '../data/promotion-words';
+import { Modal } from '../ui/Modal';
 import { AnalyticsBar, AnalyticsMenuItem, PageHeader, useAnalyticsBar, type Metric } from '../ui/Page';
 import { Badge, Banner, Button, EmptyState } from '../ui/primitives';
 import { CouponArt } from '../ui/illustrations';
@@ -46,50 +48,16 @@ import { useToast } from '../ui/Toast';
  * land there; affiliate joins mostly do not, because joining is instant.
  */
 
-type Tab = 'all' | 'live' | 'scheduled' | 'paused' | 'draft' | 'archived';
+type Tab = 'all' | PromotionTab;
 
 const TABS: { value: Tab; label: string }[] = [
   { value: 'all', label: 'All' },
-  { value: 'live', label: 'Live now' },
+  { value: 'live', label: 'Live' },
   { value: 'scheduled', label: 'Scheduled' },
   { value: 'draft', label: 'Drafts' },
   { value: 'paused', label: 'Paused' },
   { value: 'archived', label: 'Archived' },
 ];
-
-/** The stored `status` and the clock are two facts and the row has to read both: an
- *  `active` programme whose window opens next week is not paying anybody out yet. */
-function derive(p: Promotion, now: number): { label: string; tone: 'ok' | 'warn' | 'critical' | 'neutral' | 'info'; tab: Tab } {
-  if (p.status === 'archived') return { label: 'Archived', tone: 'neutral', tab: 'archived' };
-  if (p.status === 'draft') return { label: 'Draft', tone: 'neutral', tab: 'draft' };
-  if (p.status === 'paused') return { label: 'Paused', tone: 'warn', tab: 'paused' };
-  if (p.endsAt !== null && p.endsAt < now) return { label: 'Ended', tone: 'critical', tab: 'archived' };
-  if (p.startsAt !== null && p.startsAt > now) return { label: 'Scheduled', tone: 'info', tab: 'scheduled' };
-  return { label: 'Live', tone: 'ok', tab: 'live' };
-}
-
-/** What a member's order gets, in the fewest words that stay true for all three arms. */
-function offerLine(p: Promotion): string {
-  if (p.offerCode === null) return p.discountCodeId === null ? 'No discount' : 'Attached code';
-  return `${p.offerCode} applied automatically`;
-}
-
-function rewardLine(p: Promotion): string {
-  if (p.rewardType === 'none') return 'Nothing earned';
-  const what =
-    p.rewardMode === 'percent_of_base'
-      ? `${((p.rewardBps ?? 0) / 100).toFixed((p.rewardBps ?? 0) % 100 === 0 ? 0 : 2)}% of goods`
-      : p.rewardType === 'points'
-        ? `${p.rewardPoints ?? 0} points`
-        : money(p.rewardMinor ?? 0, p.rewardCurrency ?? 'NGN');
-  const when =
-    p.rewardTrigger === 'at_capture'
-      ? 'when paid'
-      : p.rewardTrigger === 'at_fulfillment_plus_days'
-        ? `${p.rewardDelayDays ?? 0}d after delivery`
-        : 'when delivered';
-  return `${what} ${p.rewardType === 'cash' ? 'cash' : 'in points'}, ${when}`;
-}
 
 const PURPOSE_ICON = {
   educator: <GraduationCap aria-hidden="true" />,
@@ -104,15 +72,18 @@ export default function Promotions() {
   const [tab, setTab] = useState<Tab>('all');
   const [search, setSearch] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [archiving, setArchiving] = useState<Promotion | null>(null);
 
   const { data, error, loading, reload } = useAsync((signal) => promotionsApi.list(signal), []);
+  const { data: discounts } = useAsync((signal) => discountsApi.list(signal), []);
+  const { data: audiences } = useAsync((signal) => marketingApi.listAudiences(signal), []);
   const all = data ?? [];
   const now = Date.now();
 
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
     return all.filter((p) => {
-      if (tab !== 'all' && derive(p, now).tab !== tab) return false;
+      if (tab !== 'all' && promotionState(p, now).tab !== tab) return false;
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
@@ -127,11 +98,11 @@ export default function Promotions() {
     const members = all.reduce((n, p) => n + p.memberCount, 0);
     const pending = all.reduce((n, p) => n + p.pendingCount, 0);
     return [
-      { label: 'Programmes', value: String(all.length) },
-      { label: 'Live now', value: String(all.filter((p) => derive(p, now).tab === 'live').length) },
+      { label: 'Promotions', value: String(all.length) },
+      { label: 'Live now', value: String(all.filter((p) => promotionState(p, now).tab === 'live').length) },
       { label: 'Members', value: String(members) },
-      { label: 'Awaiting review', value: String(pending) },
-      { label: 'Paying rewards', value: String(all.filter((p) => p.rewardType !== 'none').length) },
+      { label: 'Waiting for you', value: String(pending) },
+      { label: 'With a reward', value: String(all.filter((p) => p.rewardType !== 'none').length) },
     ];
   }, [all, now]);
 
@@ -151,30 +122,26 @@ export default function Promotions() {
       reload();
     } catch (cause) {
       toast.show(
-        serverWords(cause, 'Could not change that programme'),
+        serverWords(cause, 'Could not change that promotion'),
         'critical',
       );
     } finally {
       setBusyId(null);
+      setArchiving(null);
     }
   }
 
   const columns: Column<Promotion>[] = [
     {
       key: 'name',
-      header: 'Programme',
+      header: 'Promotion',
       primary: true,
       render: (p) => (
         <IdCell
           thumb={PURPOSE_ICON[p.purpose]}
           title={p.name}
           href={`/promotions/${p.id}`}
-          meta={
-            <>
-              <span className="mono">{p.key}</span>
-              {p.description ? ` · ${p.description}` : ''}
-            </>
-          }
+          meta={p.description ?? undefined}
         />
       ),
     },
@@ -184,35 +151,28 @@ export default function Promotions() {
       header: 'Status',
       tight: true,
       render: (p) => {
-        const s = derive(p, now);
+        const s = promotionState(p, now);
         return <Badge tone={s.tone}>{s.label}</Badge>;
       },
     },
     {
       key: 'offer',
-      header: 'Buyer offer',
-      render: (p) => <span className="mono">{offerLine(p)}</span>,
+      header: 'Discount',
+      mobile: 'keep',
+      render: (p) => {
+        const code = (discounts ?? []).find((x) => x.id === p.discountCodeId);
+        return <strong>{code ? discountWords(code) : p.discountCodeId ? (p.offerCode ?? 'Discount') : 'None'}</strong>;
+      },
     },
-    { key: 'reward', header: 'Member reward', render: (p) => <strong>{rewardLine(p)}</strong> },
     {
-      key: 'join',
-      header: 'Joining',
-      tight: true,
-      render: (p) => (
-        <span className="muted">
-          {p.joinMode === 'auto'
-            ? 'Instant'
-            : p.joinMode === 'apply'
-              ? `Applies${p.evidenceFields.length ? ` · ${p.evidenceFields.length} question${p.evidenceFields.length === 1 ? '' : 's'}` : ''}`
-              : 'Staff only'}
-        </span>
-      ),
+      key: 'who',
+      header: 'Who gets it',
+      render: (p) => <span className="muted">{audienceWords(p.audienceId, p.joinMode, audiences ?? [])}</span>,
     },
     {
       key: 'members',
       header: 'Members',
       numeric: true,
-      mobile: 'keep',
       render: (p) => (
         <span className="num">
           {p.memberCount}
@@ -227,12 +187,8 @@ export default function Promotions() {
     },
     {
       key: 'window',
-      header: 'Runs',
-      render: (p) => (
-        <span className="muted">
-          {p.startsAt ? shortDate(p.startsAt) : 'Now'} → {p.endsAt ? shortDate(p.endsAt) : 'No end'}
-        </span>
-      ),
+      header: 'Dates',
+      render: (p) => <span className="muted">{dateWords(p.startsAt, p.endsAt)}</span>,
     },
     {
       key: 'actions',
@@ -250,11 +206,8 @@ export default function Promotions() {
                   navigate(`/promotions/${p.id}`);
                 }}
               >
-                Open programme
+                Open
               </MenuItem>
-              {/* The queue is the reason a `staff`-less programme needs an admin, so the
-                  number in the Members column is also a way in — one click, not "open the
-                  programme, then find the tab". */}
               {p.memberCount + p.pendingCount > 0 ? (
                 <MenuItem
                   icon={<Users />}
@@ -263,7 +216,7 @@ export default function Promotions() {
                     navigate(`/promotions/${p.id}/members`);
                   }}
                 >
-                  {p.pendingCount > 0 ? `Review applications (${p.pendingCount})` : 'See the member list'}
+                  {p.pendingCount > 0 ? `Review requests (${p.pendingCount})` : 'See members'}
                 </MenuItem>
               ) : null}
               {p.status === 'active' ? (
@@ -274,7 +227,7 @@ export default function Promotions() {
                     void setStatus(p, 'paused');
                   }}
                 >
-                  Pause programme
+                  Pause
                 </MenuItem>
               ) : p.status === 'paused' ? (
                 <MenuItem
@@ -284,7 +237,7 @@ export default function Promotions() {
                     void setStatus(p, 'active');
                   }}
                 >
-                  Resume programme
+                  Turn back on
                 </MenuItem>
               ) : null}
               {p.status !== 'archived' ? (
@@ -293,10 +246,10 @@ export default function Promotions() {
                   icon={<Archive />}
                   onSelect={() => {
                     close();
-                    void setStatus(p, 'archived');
+                    setArchiving(p);
                   }}
                 >
-                  Archive programme
+                  Archive
                 </MenuItem>
               ) : null}
             </>
@@ -311,9 +264,9 @@ export default function Promotions() {
   return (
     <div className="page">
       <PageHeader
-        icon={<Sprout />}
+        icon={<Megaphone />}
         title="Promotions"
-        subtitle="Offers, members and rewards — educator and affiliate programmes, plus anything else that pays a named list."
+        subtitle="Discounts that apply by themselves at checkout."
         actions={
           <Button tone="primary" size="lg" onClick={() => navigate('/promotions/new')}>
             New promotion
@@ -331,9 +284,8 @@ export default function Promotions() {
       ) : null}
 
       {pending > 0 ? (
-        <Banner tone="info" title={`${pending} application${pending === 1 ? '' : 's'} waiting`}>
-          Someone wants to join a programme and needs a decision. Open the row to review the
-          evidence they gave.
+        <Banner tone="info" title={`${pending} ${pending === 1 ? 'person is' : 'people are'} waiting to join`}>
+          Open the promotion to say yes or no.
         </Banner>
       ) : null}
 
@@ -345,13 +297,13 @@ export default function Promotions() {
         hrefFor={(p) => `/promotions/${p.id}`}
         loading={loading}
         tabs={{ value: tab, tabs: TABS, onChange: setTab }}
-        search={{ value: search, placeholder: 'Search names, keys and codes', onChange: setSearch }}
+        search={{ value: search, placeholder: 'Search promotions', onChange: setSearch }}
         empty={
           all.length === 0 ? (
             <EmptyState
               art={<CouponArt />}
               title="No promotions yet"
-              body="A promotion gives a defined group of people a discount they never have to type, and optionally pays the person who brought them. Start from the educator or affiliate template and change the numbers."
+              body="Give a group of people a discount without a code to type."
               actions={
                 <Button tone="primary" onClick={() => navigate('/promotions/new')}>
                   New promotion
@@ -361,7 +313,7 @@ export default function Promotions() {
           ) : (
             <EmptyState
               icon={<Users />}
-              title="No programmes match that filter"
+              title="No promotions match"
               body="Try another tab or clear the search."
               actions={
                 <Button
@@ -377,6 +329,29 @@ export default function Promotions() {
           )
         }
       />
+
+      {archiving ? (
+        <Modal
+          title={`Archive “${archiving.name}”?`}
+          onClose={() => setArchiving(null)}
+          footer={
+            <>
+              <Button onClick={() => setArchiving(null)}>Keep it</Button>
+              <Button
+                tone="critical"
+                busy={busyId === archiving.id}
+                onClick={() => void setStatus(archiving, 'archived')}
+              >
+                Archive
+              </Button>
+            </>
+          }
+        >
+          <p className="po__line">
+            This ends the promotion for good and can’t be undone. To stop for a while, use Pause.
+          </p>
+        </Modal>
+      ) : null}
     </div>
   );
 }
