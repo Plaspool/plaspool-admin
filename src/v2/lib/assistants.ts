@@ -71,3 +71,15 @@ export function assistantApps(name: string, url: string): AssistantApp[] {
     },
   ];
 }
+
+/** Matches the name an app registers with, such as "Claude Code (plaspool)". */
+export function assistantIdFor(clientName: string): string {
+  const name = clientName.toLowerCase();
+  if (name.includes('claude code')) return 'claude-code';
+  if (name.includes('claude')) return 'claude';
+  if (name.includes('codex')) return 'codex';
+  if (name.includes('chatgpt') || name.includes('openai')) return 'chatgpt';
+  if (name.includes('cursor')) return 'cursor';
+  if (name.includes('visual studio code') || name.includes('vs code')) return 'vscode';
+  return 'other';
+}

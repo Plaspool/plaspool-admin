@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react';
 import { Check, Copy, ExternalLink, Plus } from 'lucide-react';
 import { apiFetch } from '../../data/api';
-import { assistantApps, type AssistantApp } from '../lib/assistants';
+import { assistantApps, assistantIdFor, type AssistantApp } from '../lib/assistants';
 import { shortDate } from '../lib/format';
 import { useAsync } from '../lib/useAsync';
 import { Card } from '../ui/Card';
@@ -78,6 +78,7 @@ function Connections() {
       ) : (
         list.map((connection) => (
           <div key={connection.clientId} className="mcp__conn">
+            <img src={`/assistants/${assistantIdFor(connection.name)}.svg`} alt="" width={24} height={24} />
             <div>
               <div className="pick__title">{connection.name}</div>
               <div className="muted">Connected {shortDate(connection.connectedAt)}</div>
@@ -139,6 +140,7 @@ export default function SettingsAssistant() {
         backLabel="Settings"
         subtitle="Ask about orders and stock from the assistant you already use. You approve anything that moves money."
       />
+      <Connections />
       <Card>
         <div className="mcp__apps">
           {apps.map((a) => (
@@ -150,7 +152,6 @@ export default function SettingsAssistant() {
           ))}
         </div>
       </Card>
-      <Connections />
       {app ? <SetupModal app={app} onClose={close} /> : null}
     </div>
   );
