@@ -6,6 +6,10 @@ import { currentDb } from '../../app-env';
 import { foldEmail } from '../ledger/repo';
 import { NO_POINTS_CUSTOMER } from '../ledger/customer';
 import { applyForGrant, getPromotionByKey, listGrantsForEmail, listJoinablePromotions } from './repo';
+import { mailStaffAboutApplication } from './staff-mail';
+import { execCtx } from '../../shop/prints/routes';
+import { resendMailer } from '../../mail/resend';
+import type { Mailer } from '../../mail/port';
 import type { Context, MiddlewareHandler } from 'hono';
 import type { AppEnv } from '../../app-env';
 import type { EvidenceField, Promotion, PromotionGrant } from './repo';
@@ -93,6 +97,7 @@ function grantCard(grant: PromotionGrant) {
 export interface CustomerPromotionDeps {
   customer?: (c: Context<AppEnv>) => Promise<{ id: string; email: string | null } | null>;
   cors?: MiddlewareHandler<AppEnv>;
+  mailer?: Mailer;
 }
 
 export function createCustomerPromotionRoutes(
@@ -147,6 +152,10 @@ export function createCustomerPromotionRoutes(
       },
       { actorId: customer.id, now: Date.now() },
     );
+    if (grant.status === 'pending') {
+      const mail = mailStaffAboutApplication(db, deps.mailer ?? resendMailer(), promotion, grant);
+      execCtx(c)?.waitUntil(mail);
+    }
     return c.json({ grant }, 201);
   });
 

@@ -326,7 +326,7 @@ export function marketingApp(deps: MarketingAppDeps = {}): Hono<AppEnv> {
    */
   marketing.route(
     '/',
-    createCustomerPromotionRoutes({ customer: deps.customer, cors: deps.cors }),
+    createCustomerPromotionRoutes({ customer: deps.customer, cors: deps.cors, mailer: deps.mailer }),
   );
 
   /*

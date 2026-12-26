@@ -305,7 +305,7 @@ export default function SettingsNotifications() {
             label="Other addresses"
             value={draft.orderRecipients}
             onChange={(next) => edit({ orderRecipients: next })}
-            hint="A shared inbox or a warehouse address. One per entry."
+            hint="A shared inbox or a warehouse address. One per entry. They also hear about 3D print requests and people applying to join a promotion."
             placeholder="orders@plaspool.com"
           />
           {problem ? <span className="field__error">{problem}</span> : null}
