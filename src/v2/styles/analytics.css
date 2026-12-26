@@ -40,3 +40,14 @@ a.bars__row:hover .bars__name { text-decoration: underline; }
 @media (max-width: 34rem) {
   .an__filters { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2) var(--s3); }
 }
+
+.tfilter__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s4);
+  padding-left: var(--s1);
+  font-weight: var(--w-bold);
+  color: var(--ink-strong);
+}
+.tfilter__title .tsel__show { font-weight: 400; color: var(--ink); }

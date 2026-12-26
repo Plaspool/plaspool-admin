@@ -162,9 +162,9 @@ export default function AnalyticsDiscounts() {
               {waiting || !option ? <ChartSkeleton /> : <EChart option={option} height="17rem" ariaLabel="Discounts given per day, in naira." />}
             </Card>
           </div>
-          <h2 className="card__title">Discounts used</h2>
           <DataTable
             caption="Discounts used"
+            title="Discounts used"
             columns={used}
             rows={disc?.discounts ?? []}
             rowKey={(d) => d.key}
@@ -181,17 +181,16 @@ export default function AnalyticsDiscounts() {
           />
           {disc?.products.length ? (
             <>
-              <h2 className="card__title">Items sold at a discount</h2>
               <DataTable
                 caption="Items sold at a discount"
+                title="Items sold at a discount"
                 columns={items}
                 rows={disc.products}
                 rowKey={(r) => r.variantId}
                 hrefFor={(r) => `/analytics/products/${encodeURIComponent(r.variantId)}${state.search}`}
                 empty={null}
               />
-              <h2 className="card__title">Latest sales</h2>
-              <SalesTable rows={sales?.sales ?? []} loading={waiting} showItem />
+              <SalesTable title="Latest sales" rows={sales?.sales ?? []} loading={waiting} showItem />
             </>
           ) : null}
         </>

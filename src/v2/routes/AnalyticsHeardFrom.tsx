@@ -58,7 +58,7 @@ function Survey({ initial }: { initial: SurveySettings }) {
           onChange={(enabled) => void save({ enabled }, enabled ? 'Switched on' : 'Switched off')}
         />
         <p className="an__note">
-          One tap, shown after paying and on the orders page. Each email is asked until it answers once.
+          A one-tap pop-up right after paying, and a small card on the orders page. Each email answers once.
           {mayEdit ? '' : ' Only the owner or a developer can change this.'}
         </p>
       </Card>
@@ -165,6 +165,7 @@ export default function AnalyticsHeardFrom() {
           <Survey initial={data.settings} />
           <DataTable
             caption="Latest answers"
+            title="Latest answers"
             columns={columns}
             rows={data.latest}
             rowKey={(r) => `${r.answeredAt}-${r.email ?? r.answer}`}

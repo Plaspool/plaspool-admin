@@ -108,10 +108,15 @@ export default function AnalyticsProduct() {
               )}
             </Card>
           </div>
-          <Card title="Sales">
-            <Toggle label="Only show sales with a discount" checked={discountedOnly} onChange={setDiscountedOnly} />
-          </Card>
-          <SalesTable rows={sales.data?.sales ?? []} loading={sales.loading} />
+          <SalesTable
+            title={
+              <>
+                Sales
+                <Toggle label="Discounted only" checked={discountedOnly} onChange={setDiscountedOnly} />
+              </>
+            }
+            rows={sales.data?.sales ?? []} loading={sales.loading}
+          />
         </>
       )}
     </div>

@@ -125,7 +125,7 @@ export default function Analytics() {
 
   return (
     <div className="page">
-      <PageHeader icon={<BarChart3 />} title="Analytics" subtitle={`Paid orders from ${periodWords(filter.days)}.`} />
+      <PageHeader icon={<BarChart3 />} title="Analytics" subtitle={`Paid orders from ${periodWords(filter.days)}. Profit is after discounts.`} />
       <AnalyticsFilters state={state} data={data} />
 
       {error ? (
@@ -142,7 +142,7 @@ export default function Analytics() {
               {
                 label: 'Profit',
                 value: profit?.known ? (profit.profit < 0 ? minus(profit.profit) : naira(profit.profit)) : '—',
-                hint: profit?.known ? `${profit.margin} margin, after discounts` : 'Add cost prices to see this',
+                hint: profit?.known ? `${profit.margin} margin` : 'Add cost prices to see this',
                 now: profit?.known ? profit.profit : undefined,
                 before: was?.costed ? was.profit : null,
               },
