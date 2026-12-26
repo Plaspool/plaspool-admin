@@ -815,14 +815,14 @@
   }
 
   .modal {
+    /* The base `margin: auto` beats the scrim's `end` alignment, so the sheet
+       floats mid-screen unless the bottom margin is given up here. */
+    margin: auto 0 0;
     max-width: none;
     max-height: calc(100dvh - var(--topbar-h));
     border-radius: var(--r-lg) var(--r-lg) 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
     animation: v2-sheet 260ms var(--ease-out);
-  }
-
-  .modal__foot {
-    padding-bottom: max(var(--s5), env(safe-area-inset-bottom));
   }
 
   /* Two keys, evenly split — thumb-sized halves rather than a right-aligned
@@ -864,6 +864,11 @@
 .pick__icon > svg {
   width: 20px;
   height: 20px;
+  display: block;
+}
+
+.pick__title,
+.pick__body {
   display: block;
 }
 
