@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
-import { CircleAlert, CornerDownRight, LogOut, Menu as MenuIcon, Search } from 'lucide-react';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { CircleAlert, CornerDownRight, LogOut, Menu as MenuIcon, Search, Sparkles } from 'lucide-react';
 import { NAV, NAV_FOOT, type NavEntry } from './nav';
 import { Menu, MenuItem, MenuSeparator } from '../ui/Menu';
 import { adoptUser, getSession, logout } from '../../data/session';
@@ -167,6 +167,7 @@ function HandoverPrompt() {
 }
 
 export function Shell({ storeName, userName }: { storeName: string; userName: string }) {
+  const navigate = useNavigate();
   const { pathname } = useLocation();
   /* The era the screens below are drawn from. Read here so the outlet can be
      keyed on it — see the `key` on `<Outlet>` — while `EraSwitch` holds the same
@@ -300,6 +301,15 @@ export function Shell({ storeName, userName }: { storeName: string; userName: st
                   <strong style={{ color: 'var(--ink)', fontWeight: 'var(--w-semi)' }}>{userName}</strong>
                 </div>
                 <MenuSeparator />
+                <MenuItem
+                  icon={<Sparkles aria-hidden="true" />}
+                  onSelect={() => {
+                    close();
+                    navigate('/settings/assistant');
+                  }}
+                >
+                  Connect an AI assistant
+                </MenuItem>
                 <MenuItem
                   icon={<LogOut aria-hidden="true" />}
                   onSelect={() => {
