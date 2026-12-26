@@ -70,7 +70,7 @@ export function EChart({
   }, []);
 
   useEffect(() => {
-    chart.current?.setOption(option);
+    chart.current?.setOption(option, { replaceMerge: ['series', 'dataZoom'] });
   }, [option]);
 
   useEffect(() => {

@@ -44,6 +44,8 @@ export const ANALYTICS_UNCATEGORISED = '__uncategorised__';
 export interface AnalyticsMoney {
   /** Item prices only — the order subtotals, after bulk discounts. */
   sales: number;
+  /** Extras charged beside the items. */
+  addOns?: number;
   /** Codes and points, zero or negative. */
   discounts: number;
   delivery: number;
@@ -89,54 +91,89 @@ export interface AnalyticsStatusRow {
   count: number;
 }
 
-export interface AnalyticsProductRow {
-  variantId: string;
-  sku: string;
-  title: string;
+/** Profit is `costedGross - costedDiscount - cost`: only units with a known cost. */
+export interface SoldFigures {
   units: number;
-  /** GROSS line revenue, minor units — refunds are order-level and cannot be
-   *  pinned to a line honestly, so they are netted in `totals`, not here. */
+  /** Item prices before any discount. */
   gross: number;
-  /** The part of `units`/`gross` with a known cost, and what those units cost
-   *  us. Cost is frozen on each order line at sale time (migration 1300);
-   *  older lines use the variant's cost today, counted in `estimatedUnits`.
-   *  Optional: a server older than this change does not send them. */
-  costedUnits?: number;
-  costedGross?: number;
-  cost?: number;
-  estimatedUnits?: number;
-}
-
-/** Item sales against what those items cost, over the whole window. */
-export interface AnalyticsProfit {
-  sales: number;
-  costedSales: number;
-  cost: number;
-  /** costedSales - cost. */
-  profit: number;
-  units: number;
+  /** What came off, positive. */
+  discount: number;
   costedUnits: number;
+  costedGross: number;
+  costedDiscount: number;
+  cost: number;
   estimatedUnits: number;
 }
 
-/**
- * Item sales by the category the product belonged to when it sold (migration
- * 1380). `key` is the lowercased name and null for uncategorised. The cost
- * fields follow `AnalyticsProductRow`: an older line has no frozen cost and
- * uses the variant's today, counted in `estimatedUnits`, and an older line has
- * no frozen category either — `fallbackUnits` counts the units being reported
- * under the product's category TODAY.
- */
-export interface AnalyticsCategoryRow {
+export interface AnalyticsProductRow extends SoldFigures {
+  variantId: string;
+  sku: string;
+  title: string;
+}
+
+export interface AnalyticsCategoryRow extends SoldFigures {
   key: string | null;
   name: string | null;
-  units: number;
+  fallbackUnits: number;
+}
+
+export type DiscountSide = SoldFigures & { orders: number };
+
+export interface AnalyticsFilter {
+  days: AnalyticsDays;
+  category?: string;
+  product?: string;
+  source?: string;
+  /** `with`, `without`, `points`, `other` or `code:<CODE>`. */
+  discount?: string;
+}
+
+export interface DiscountRow extends DiscountSide {
+  key: string;
+  name: string;
+  code: string | null;
+  kind: 'percent' | 'fixed_amount' | 'free_shipping' | null;
+  percentBps: number | null;
+  customers: number;
+  given: number;
+  deliveryWaived: number;
+  lastUsedAt: number;
+}
+
+export interface DiscountAnalytics {
+  generatedAt: number;
+  days: number;
+  discounts: DiscountRow[];
+  products: AnalyticsProductRow[];
+  byDay: { day: string; discount: number; orders: number }[];
+}
+
+export interface SaleRow {
+  id: string;
+  orderId: string;
+  orderNumber: string;
+  title: string;
+  paidAt: number;
+  qty: number;
   gross: number;
-  costedUnits?: number;
-  costedGross?: number;
-  cost?: number;
-  estimatedUnits?: number;
-  fallbackUnits?: number;
+  discount: number;
+  discountNames: string[];
+  profit: number | null;
+}
+
+export interface SurveySettings {
+  enabled: boolean;
+  question: string;
+  options: string[];
+  revision: number;
+}
+
+export interface HeardFrom {
+  settings: SurveySettings;
+  paid: number;
+  answered: number;
+  sources: { answer: string; people: number; orders: number; spent: number; returned: number }[];
+  latest: { email: string | null; answer: string; detail: string | null; answeredAt: number }[];
 }
 
 export interface ShopAnalytics {
@@ -155,8 +192,19 @@ export interface ShopAnalytics {
     /** `sales` over orders, minor units, 0 when there were none. */
     averageOrder: number;
   };
-  /** Absent from a server older than this change — read it defensively. */
-  profit?: AnalyticsProfit;
+  profit: SoldFigures;
+  /** The same length of time just before; null when it starts before the era. */
+  previous: {
+    sales: number;
+    orders: number;
+    averageOrder: number;
+    items: number;
+    discount: number;
+    profit: number;
+    costed: boolean;
+  } | null;
+  discountSplit: { with: DiscountSide; without: DiscountSide };
+  discountOptions: { key: string; name: string; orders: number }[];
   revenueByDay: AnalyticsDay[];
   ordersByStatus: AnalyticsStatusRow[];
   /** The storefront against sales recorded by hand. Adds up to `totals`. */
@@ -165,8 +213,7 @@ export interface ShopAnalytics {
   manualByMethod: AnalyticsBreakdownRow[];
   /** Every seller in the window, best first, capped at 200 server-side. */
   topProducts: AnalyticsProductRow[];
-  /** Absent from a server older than this change — read it defensively. */
-  byCategory?: AnalyticsCategoryRow[];
+  byCategory: AnalyticsCategoryRow[];
 }
 
 /**
@@ -177,28 +224,25 @@ export interface ShopAnalytics {
  */
 export const ANALYTICS_CURRENCY = 'NGN';
 
+const query = (f: AnalyticsFilter) => ({
+  days: String(f.days),
+  category: f.category || undefined,
+  product: f.product || undefined,
+  source: f.source || undefined,
+  discount: f.discount || undefined,
+});
+
 export const analyticsApi = {
-  /**
-   * `GET /api/shop/admin/analytics`. At the server's own default the `days`
-   * param is OMITTED, not echoed — the wire carries only what differs from
-   * the default, so the route's answer is its default and never a client's
-   * copy of it. `category` follows the same rule: the whole-store choice
-   * (`ANALYTICS_ALL`) sends nothing, a chosen key (or the Uncategorised
-   * sentinel) scopes every order figure by allocation server-side.
-   */
-  async get(
-    days: AnalyticsDays,
-    category?: string | null,
-    signal?: AbortSignal,
-  ): Promise<ShopAnalytics> {
-    return apiFetch<ShopAnalytics>(`${BASE}/analytics`, {
-      query: {
-        days: days === ANALYTICS_DEFAULT_DAYS ? undefined : String(days),
-        category: category && category !== ANALYTICS_ALL ? category : undefined,
-      },
-      signal,
-    });
-  },
+  get: (f: AnalyticsFilter, signal?: AbortSignal) =>
+    apiFetch<ShopAnalytics>(`${BASE}/analytics`, { query: query(f), signal }),
+  discounts: (f: AnalyticsFilter, signal?: AbortSignal) =>
+    apiFetch<DiscountAnalytics>(`${BASE}/analytics/discounts`, { query: query(f), signal }),
+  sales: (f: AnalyticsFilter, signal?: AbortSignal) =>
+    apiFetch<{ sales: SaleRow[] }>(`${BASE}/analytics/sales`, { query: query(f), signal }),
+  heardFrom: (days: AnalyticsDays, signal?: AbortSignal) =>
+    apiFetch<HeardFrom>(`${BASE}/analytics/heard-from`, { query: { days: String(days) }, signal }),
+  saveSurvey: (settings: SurveySettings) =>
+    apiFetch<{ settings: SurveySettings }>(`${BASE}/analytics/heard-from/settings`, { method: 'PUT', body: settings }),
 };
 
 export type AnalyticsApi = typeof analyticsApi;

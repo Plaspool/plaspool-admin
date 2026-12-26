@@ -98,6 +98,8 @@ export interface Order {
   refundedTotal: number;
   /** Delivery a code waived, POSITIVE, frozen. 0 for every order no code waived. */
   shippingWaived: number;
+  discountCode: string | null;
+  redemptionPoints: number | null;
   status: OrderStatus;
   shippingAddress: Record<string, unknown>;
   billingAddress: Record<string, unknown>;
@@ -215,6 +217,8 @@ const ORDER_COLUMNS = [
   'add_on_total',
   'refunded_total',
   'shipping_waived',
+  'discount_code',
+  'redemption_points',
   'status',
   'shipping_address',
   'billing_address',
@@ -248,6 +252,8 @@ function rowToOrder(row: Record<string, unknown>): Order {
     addOnTotal: Number(row.add_on_total),
     refundedTotal: Number(row.refunded_total),
     shippingWaived: Number(row.shipping_waived),
+    discountCode: row.discount_code == null ? null : String(row.discount_code),
+    redemptionPoints: row.redemption_points == null ? null : Number(row.redemption_points),
     status: row.status as OrderStatus,
     shippingAddress: row.shipping_address as Record<string, unknown>,
     billingAddress: row.billing_address as Record<string, unknown>,

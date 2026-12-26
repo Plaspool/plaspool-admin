@@ -703,10 +703,12 @@ export function Radio({
 export function Toggle({
   label,
   checked,
+  disabled,
   onChange,
 }: {
   label: ReactNode;
   checked: boolean;
+  disabled?: boolean;
   onChange: (next: boolean) => void;
 }) {
   return (
@@ -716,6 +718,7 @@ export function Toggle({
         role="switch"
         className="switch"
         checked={checked}
+        disabled={disabled}
         onChange={(e) => onChange(e.target.checked)}
       />
       <span>{label}</span>
