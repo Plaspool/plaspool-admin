@@ -11,6 +11,7 @@ import { AlertsBell } from './Alerts';
 import { EraSwitch } from './EraSwitch';
 import { InstallButton } from './InstallButton';
 import { Palette } from './Palette';
+import { Spotlight } from './Spotlight';
 import { useSettings } from '../../data/settings';
 
 /**
@@ -375,6 +376,7 @@ export function Shell({ storeName, userName }: { storeName: string; userName: st
         </main>
       </div>
 
+      <Spotlight />
       <Palette open={searchOpen} onClose={() => setSearchOpen(false)} />
     </div>
   );

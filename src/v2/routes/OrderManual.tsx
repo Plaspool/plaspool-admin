@@ -483,7 +483,7 @@ function ManualOrderForm({
             <Button size="lg" onClick={() => navigate(backTo)}>
               Discard
             </Button>
-            <Button tone="primary" size="lg" busy={saving} onClick={() => void save()}>
+            <Button tone="primary" size="lg" data-spotlight="manual-order-save" busy={saving} onClick={() => void save()}>
               Save
             </Button>
           </>
@@ -505,7 +505,7 @@ function ManualOrderForm({
         </Banner>
       ) : null}
 
-      <div className="form2">
+      <div className="form2" data-spotlight="manual-order">
         <div className="form2__main">
           {/* ── what was sold ─────────────────────────────────────────── */}
           <Card title="What was sold">

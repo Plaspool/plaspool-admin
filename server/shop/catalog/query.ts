@@ -1,3 +1,4 @@
+import { CUSTOM_PRINT_PRODUCT_ID } from './custom-print';
 import { sql, type SQL } from 'drizzle-orm';
 import type { Db } from '../../db/client';
 import { toEpochMsOrNull } from '../../db/client';
@@ -236,6 +237,7 @@ function filters(q: ProductListQuery): SQL[] {
      */
     where.push(sql`p.deleted_at IS NULL`);
     where.push(sql`p.status = 'active'`);
+    where.push(sql`p.id <> ${CUSTOM_PRINT_PRODUCT_ID}`);
   }
 
   // `categoryFilter` owns the rule now, because the inventory list has to fold

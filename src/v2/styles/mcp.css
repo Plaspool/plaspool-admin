@@ -1,0 +1,60 @@
+.spot {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  pointer-events: none;
+}
+.spot__hole {
+  position: absolute;
+  border-radius: var(--r-lg);
+  box-shadow: 0 0 0 2px var(--accent), 0 0 0 200vmax rgb(26 26 26 / 0.45);
+}
+.spot__card {
+  position: absolute;
+  display: grid;
+  gap: var(--s2);
+  padding: var(--s4);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+  pointer-events: auto;
+}
+.spot__count {
+  color: var(--ink-sub);
+  font-size: var(--t-sm);
+}
+.spot__title {
+  font-size: var(--t-xl);
+  font-weight: var(--w-semi);
+}
+.spot__body {
+  overflow-wrap: anywhere;
+}
+.spot__value {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  padding: var(--s2) var(--s3);
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-md);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.spot__value svg {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+}
+.spot__foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s2);
+}
+.spot__foot > :first-child {
+  margin-right: auto;
+}
