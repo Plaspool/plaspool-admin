@@ -139,22 +139,18 @@
 
 /* --------------------------------------------------------------- sheet
 
-   A dialog that rises from the bottom edge on a phone, opted into per call
-   site (`<Dialog sheet />`). It exists for the dialogs an operator opens with
-   one hand while holding something else — scheduling a pickup, counting a
-   quantity — where a centred panel puts the fields under the thumb and the
-   buttons out of reach.
+   Every dialog rises from the bottom edge on a phone, like `.modal` does.
 
-   ONLY BELOW 640px. Above it the class is inert and the dialog is the centred
+   ONLY BELOW 640px. Above it the dialog is the centred
    panel it has always been, because a sheet on a desktop is just a panel that
    has wandered to the bottom of the screen. Nothing here is a second dialog:
    same element, same native focus trap, same top layer — the panel is being
    told where to sit and how to arrive. */
 @media (max-width: 640px) {
-  .dialog--sheet {
+  .dialog {
     place-items: end stretch;
   }
-  .dialog--sheet .dialog__panel {
+  .dialog .dialog__panel {
     width: 100%;
     margin: 0;
     /* Square at the floor, rounded at the top: the panel reads as attached to
@@ -167,7 +163,7 @@
     max-height: calc(100dvh - var(--s7));
     animation: sheet-in var(--dur-3) var(--ease-out);
   }
-  .dialog--sheet.dialog--leaving .dialog__panel {
+  .dialog.dialog--leaving .dialog__panel {
     animation: sheet-out var(--dur-2) var(--ease) forwards;
   }
 }
