@@ -24,6 +24,7 @@
  * comment, and not in the guard's own filename quoted back at it. The grep
  * reads source text and cannot exempt prose that is about the grep.
  */
+import type { PopupSettings } from '../../shared/marketing/popups';
 import { apiFetch, type Page } from './api';
 import {
   awardSentence,
@@ -34,6 +35,7 @@ import {
 } from '../../shared/marketing/copy';
 import {
   deriveBannerStatus,
+  type BannerPromotion,
   type BannerSchedule,
   type DerivedBannerStatus,
 } from '../../shared/marketing/banners';
@@ -810,6 +812,10 @@ export interface Banner {
   audienceId: string | null;
   /** The RAW blob id. Only admin sees this; the public shape sends a URL. */
   imageId: string | null;
+  /** The promotion it belongs to. It shows only while that promotion is on. */
+  promotionId: string | null;
+  promotion: BannerPromotion | null;
+  popup: PopupSettings;
   revision: number;
   createdAt: number;
   updatedAt: number;
@@ -826,6 +832,8 @@ export interface BannerDraft {
   priority?: number;
   audienceId?: string | null;
   imageId?: string | null;
+  promotionId?: string | null;
+  popup?: PopupSettings;
 }
 
 export interface BannerPatch extends Partial<BannerDraft> {

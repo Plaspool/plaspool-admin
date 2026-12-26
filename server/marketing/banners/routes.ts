@@ -4,6 +4,7 @@ import { pathParam, readJson, str } from '../../middleware/errors';
 import { requireAuth } from '../../middleware/session';
 import { currentDb, currentUser } from '../../app-env';
 import { createBanner, listBanners, patchBanner } from './repo';
+import { POPUP_PAGES, POPUP_TEMPLATES } from '../../../shared/marketing/popups';
 import { revalidateMarketing } from '../../shop/catalog/revalidate';
 import type { AppEnv } from '../../app-env';
 
@@ -139,6 +140,19 @@ const AUDIENCE_ID = blankToNull(64);
 
 const IMAGE_ID = blankToNull(300);
 
+const POPUP = z
+  .object({
+    template: z.enum(POPUP_TEMPLATES),
+    times: z.number().int().min(1).max(50).nullable(),
+    gapHours: z.number().int().min(0).max(24 * 90),
+    countBy: z.enum(['device', 'account']),
+    delaySeconds: z.number().int().min(0).max(300),
+    pages: z.enum(POPUP_PAGES),
+    showEnd: z.boolean(),
+  })
+  .strict()
+  .optional();
+
 /**
  * Contract #22. NOTE WHAT IS ABSENT: `status`.
  *
@@ -159,6 +173,8 @@ const CreateBannerBody = z
     priority: PRIORITY.optional(),
     audienceId: AUDIENCE_ID,
     imageId: IMAGE_ID,
+    promotionId: blankToNull(64),
+    popup: POPUP,
   })
   .strict();
 
@@ -190,6 +206,8 @@ const BannerPatchBody = z
     priority: PRIORITY.optional(),
     audienceId: AUDIENCE_ID,
     imageId: IMAGE_ID,
+    promotionId: blankToNull(64),
+    popup: POPUP,
   })
   .strict();
 

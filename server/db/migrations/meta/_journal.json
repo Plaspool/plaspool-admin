@@ -673,6 +673,13 @@
                         "when":  1798900800000,
                         "tag":  "1640_order_email_photos",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  96,
+                        "version":  "7",
+                        "when":  1798987200000,
+                        "tag":  "1660_promotion_links",
+                        "breakpoints":  true
                     }
                 ]
 }

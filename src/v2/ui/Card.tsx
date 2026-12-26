@@ -45,6 +45,7 @@ export function Disclosure({
   defaultOpen = false,
   open,
   onOpenChange,
+  spotlight,
   children,
 }: {
   title: string;
@@ -55,6 +56,7 @@ export function Disclosure({
    *  the person got wrong but cannot see. */
   open?: boolean;
   onOpenChange?: (next: boolean) => void;
+  spotlight?: string;
   children: ReactNode;
 }) {
   const [inner, setInner] = useState(defaultOpen);
@@ -65,7 +67,7 @@ export function Disclosure({
     onOpenChange?.(next);
   };
   return (
-    <section className="card fold">
+    <section data-spotlight={spotlight} className="card fold">
       <button
         type="button"
         className="fold__head"

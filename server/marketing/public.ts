@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { readQuery, toResponse } from '../middleware/errors';
 import { currentDb } from '../app-env';
 import { listPublicBanners } from './banners/repo';
+import { heldShopPosts } from './promotions/launch';
 import { publicAreas } from './areas/repo';
 import type { AppEnv } from '../app-env';
 import type { Db } from '../db/client';
@@ -234,6 +235,10 @@ export function createMarketingPublicRoutes(deps: MarketingPublicDeps = {}): Hon
     const banners = await listPublicBanners(currentDb(c), { now: now(), placement });
     return send({ banners }, MARKETING_CACHE.banners);
   });
+
+  routes.get(`${PREFIX}/held-posts`, async (c) =>
+    send({ slugs: await heldShopPosts(currentDb(c)) }, MARKETING_CACHE.banners),
+  );
 
   /** Contract #30. */
   routes.get(`${PREFIX}/rewards`, async (c) => {

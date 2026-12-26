@@ -589,9 +589,9 @@ export default function PromotionNew() {
     }
     setSaving(true);
     try {
-      const created = await promotionsApi.create(body);
+      const created = await promotionsApi.create({ ...body, status: 'draft' });
       toast.show(`${created.name} created`);
-      navigate(`/promotions/${created.id}`);
+      navigate(`/promotions/${created.id}${body.status === 'active' ? '?turn-on=1' : ''}`);
     } catch (cause) {
       setSaving(false);
       const message = serverWords(cause, 'Couldn’t create the promotion');
@@ -605,7 +605,7 @@ export default function PromotionNew() {
   };
 
   return (
-    <div className="page po__new">
+    <div className="page po__new" data-spotlight="promotion-new">
       <PageHeader
         icon={<Megaphone />}
         title="New promotion"
@@ -1090,7 +1090,7 @@ function StepWhen({ d, set, err }: Omit<StepProps, 'adv'>) {
           { value: 'draft', label: 'Save as draft' },
           { value: 'active', label: 'Turn it on' },
         ]}
-        hint={d.status === 'draft' ? 'Customers don’t get it until you turn it on.' : 'It runs on the dates above.'}
+        hint={d.status === 'draft' ? 'Customers don’t get it until you turn it on.' : 'You see everything that goes live and confirm first.'}
       />
     </Card>
   );
@@ -1145,7 +1145,7 @@ function StepReview({
             ? [{ label: 'Member reward', value: body.rewardType === 'points' ? 'SpoolPoints' : 'Cash' }]
             : []),
           { label: 'Email', value: body.notifyEmail ? 'On, you press Send later' : 'Off' },
-          { label: 'After you create it', value: body.status === 'active' ? 'On' : 'Saved as a draft' },
+          { label: 'After you create it', value: body.status === 'active' ? 'You confirm, then it is on' : 'Saved as a draft' },
         ]}
       />
     </Card>

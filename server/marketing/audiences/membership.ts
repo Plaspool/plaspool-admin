@@ -3,6 +3,7 @@ import { MAX_QUERY_LENGTH } from '../ledger/repo';
 import type { SQL } from 'drizzle-orm';
 import type { Db } from '../../db/client';
 import type { AudienceKind } from '../schema';
+import type { AudienceReach } from '../../../shared/marketing/launch';
 
 export interface AudienceViewer {
   /** NULLABLE, because that is what a checkout has: an aimed programme has to be judged
@@ -294,6 +295,60 @@ const RULES: Record<AudienceKind, SQL> = {
  * reason it is refused.
  * ════════════════════════════════════════════════════════════════════════
  */
+/** How many people each rule, and each saved audience, reaches right now. */
+export async function audienceReach(db: Db): Promise<AudienceReach> {
+  const kinds = Object.keys(RULES) as AudienceKind[];
+  const counted = await db.execute(sql`
+    SELECT ${sql.join(
+      kinds.map(
+        (kind) =>
+          sql`(SELECT count(DISTINCT t.addr)::int FROM ( ${RULES[kind]} ) t
+                WHERE t.addr IS NOT NULL AND t.addr <> '') AS ${sql.raw(kind)}`,
+      ),
+      sql`, `,
+    )}`);
+  const byKind = Object.fromEntries(kinds.map((kind) => [kind, Number(counted.rows[0]?.[kind] ?? 0)]));
+
+  const saved = await db.execute(sql`
+    SELECT a.id, a.kind, EXISTS (SELECT 1 FROM marketing_audience_members m
+                                  WHERE m.audience_id = a.id) AS extra
+      FROM marketing_audiences a`);
+  const audiences = Object.fromEntries(
+    await Promise.all(
+      saved.rows.map(async (row): Promise<[string, number]> => {
+        const id = String(row.id);
+        const kind = row.kind as AudienceKind;
+        const base = byKind[kind] ?? 0;
+        if (!row.extra) return [id, base];
+        const added = await db.execute(sql`
+          SELECT count(*)::int AS n FROM marketing_audience_members m
+           WHERE m.audience_id = ${id}
+             AND NOT EXISTS (SELECT 1 FROM ( ${RULES[kind]} ) t WHERE t.addr = m.email)`);
+        return [id, base + Number(added.rows[0]?.n ?? 0)];
+      }),
+    ),
+  );
+  return { kinds: byKind, audiences };
+}
+
+/** The audience and the approved members of one promotion, each person once. */
+export async function promotionReach(db: Db, promotionId: string): Promise<number> {
+  const head = await db.execute(sql`
+    SELECT a.id, a.kind FROM marketing_promotions p
+      LEFT JOIN marketing_audiences a ON a.id = p.audience_id
+     WHERE p.id = ${promotionId}`);
+  const kind = head.rows[0]?.kind as AudienceKind | null | undefined;
+  const res = await db.execute(sql`
+    SELECT count(DISTINCT t.addr)::int AS n FROM (
+      SELECT g.customer_email AS addr FROM marketing_promotion_grants g
+       WHERE g.promotion_id = ${promotionId} AND g.status = 'approved'
+      ${kind ? sql`UNION SELECT r.addr FROM ( ${RULES[kind]} ) r
+                   UNION SELECT m.email FROM marketing_audience_members m
+                          WHERE m.audience_id = ${String(head.rows[0]?.id)}` : sql``}
+    ) t WHERE t.addr IS NOT NULL AND t.addr <> ''`);
+  return Number(res.rows[0]?.n ?? 0);
+}
+
 export async function audienceEmails(
   db: Db,
   audienceId: string,
