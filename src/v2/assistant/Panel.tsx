@@ -8,6 +8,7 @@ import { Feedback } from './Feedback';
 import { Loopy } from './Loopy';
 import { useStarters } from './starters';
 import type { Assistant } from './useAssistant';
+import { chatWhen, dayLine, sameDay } from './when';
 
 export interface Draft {
   text: string;
@@ -163,28 +164,39 @@ function Recents({ onOpen, onRemoved }: { onOpen: (chat: AssistantChat) => void;
   if (failed) return <p className="lp-empty">Something went wrong with your chats. Go back and try again.</p>;
   if (!chats) return <p className="lp-empty">Loading your chats</p>;
   if (chats.length === 0) return <p className="lp-empty">No chats yet. Your questions will show up here.</p>;
+  const groups: { title: string; chats: { chat: AssistantChat; label: string }[] }[] = [];
+  for (const chat of chats) {
+    const { group, label } = chatWhen(chat.updatedAt);
+    if (groups.at(-1)?.title !== group) groups.push({ title: group, chats: [] });
+    groups.at(-1)?.chats.push({ chat, label });
+  }
   return (
-    <ul className="lp-chats">
-      {chats.map((c) => (
-        <li key={c.id}>
-          <button type="button" className="lp-chats__open" onClick={() => onOpen(c)}>
-            <span>{c.title}</span>
-            <time dateTime={new Date(c.updatedAt).toISOString()}>
-              {new Date(c.updatedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}
-            </time>
-          </button>
-          {asking === c.id ? (
-            <button type="button" className="lp-chats__sure" onClick={() => void remove(c.id)}>
-              Delete?
-            </button>
-          ) : (
-            <button type="button" className="lp-icon" aria-label={`Delete ${c.title}`} onClick={() => setAsking(c.id)}>
-              <Trash2 size={15} aria-hidden="true" />
-            </button>
-          )}
-        </li>
+    <div className="lp-chats">
+      {groups.map((g) => (
+        <section key={g.title}>
+          <h3>{g.title}</h3>
+          <ul>
+            {g.chats.map(({ chat: c, label }) => (
+              <li key={c.id}>
+                <button type="button" className="lp-chats__open" onClick={() => onOpen(c)}>
+                  <span>{c.title}</span>
+                  <time dateTime={new Date(c.updatedAt).toISOString()}>{label}</time>
+                </button>
+                {asking === c.id ? (
+                  <button type="button" className="lp-chats__sure" onClick={() => void remove(c.id)}>
+                    Delete?
+                  </button>
+                ) : (
+                  <button type="button" className="lp-icon" aria-label={`Delete ${c.title}`} onClick={() => setAsking(c.id)}>
+                    <Trash2 size={15} aria-hidden="true" />
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
       ))}
-    </ul>
+    </div>
   );
 }
 
@@ -405,9 +417,12 @@ export function Panel({
                       <p>{m.text}</p>
                     </div>
                   );
+                  const before = messages[i - 1];
+                  const day =
+                    before && sameDay(before.createdAt, m.createdAt) ? [] : [<p key={`day-${m.id}`} className="lp-day">{dayLine(m.createdAt)}</p>];
                   return m === last && status
-                    ? [mine, <Reply key={`re-${m.id}`} message={null} status={status} blocks={blocks} fresh={false} onRate={assistant.rate} />]
-                    : [mine];
+                    ? [...day, mine, <Reply key={`re-${m.id}`} message={null} status={status} blocks={blocks} fresh={false} onRate={assistant.rate} />]
+                    : [...day, mine];
                 })}
                 {error ? (
                   <p className="lp-error" role="alert">
