@@ -204,7 +204,7 @@ function Composer({
         }}
       />
       <div className="lp-composer__foot">
-        <Loopy size={22} busy={assistant.busy} />
+        <Loopy size={28} busy={assistant.busy} />
         <Limits assistant={assistant} />
         <button type="submit" className="lp-send" aria-label="Send" disabled={blocked || assistant.busy || (!draft.text.trim() && !draft.quote)}>
           <ArrowUp size={16} aria-hidden="true" />
@@ -217,7 +217,7 @@ function Composer({
 function Status({ text }: { text: string }) {
   return (
     <div className="lp-bubble lp-status">
-      <Loopy size={20} busy />
+      <Loopy size={26} busy />
       <span key={text}>{text}</span>
     </div>
   );
@@ -330,7 +330,7 @@ export function Panel({
           <div className="lp-log" ref={log} role="log" aria-live="polite">
             {empty ? (
               <div className="lp-hello">
-                <Loopy size={64} busy={chat !== null} />
+                <Loopy size={92} busy={chat !== null} />
                 <h2>{chat ? 'Opening your chat' : 'What would you like to know?'}</h2>
                 {chat ? null : (
                   <div className="lp-starters">
