@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import type { AssistantBlock } from '../../../../shared/assistant';
+import type { Domain, Role } from '../../../../shared/roles';
+import type { Call } from '../../../mcp/internal';
 import type { Db } from '../../../db/client';
 import type { Era } from '../../era';
 import { surveyResults } from '../../survey/repo';
@@ -56,16 +58,16 @@ const Filters = { ...Period, category: Category, source: Source, discount: Disco
 const Limit = z.coerce.number().int().min(1).max(20).catch(5);
 
 const PERIOD_PROPS = {
-  days: { type: 'integer', description: 'Any number of days back, exactly as asked, e.g. 50' },
+  days: { type: 'integer', description: 'Any number of days back' },
   period: { type: 'string', enum: NAMED },
-  from: { type: 'string', description: 'First day, YYYY-MM-DD, for exact dates' },
-  to: { type: 'string', description: 'Last day, YYYY-MM-DD, included' },
+  from: { type: 'string', description: 'YYYY-MM-DD' },
+  to: { type: 'string', description: 'YYYY-MM-DD, included' },
 };
 const FILTER_PROPS = {
   ...PERIOD_PROPS,
-  category: { type: 'string', description: 'Only this product category. Leave out for all.' },
-  source: { type: 'string', enum: ['online', 'manual'], description: 'online = sold on the shop, manual = recorded by hand' },
-  discount: { type: 'string', enum: ['with', 'without'], description: 'Only items sold with, or without, a discount' },
+  category: { type: 'string', description: 'One product category' },
+  source: { type: 'string', enum: ['online', 'manual'], description: 'manual = recorded by hand' },
+  discount: { type: 'string', enum: ['with', 'without'], description: 'Sold with or without a discount' },
 };
 
 export interface ToolScope {
@@ -78,15 +80,24 @@ export interface ToolScope {
   asked: PeriodArgs | null;
   /** Names and emails are only for roles that may open Customers. */
   seesCustomers: boolean;
+  role: Role;
+  /** The admin's own routes, as this person, so what a role cannot open stays closed here too. */
+  call: Call;
+  /** The screen the question was asked from, e.g. /products/prd_1. */
+  path: string;
 }
 
-interface ToolResult {
+export interface ToolResult {
   data: unknown;
   block: AssistantBlock | null;
+  /** Something the shop has not filled in is holding the figures back, so the way to fix it is offered too. */
+  needs?: 'cost prices';
 }
 
-interface AssistantTool {
+export interface AssistantTool {
   description: string;
+  /** What a role must be allowed to open. Left out when the tool checks for itself. */
+  domain: Domain | null;
   status: string;
   properties: Record<string, unknown>;
   run: (scope: ToolScope, args: unknown) => Promise<ToolResult>;
@@ -111,14 +122,17 @@ function when<T extends PeriodArgs>(scope: ToolScope, args: T) {
   return { span, filter, at: { now: scope.now, days: span.days, era: scope.era, range: span.range } };
 }
 
-function define<S extends z.ZodRawShape>(a: {
+const needsCost = (s: SoldFigures): Pick<ToolResult, 'needs'> => (s.units > s.costedUnits ? { needs: 'cost prices' } : {});
+
+export function define<S extends z.ZodRawShape>(a: {
   description: string;
+  domain?: Domain | null;
   status: string;
   properties: Record<string, unknown>;
   input: S;
   run: (scope: ToolScope, args: z.infer<z.ZodObject<S>>) => Promise<ToolResult>;
 }): AssistantTool {
-  return { ...a, run: (scope, args) => a.run(scope, z.object(a.input).parse(args)) };
+  return { ...a, domain: a.domain === undefined ? 'analytics' : a.domain, run: (scope, args) => a.run(scope, z.object(a.input).parse(args)) };
 }
 
 function summary(data: ShopAnalytics, period: string, span: Span): ToolResult {
@@ -152,6 +166,7 @@ function summary(data: ShopAnalytics, period: string, span: Span): ToolResult {
   return {
     data: { period, figures: rows, ...(t.refunded ? {} : { refunds: 'none' }), changeMeans: was ? 'against the same length of time just before' : 'nothing to compare with', note },
     block: { kind: 'stats', title: 'Sales summary', period, rows, note },
+    ...needsCost(data.profit),
   };
 }
 
@@ -317,6 +332,7 @@ export const TOOLS: Record<string, AssistantTool> = {
         .filter((p) => !wanted || p.title.toLowerCase().includes(wanted) || p.sku.toLowerCase() === wanted)
         .filter((p) => by !== 'profit' || profitOf(p).known)
         .sort((a, b) => (order === 'best' ? size(b) - size(a) : size(a) - size(b)));
+      const uncosted = by === 'profit' && data.topProducts.some((p) => p.units > p.costedUnits);
       const rows = found.slice(0, limit).map((p) => {
         const profit = profitOf(p);
         return {
@@ -332,6 +348,7 @@ export const TOOLS: Record<string, AssistantTool> = {
       const note = join(by === 'profit' && found.length < data.topProducts.length && !wanted ? 'Products with no cost price are left out.' : undefined, span.note);
       return {
         data: { period, rankedBy: by, order, matches: found.length, products: rows.map(({ size: _s, to: _t, ...r }) => r), note },
+        ...(uncosted ? { needs: 'cost prices' as const } : {}),
         block: rows.length
           ? {
               kind: 'bars',
@@ -389,6 +406,7 @@ export const TOOLS: Record<string, AssistantTool> = {
       const cut = found.length - shown.length;
       const note = join(cut > 0 ? `Showing ${shown.length} of ${found.length}.` : undefined, span.note);
       return {
+        ...(rank === 'profit' && found.some((r) => r.units > r.costedUnits) ? { needs: 'cost prices' as const } : {}),
         data: { period, splitBy: DIMENSION_WORDS[by], rankedBy: rank, groups: found.length, highest: best ? sayKey(by, best.key) : null, rows: shown.map(say), note },
         block: shown.length
           ? {
@@ -642,8 +660,3 @@ export const TOOLS: Record<string, AssistantTool> = {
     },
   }),
 };
-
-export const TOOL_SPECS = Object.entries(TOOLS).map(([name, t]) => ({
-  type: 'function',
-  function: { name, description: t.description, parameters: { type: 'object', properties: t.properties } },
-}));

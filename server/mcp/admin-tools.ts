@@ -2,15 +2,14 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { AuthUser } from '../../shared/types';
 import { isAdminRole } from '../../shared/roles';
-import { GUIDE_ANCHORS, GUIDE_ANCHOR_IDS } from '../../shared/guides';
-import type { GuideStep } from '../../shared/guides';
+import { GUIDE_ANCHORS } from '../../shared/guides';
 import { deriveBannerStatus } from '../../shared/marketing/banners';
 import { POPUP_PAGES, POPUP_TEMPLATES, popupLimitWords, popupSettings } from '../../shared/marketing/popups';
 import { AUDIENCE_KINDS } from '../marketing/schema';
 import type { Db } from '../db/client';
 import { saveGuide } from './guides';
-import { moneyText } from './internal';
 import type { Call, Json } from './internal';
+import { Task, plan } from './plans';
 import { READ, WRITE, tool } from './tool';
 
 /* The only paths this server reads. `:id` marks the ones that need an id. */
@@ -48,215 +47,9 @@ const RESOURCES = {
 } as const;
 type Resource = keyof typeof RESOURCES;
 
-const Naira = z.number().positive().max(100_000_000);
 const Id = z.string().min(1).max(128);
 const When = z.iso.datetime({ offset: true }).nullable().optional();
 const epoch = (value: string | null | undefined) => (value ? Date.parse(value) : value);
-
-const Task = z.discriminatedUnion('task', [
-  z.object({ task: z.literal('refund_order'), orderNumber: Id, amountNaira: Naira, reason: z.string().max(300).optional() }),
-  z.object({ task: z.literal('cancel_order'), orderNumber: Id }),
-  z.object({ task: z.literal('change_price'), productId: Id, variantId: Id, newPriceNaira: Naira }),
-  z.object({
-    task: z.literal('create_discount'),
-    code: z.string().trim().min(1).max(64),
-    kind: z.enum(['percent', 'fixed_amount', 'free_shipping']),
-    percent: z.number().positive().max(100).optional(),
-    amountNaira: Naira.optional(),
-  }),
-  z.object({ task: z.literal('quote_print'), printId: Id, priceNaira: Naira, packedWeightGrams: z.number().int().positive().max(100_000) }),
-  z.object({ task: z.literal('create_promotion'), what: z.string().min(1).max(600).describe('Name, discount, who gets it and dates') }),
-  z.object({ task: z.literal('turn_on_promotion'), promotionId: Id }),
-  z.object({ task: z.literal('pause_promotion'), promotionId: Id }),
-  z.object({ task: z.literal('change_promotion_dates'), promotionId: Id, what: z.string().min(1).max(300).describe('The new start or end, with times') }),
-  z.object({ task: z.literal('change_promotion_discount'), promotionId: Id, what: z.string().min(1).max(300) }),
-  z.object({ task: z.literal('change_delivery_prices'), what: z.string().min(1).max(400).describe('What to change, with amounts') }),
-  z.object({ task: z.literal('change_payment_settings'), what: z.string().min(1).max(400) }),
-  z.object({ task: z.literal('record_manual_sale'), what: z.string().min(1).max(600).describe('Customer, items, quantities and amounts') }),
-  z.object({
-    task: z.literal('custom'),
-    title: z.string().min(1).max(120),
-    path: z.string().regex(/^\/[A-Za-z0-9/_-]*$/).max(200).describe('Admin screen, e.g. /products/<id>'),
-    steps: z
-      .array(
-        z.object({
-          anchor: z.enum(GUIDE_ANCHOR_IDS),
-          title: z.string().min(1).max(80),
-          body: z.string().max(300),
-          value: z.string().max(200).optional(),
-          advance: z.enum(['click', 'input', 'manual']),
-        }),
-      )
-      .min(1)
-      .max(12),
-  }),
-]);
-type Task = z.infer<typeof Task>;
-
-const plain = (naira: number) => (Number.isInteger(naira) ? String(naira) : naira.toFixed(2));
-const text = (naira: number) => moneyText(Math.round(naira * 100));
-
-const step = (
-  anchor: GuideStep['anchor'],
-  advance: GuideStep['advance'],
-  title: string,
-  body: string,
-  value?: string,
-): GuideStep => ({ anchor, advance, title, body, ...(value ? { value } : {}) });
-
-async function plan(call: Call, t: Task): Promise<{ title: string; path: string; steps: GuideStep[] }> {
-  switch (t.task) {
-    case 'refund_order': {
-      const { order } = await call('GET', `/shop/admin/orders/by-number/${encodeURIComponent(t.orderNumber)}`);
-      if (Math.round(t.amountNaira * 100) > order.grandTotal) {
-        throw new Error(`That is more than the order total of ${moneyText(order.grandTotal, order.currency)}.`);
-      }
-      return {
-        title: `Refund ${text(t.amountNaira)} on ${order.orderNumber}`,
-        path: `/orders/${order.id}`,
-        steps: [
-          step('order-actions', 'click', 'Open More actions', `This is order ${order.orderNumber}, ${order.email}.`),
-          step('order-refund', 'click', 'Choose Refund payment', 'This only opens the refund window.'),
-          step('refund-amount', 'input', 'Enter the amount', 'Check it matches what you agreed.', plain(t.amountNaira)),
-          ...(t.reason ? [step('refund-reason', 'input', 'Add the reason', 'Only your team sees this.', t.reason)] : []),
-          step('refund-confirm', 'click', `Refund ${text(t.amountNaira)}`, 'Pressing this sends the money back. It cannot be undone.'),
-        ],
-      };
-    }
-    case 'cancel_order': {
-      const { order } = await call('GET', `/shop/admin/orders/by-number/${encodeURIComponent(t.orderNumber)}`);
-      return {
-        title: `Cancel ${order.orderNumber}`,
-        path: `/orders/${order.id}`,
-        steps: [
-          step('order-actions', 'click', 'Open More actions', `This is order ${order.orderNumber}, ${moneyText(order.grandTotal, order.currency)}.`),
-          step('order-cancel', 'click', 'Choose Cancel order', 'You confirm it in the window that opens.'),
-        ],
-      };
-    }
-    case 'change_price': {
-      const { product } = await call('GET', `/shop/admin/products/${encodeURIComponent(t.productId)}`);
-      const variant = (product.variants as Json[]).find((v) => v.id === t.variantId);
-      if (!variant) throw new Error('That variant is not on this product.');
-      const now = variant.price ? moneyText(variant.price.amount, variant.price.currency) : 'not set';
-      return {
-        title: `Price ${product.title} at ${text(t.newPriceNaira)}`,
-        path: `/products/${product.id}`,
-        steps: [
-          step('product-variants', 'click', `Open ${variant.sku}`, `Its price is ${now}.`, variant.sku),
-          step('price-amount', 'input', 'Enter the new price', `From ${now} to ${text(t.newPriceNaira)}.`, plain(t.newPriceNaira)),
-          step('price-confirm', 'click', 'Save variant', 'Customers see the new price straight away.'),
-        ],
-      };
-    }
-    case 'create_discount': {
-      const value = t.kind === 'percent' ? t.percent : t.kind === 'fixed_amount' ? t.amountNaira : 0;
-      if (value === undefined) throw new Error(t.kind === 'percent' ? 'Pass percent.' : 'Pass amountNaira.');
-      const label = { percent: 'Percentage', fixed_amount: 'Fixed amount', free_shipping: 'Free delivery' }[t.kind];
-      return {
-        title: `Create discount ${t.code.toUpperCase()}`,
-        path: '/promotions/discounts/new',
-        steps: [
-          step('discount-code', 'input', 'Enter the code', 'Customers type this at checkout.', t.code.toUpperCase()),
-          step('discount-type', 'input', 'Pick the type', `Choose ${label}. It cannot be changed later.`),
-          ...(t.kind === 'percent' ? [step('discount-percent', 'input', 'Enter the percentage', `${value}% off.`, String(value))] : []),
-          ...(t.kind === 'fixed_amount' ? [step('discount-amount', 'input', 'Enter the amount', `${text(value)} off.`, plain(value))] : []),
-          step('discount-save', 'click', 'Save', 'Check dates and limits first. The code works as soon as it is saved.'),
-        ],
-      };
-    }
-    case 'quote_print': {
-      const { print } = await call('GET', `/shop/admin/prints/${encodeURIComponent(t.printId)}`);
-      return {
-        title: `Quote ${print.reference} at ${text(t.priceNaira)}`,
-        path: `/prints/${print.id}`,
-        steps: [
-          step('print-files', 'manual', 'Check the model', `${print.spec.quantity} x ${print.spec.name}, ${print.spec.size}.`),
-          step('print-price', 'input', 'Enter the price', 'For the whole job, without delivery.', plain(t.priceNaira)),
-          step('print-weight', 'input', 'Enter the packed weight', 'In grams. It sets the delivery fee.', String(t.packedWeightGrams)),
-          step('print-send', 'click', `Send ${text(t.priceNaira)}`, 'This emails the customer a price they can pay.'),
-        ],
-      };
-    }
-    case 'create_promotion':
-      return {
-        title: 'Create a promotion',
-        path: '/promotions/new',
-        steps: [step('promotion-new', 'manual', 'Fill in the steps', `${t.what} It stays a draft until you turn it on.`)],
-      };
-    case 'turn_on_promotion': {
-      const id = encodeURIComponent(t.promotionId);
-      const [{ promotion }, { launch }] = await Promise.all([
-        call('GET', `/marketing/promotions/${id}`),
-        call('GET', `/marketing/promotions/${id}/launch`),
-      ]);
-      if (promotion.status === 'active') throw new Error('That promotion is already on.');
-      if (promotion.status === 'archived') throw new Error('That promotion is archived and cannot be turned on again.');
-      const linked = [
-        ...(launch.banners as Json[]).map((b) => `banner "${b.title}"`),
-        ...(launch.posts as Json[]).map((p) => `post "${p.title}"`),
-      ];
-      const who = launch.everyone ? 'everyone' : `about ${launch.reach} people`;
-      return {
-        title: `Turn on ${promotion.name}`,
-        path: `/promotions/${promotion.id}`,
-        steps: [
-          step('promotion-switch', 'click', 'Press Turn on', 'This only opens a summary. Nothing is live yet.'),
-          step('launch-agree', 'input', 'Read it, then tick the box', `It reaches ${who}.${linked.length ? ` Goes live with it: ${linked.join(', ')}.` : ' No banner or post is linked.'}`),
-          step('launch-confirm', 'click', 'Turn it on', `Customers see it ${promotion.startsAt > Date.now() ? 'from its start date' : 'straight away'}.${promotion.endsAt ? '' : ' It has no end date.'}`),
-        ],
-      };
-    }
-    case 'pause_promotion': {
-      const { promotion } = await call('GET', `/marketing/promotions/${encodeURIComponent(t.promotionId)}`);
-      if (promotion.status !== 'active') throw new Error('That promotion is not on.');
-      return {
-        title: `Pause ${promotion.name}`,
-        path: `/promotions/${promotion.id}`,
-        steps: [
-          step('promotion-switch', 'click', 'Press Pause', 'A window lists what will stop showing.'),
-          step('pause-confirm', 'click', 'Confirm', 'The discount and everything linked to it stop right away.'),
-        ],
-      };
-    }
-    case 'change_promotion_dates':
-    case 'change_promotion_discount': {
-      const { promotion } = await call('GET', `/marketing/promotions/${encodeURIComponent(t.promotionId)}`);
-      const dates = t.task === 'change_promotion_dates';
-      return {
-        title: `Change the ${dates ? 'dates' : 'discount'} of ${promotion.name}`,
-        path: `/promotions/${promotion.id}`,
-        steps: [
-          step(dates ? 'promotion-dates' : 'promotion-discount', 'input', dates ? 'Open Dates' : 'Open Discount', t.what),
-          step('save-changes', 'click', 'Save', dates ? 'Anything linked that would run past the new end stops with it.' : 'New orders get the new amount.'),
-        ],
-      };
-    }
-    case 'change_delivery_prices':
-      return {
-        title: 'Change delivery prices',
-        path: '/settings/shipping',
-        steps: [step('shipping-zones', 'manual', 'Open the zone to change', t.what)],
-      };
-    case 'change_payment_settings':
-      return {
-        title: 'Change payment settings',
-        path: '/settings/payments',
-        steps: [step('payment-settings', 'manual', 'Change this setting', t.what)],
-      };
-    case 'record_manual_sale':
-      return {
-        title: 'Record a sale',
-        path: '/orders/new',
-        steps: [
-          step('manual-order', 'manual', 'Fill in the sale', t.what),
-          step('manual-order-save', 'click', 'Save', 'Check the total first.'),
-        ],
-      };
-    case 'custom':
-      return { title: t.title, path: t.path, steps: t.steps };
-  }
-}
 
 export function registerAdminTools(
   server: McpServer,
@@ -431,7 +224,7 @@ export function registerAdminTools(
   });
 
   tool(server, 'guide_money_action', {
-    description: `Anything that moves money or changes a price is done by a person, never by this server. This prepares a walkthrough and returns a link that opens the right screen and highlights each control with the values to enter. Give the link to the user. It works for 7 days, only for them. For custom, use these anchors: ${Object.entries(GUIDE_ANCHORS)
+    description: `Anything that moves money or changes a price is done by a person, never by this server. This prepares a walkthrough and returns a link that opens the right screen and highlights each control with the values to enter. Give the link to the user. It works for 7 days, only for them. set_cost_price, change_stock, edit_product and send_order guide those too, and how_to opens any other screen where something is created or changed. For custom, use these anchors: ${Object.entries(GUIDE_ANCHORS)
       .map(([id, where]) => `${id} (${where})`)
       .join('; ')}.`,
     input: { action: Task },

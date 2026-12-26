@@ -1,7 +1,7 @@
 .lp-area { padding-bottom: 4.5rem; }
 
 /* The admin is light only, but the brand accent follows a dark system to its pale version. */
-.lp-dock, .lp-panel {
+.lp-dock, .lp-panel, .lp-float, .lp-peek {
   --accent: #231c50;
   /* The button bevel at the size of a slab: a lit top, a hard edge and a thicker lip underneath. */
   --lp-slab: 0 -2px 0 0 #c2c2c2 inset, 0 0 0 1px rgb(0 0 0 / 0.16) inset, 0 1px 0 1.5px #fff inset;
@@ -75,6 +75,36 @@
 .lp-round:active, .lp-starters button:active:not(:disabled) { transition: none; transform: translateY(1px); background: #f2f2f2; box-shadow: var(--bevel-pressed); }
 .lp-round.is-worded { display: flex; align-items: center; gap: var(--s2); width: auto; padding: 0 var(--s4) 0 var(--s3); font: inherit; font-weight: var(--w-medium); }
 .lp-icon:focus-visible, .lp-round:focus-visible, .lp-send:focus-visible, .lp-ring:focus-visible, .lp-starters button:focus-visible, .lp-pill button:focus-visible { border-radius: var(--r-full); }
+
+/* ── on every other screen ── */
+.lp-float, .lp-peek {
+  position: fixed;
+  z-index: 40;
+  top: calc(var(--topbar-h) + 20px + var(--down) * (100dvh - var(--topbar-h) - 3.5rem - 40px));
+}
+.lp-float { width: 3.5rem; height: 3.5rem; animation: lp-rise 420ms var(--ease-out); }
+.lp-float.is-right { right: 20px; }
+.lp-float.is-left { left: 20px; }
+.lp-float__face { display: grid; place-items: center; width: 100%; height: 100%; padding: 0; border: 0; border-radius: var(--r-full); background: var(--lp-face); box-shadow: var(--lp-slab); cursor: pointer; touch-action: none; transition: transform 180ms var(--ease-spring); }
+.lp-float__face:hover { transform: scale(1.05); }
+.lp-float__face:active { transform: scale(0.97); }
+.lp-float.is-held { animation: none; }
+.lp-float.is-held .lp-float__face { cursor: grabbing; transform: scale(1.08); }
+.lp-float__hide { position: absolute; top: -6px; display: grid; place-items: center; width: 1.375rem; height: 1.375rem; padding: 0; border: 0; border-radius: var(--r-full); background: var(--surface); color: var(--ink-sub); box-shadow: var(--bevel); cursor: pointer; opacity: 0; transition: opacity 140ms var(--ease); }
+.lp-float.is-right .lp-float__hide { left: -6px; }
+.lp-float.is-left .lp-float__hide { right: -6px; }
+.lp-float__hide::after { content: ''; position: absolute; inset: -8px; }
+.lp-float:hover .lp-float__hide, .lp-float:focus-within .lp-float__hide { opacity: 1; }
+.lp-float.is-held .lp-float__hide { opacity: 0; }
+@media (hover: none) { .lp-float__hide { opacity: 1; } }
+
+/* Tucked away: a sliver of him at the edge brings him back. */
+.lp-peek { display: grid; align-items: center; width: 1.75rem; height: 3rem; padding: 0; border: 0; background: var(--lp-face); box-shadow: var(--lp-slab); overflow: hidden; cursor: pointer; transition: width 180ms var(--ease-out); animation: lp-rise 320ms var(--ease-out); }
+.lp-peek.is-right { right: 0; justify-items: start; padding-left: 5px; border-radius: 1rem 0 0 1rem; }
+.lp-peek.is-left { left: 0; justify-items: end; padding-right: 5px; border-radius: 0 1rem 1rem 0; }
+.lp-peek:hover, .lp-peek:focus-visible { width: 2.5rem; }
+/* A guide needs the screen to itself. */
+.shell:has(> .spot) :is(.lp-float, .lp-peek, .lp-dock) { display: none; }
 
 /* ── the panel: a card of its own, beside the page's card ── */
 .lp-panel {
@@ -215,6 +245,37 @@
 .lp-actions button:hover { background: var(--surface-hover); color: var(--ink-strong); }
 .lp-actions button[aria-pressed='true'] { background: var(--surface-active); color: var(--ink-strong); }
 
+/* ── why it was liked or not ── */
+.lp-why { width: 100%; display: grid; gap: var(--s2); padding: var(--s3) var(--s4); border-radius: 1.1rem; background: var(--surface); box-shadow: var(--bevel); font-size: var(--t-md); animation: lp-rise 260ms var(--ease-out); }
+.lp-why label { font-weight: var(--w-medium); color: var(--ink-strong); }
+.lp-why__quick { display: flex; flex-wrap: wrap; gap: 6px; }
+.lp-why__quick button { padding: 3px var(--s3) 4px; border: 0; border-radius: var(--r-full); background: var(--surface); color: var(--ink); box-shadow: var(--bevel); font: inherit; font-size: var(--t-sm); cursor: pointer; }
+.lp-why__quick button:hover { background: #fafafa; color: var(--ink-strong); }
+.lp-why__quick button:active { background: #f2f2f2; box-shadow: var(--bevel-pressed); }
+.lp-why textarea { width: 100%; padding: var(--s2) var(--s3); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); color: var(--ink-strong); font: inherit; resize: vertical; }
+.lp-why textarea:focus-visible { outline: 0; border-color: var(--ink-muted); box-shadow: none; }
+.lp-why__foot { display: flex; justify-content: flex-end; align-items: center; gap: var(--s3); }
+.lp-why [role='alert'] { color: var(--critical); }
+.lp-why.is-saved { grid-template-columns: 1fr auto; align-items: start; color: var(--ink-sub); font-size: var(--t-sm); overflow-wrap: anywhere; }
+.lp-link { padding: 0; border: 0; background: none; color: var(--ink-sub); font: inherit; font-size: var(--t-sm); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.lp-link:hover { color: var(--ink-strong); }
+
+/* ── a guide to follow ── */
+.lp-show { display: inline-flex; align-items: center; gap: 6px; flex: none; padding: 6px var(--s3) 7px; border: 0; border-radius: var(--r-md); background: linear-gradient(#383838, #262626); color: #fff; box-shadow: 0 -2px 0 0 #0d0d0d inset, 0 0 0 1px #0d0d0d inset, 0 1px 0 1.5px rgb(255 255 255 / 0.16) inset; font: inherit; font-size: var(--t-md); font-weight: var(--w-medium); cursor: pointer; }
+.lp-show:hover:not(:disabled) { background: linear-gradient(#444, #303030); }
+.lp-show:active:not(:disabled) { transform: translateY(1px); }
+.lp-show:disabled { opacity: 0.45; cursor: default; }
+.lp-guide { margin-top: var(--s2); }
+.lp-guide ol { display: grid; gap: 6px; margin: 0 0 var(--s4); padding: 0; list-style: none; counter-reset: step; font-size: var(--t-md); color: var(--ink); }
+.lp-guide li { counter-increment: step; display: flex; align-items: baseline; gap: var(--s2); }
+.lp-guide li::before { content: counter(step); flex: none; min-width: 1rem; font-size: var(--t-sm); font-variant-numeric: tabular-nums; color: var(--ink-muted); }
+.lp-guide__promise { margin-left: var(--s3); font-size: var(--t-sm); color: var(--ink-sub); }
+.lp-todo { display: grid; margin: 0; padding: 0; list-style: none; }
+.lp-todo li { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); padding: var(--s3) 0; }
+.lp-todo li + li { border-top: 1px solid var(--border); }
+.lp-todo li > span { min-width: 0; font-size: var(--t-sm); color: var(--ink-sub); }
+.lp-todo strong { display: block; font-size: var(--t-md); font-weight: var(--w-medium); color: var(--ink-strong); }
+
 /* ── tables and charts ── */
 .lp-block { width: 100%; min-width: 0; padding: var(--s4); border-radius: 1.1rem; background: var(--surface); box-shadow: var(--bevel); animation: lp-rise 420ms var(--ease-out); }
 .lp-block h3 { font-size: var(--t-lg); font-weight: var(--w-semi); color: var(--ink-strong); }
@@ -258,6 +319,7 @@
 .lp-limits__card { position: absolute; right: 0; bottom: calc(100% + var(--s2)); z-index: 1; width: 17.5rem; display: grid; gap: var(--s3); padding: var(--s4); border-radius: var(--r-lg); background: var(--lp-face); box-shadow: var(--lp-slab); animation: lp-rise 200ms var(--ease-out); }
 .lp-limits__head { display: flex; justify-content: space-between; gap: var(--s2); }
 .lp-limits__head span { font-size: var(--t-sm); color: var(--ink-sub); }
+.lp-limits__left { font-size: var(--t-sm); color: var(--ink); }
 .lp-meter { display: grid; grid-template-columns: 1fr auto; gap: 6px var(--s2); font-size: var(--t-sm); color: var(--ink-sub); }
 .lp-meter > span:first-child { color: var(--ink); }
 .lp-meter__bar { grid-column: 1 / -1; height: 5px; border-radius: 3px; background: var(--surface-active); overflow: hidden; }

@@ -31,7 +31,6 @@ import { adoptGuestOrders } from './orders/repo/orders';
 import { cartShopRoutes } from './cart/routes';
 import { resolveShopCustomer } from './cart/identity/customers';
 import { SHOP_CURRENCY } from './currency';
-import { assistantRoutes } from './admin/assistant/routes';
 import { shopAdminRoutes } from './admin/routes';
 import { currencyAdminRoutes } from './currency/routes';
 import { shippingZoneRoutes } from './cart/checkout/shipping-zones-routes';
@@ -494,7 +493,6 @@ export function shopApp(opts: ShopAppOptions = {}): Hono<AppEnv> {
    * Cart and Orders there is nothing here for a composition root to decide.
    */
   shop.route('/', shopAdminRoutes);
-  shop.route('/', assistantRoutes);
 
   /*
    * ==========================================================================

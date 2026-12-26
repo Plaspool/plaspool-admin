@@ -10,13 +10,13 @@ const problem = (cause: unknown): string => {
     if (cause.code === 'chat_full') return 'This chat is full. Start a new one to keep going.';
     if (cause.code === 'assistant_off') return 'The assistant is not switched on here yet.';
     if (cause.status === 429) return 'That was a lot of questions at once. Wait a minute and try again.';
-    if (cause.status === 403) return 'You don’t have access to analytics.';
+    if (cause.status === 403) return 'Sign in as a teammate to use Loopy.';
     if (cause.status === 404) return 'That chat is no longer there.';
   }
   return 'Something went wrong. Please try again.';
 };
 
-export function useAssistant(page: AssistantAsk['page']) {
+export function useAssistant(readPage: () => AssistantAsk['page']) {
   const [usage, setUsage] = useState<AssistantUsage | null>(null);
   const [chat, setChat] = useState<AssistantChat | null>(null);
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
@@ -29,15 +29,17 @@ export function useAssistant(page: AssistantAsk['page']) {
   const running = useRef<AbortController | null>(null);
   const busy = status !== null;
 
+  const refreshUsage = useCallback(() => {
+    assistantApi.usage().then(setUsage, () => undefined);
+  }, []);
+
   useEffect(() => {
-    let live = true;
-    assistantApi.usage().then((u) => live && setUsage(u), () => undefined);
+    refreshUsage();
     return () => {
-      live = false;
       turn.current += 1;
       running.current?.abort();
     };
-  }, []);
+  }, [refreshUsage]);
 
   const leave = useCallback(() => {
     turn.current += 1;
@@ -75,7 +77,7 @@ export function useAssistant(page: AssistantAsk['page']) {
     const controller = new AbortController();
     running.current = controller;
     const draft: AssistantMessage = {
-      id: 'sending', role: 'user', text: question, quote, blocks: [], checked: true, rating: null, createdAt: Date.now(),
+      id: 'sending', role: 'user', text: question, quote, blocks: [], checked: true, rating: null, feedback: null, createdAt: Date.now(),
     };
     setError(null);
     setBlocks([]);
@@ -83,7 +85,7 @@ export function useAssistant(page: AssistantAsk['page']) {
     setMessages((was) => [...was, draft]);
     let ended = false;
     try {
-      await assistantApi.ask({ chatId: chat?.id ?? null, question, quote, page }, controller.signal, (event) => {
+      await assistantApi.ask({ chatId: chat?.id ?? null, question, quote, page: readPage() }, controller.signal, (event) => {
         if (!here()) return;
         if (event.type === 'start') {
           setChat(event.chat);
@@ -99,6 +101,7 @@ export function useAssistant(page: AssistantAsk['page']) {
         } else {
           ended = true;
           setError(event.message);
+          if (event.usage) setUsage(event.usage);
         }
       });
       if (here() && !ended) setError('The answer was cut off. Please try again.');
@@ -117,16 +120,24 @@ export function useAssistant(page: AssistantAsk['page']) {
     }
   };
 
-  const rate = (id: string, rating: AssistantMessage['rating']) => {
-    const set = (value: AssistantMessage['rating']) => setMessages((was) => was.map((m) => (m.id === id ? { ...m, rating: value } : m)));
-    const before = messages.find((m) => m.id === id)?.rating ?? null;
-    set(rating);
-    assistantApi.rate(id, rating).catch(() => set(before));
+  /** Resolves false when it was not saved, so nobody is thanked for feedback that went nowhere. */
+  const rate = async (id: string, rating: AssistantMessage['rating'], reason?: string): Promise<boolean> => {
+    const before = messages.find((m) => m.id === id);
+    if (!before) return false;
+    const put = (next: Pick<AssistantMessage, 'rating' | 'feedback'>) => setMessages((was) => was.map((m) => (m.id === id ? { ...m, ...next } : m)));
+    put({ rating, feedback: reason ?? (rating === before.rating ? before.feedback : null) });
+    try {
+      await assistantApi.rate(id, rating, reason);
+      return true;
+    } catch {
+      put({ rating: before.rating, feedback: before.feedback });
+      return false;
+    }
   };
 
   const asked = messages.filter((m) => m.role === 'user').length;
-  const spent = usage ? Math.max(usage.you, usage.shop) >= 100 : false;
-  return { usage, chat, messages, status, blocks, error, freshId, busy, asked, spent, full: asked >= QUESTIONS_PER_CHAT, ask, open, startNew, rate };
+  const spent = usage?.spent ?? false;
+  return { usage, chat, messages, status, blocks, error, freshId, busy, asked, spent, full: asked >= QUESTIONS_PER_CHAT, ask, open, startNew, rate, refreshUsage };
 }
 
 export type Assistant = ReturnType<typeof useAssistant>;

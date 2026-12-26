@@ -687,6 +687,13 @@
                         "when":  1799073600000,
                         "tag":  "1680_assistant",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  98,
+                        "version":  "7",
+                        "when":  1799160000000,
+                        "tag":  "1690_assistant_feedback",
+                        "breakpoints":  true
                     }
                 ]
 }

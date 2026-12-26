@@ -33,11 +33,12 @@ export function internalCaller(
   identity: InternalIdentity,
   env: unknown,
   ctx: unknown,
+  era: 'prelaunch' | 'launch' = 'launch',
 ): Call {
   return async (method, path, body, cartId) => {
     const headers: Record<string, string> = {
       origin: configuredOrigins()[0] ?? '',
-      [ERA_HEADER]: 'launch',
+      [ERA_HEADER]: era,
       'x-real-ip': `mcp:${identity.customer?.id ?? identity.user?.id ?? 'link'}`,
     };
     if (body !== undefined) headers['content-type'] = 'application/json';

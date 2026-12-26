@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Check, Copy } from 'lucide-react';
 import { apiFetch } from '../../data/api';
-import type { Guide } from '../../../shared/guides';
+import type { Guide, GuideStep } from '../../../shared/guides';
 import { Button } from '../ui/primitives';
 import { useToast } from '../ui/Toast';
 
@@ -31,26 +31,71 @@ function stored(): Run | null {
   }
 }
 
-/** The last visible match, because a window opened over the page mounts after it. */
-function find(anchor: string): HTMLElement | null {
-  const all = [...document.querySelectorAll<HTMLElement>(`[data-spotlight="${CSS.escape(anchor)}"]`)];
-  return all.reverse().find((el) => el.getClientRects().length > 0) ?? null;
+const START = 'plaspool:guide';
+const SEARCH_MS = 200;
+/** Where each plain-words anchor looks, and where the words sit inside a match. */
+const BY_WORDS: Record<string, { in: string; words?: string }> = {
+  field: { in: '.field, label.check, label.tsel__show', words: '.field__label, label' },
+  button: { in: '.btn, .menu__item, [role="menuitem"], .cellbtn, .fold__head, main button, .modal button' },
+  section: { in: '.card', words: '.card__title' },
+  row: { in: '.main tbody tr' },
+};
+const tidy = (text: string | null | undefined) => (text ?? '').replace(/…/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+const visible = (el: HTMLElement) => el.getClientRects().length > 0 && !el.closest('.spot, .lp-panel, .lp-dock');
+
+function wordsOf(el: HTMLElement, inner?: string): string[] {
+  const at = inner ? (el.querySelector<HTMLElement>(inner) ?? el) : el;
+  return [tidy(el.getAttribute('aria-label')), tidy(at.textContent)];
 }
 
-function useAnchorBox(anchor: string | null): Box | null {
+/** Runs a guide straight away, for one that arrived with an answer instead of through a link. */
+export function startGuide(guide: Guide): void {
+  window.dispatchEvent(new CustomEvent(START, { detail: guide }));
+}
+
+/** The last visible match, because a window opened over the page mounts after it. */
+function find({ anchor, target }: GuideStep): HTMLElement | null {
+  if (anchor === 'screen') return null;
+  const by = BY_WORDS[anchor];
+  if (!by) {
+    const all = [...document.querySelectorAll<HTMLElement>(`[data-spotlight="${CSS.escape(anchor)}"]`)];
+    return all.reverse().find(visible) ?? null;
+  }
+  const wanted = tidy(target);
+  if (!wanted) return null;
+  const all = [...document.querySelectorAll<HTMLElement>(by.in)].reverse().filter(visible);
+  const matching = (test: (words: string) => boolean) => all.find((el) => wordsOf(el, by.words).some(test)) ?? null;
+  return (
+    matching((words) => words === wanted) ??
+    matching((words) => words.startsWith(wanted)) ??
+    (anchor === 'row' ? matching((words) => words.includes(wanted)) : null)
+  );
+}
+
+function useAnchor(step: GuideStep | null): { box: Box | null; found: RefObject<HTMLElement | null> } {
   const [box, setBox] = useState<Box | null>(null);
+  const found = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    let seen: HTMLElement | null = null;
     let frame = 0;
-    const measure = () => {
-      const el = anchor ? find(anchor) : null;
-      if (el && el !== seen) {
-        const r = el.getBoundingClientRect();
-        if (r.top < 60 || r.bottom > window.innerHeight - 40) el.scrollIntoView({ block: 'center' });
+    let searched = 0;
+    found.current = null;
+    const measure = (now: number) => {
+      const before = found.current;
+      if (step && now - searched > SEARCH_MS) {
+        searched = now;
+        found.current = find(step);
       }
-      seen = el;
-      const r = el?.getBoundingClientRect();
-      const next = r ? { top: r.top, left: r.left, width: r.width, height: r.height } : null;
+      const el = found.current;
+      if (el && el !== before) {
+        const r = el.getBoundingClientRect();
+        if (r.top < 60 || r.bottom > window.innerHeight - 40) {
+          el.scrollIntoView({ block: 'center' });
+          /* It scrolls the locked window too, which would cut off the top bar. */
+          document.documentElement.scrollTop = 0;
+        }
+      }
+      const r = el?.isConnected ? el.getBoundingClientRect() : undefined;
+      const next = r && r.width > 0 ? { top: r.top, left: r.left, width: r.width, height: r.height } : null;
       setBox((was) =>
         was === next ||
         (was && next && was.top === next.top && was.left === next.left && was.width === next.width && was.height === next.height)
@@ -61,8 +106,8 @@ function useAnchorBox(anchor: string | null): Box | null {
     };
     frame = requestAnimationFrame(measure);
     return () => cancelAnimationFrame(frame);
-  }, [anchor]);
-  return box;
+  }, [step]);
+  return { box, found };
 }
 
 function placeCard(box: Box | null, height: number): CSSProperties {
@@ -75,16 +120,27 @@ function placeCard(box: Box | null, height: number): CSSProperties {
   return above > GAP ? { width, left, top: above } : { width, left, bottom: GAP };
 }
 
-/** Runs a guide made by the admin MCP server. It points; it never presses anything itself. */
+/** Runs a guide made by the admin MCP server or by Loopy. It points; it never presses anything itself. */
 export function Spotlight() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const toast = useToast();
   const [run, setRun] = useState<Run | null>(stored);
   const [copied, setCopied] = useState(false);
   const [height, setHeight] = useState(180);
   const card = useRef<HTMLDivElement>(null);
   const id = params.get('guide');
+
+  useEffect(() => {
+    const start = (event: Event) => {
+      const guide = (event as CustomEvent<Guide>).detail;
+      setRun({ guide, index: 0 });
+      navigate(guide.steps[0]?.path ?? guide.path);
+    };
+    window.addEventListener(START, start);
+    return () => window.removeEventListener(START, start);
+  }, [navigate]);
 
   useEffect(() => {
     if (!id) return;
@@ -120,7 +176,8 @@ export function Spotlight() {
   }, [run]);
 
   const step = run?.guide.steps[run.index] ?? null;
-  const box = useAnchorBox(step?.anchor ?? null);
+  const { box, found } = useAnchor(step);
+  const whole = step?.anchor === 'screen';
   const total = run?.guide.steps.length ?? 0;
 
   const go = (by: number) =>
@@ -130,15 +187,24 @@ export function Spotlight() {
       return index >= was.guide.steps.length ? null : { ...was, index: Math.max(0, index) };
     });
 
+  /* The step before may still be saving, so the next screen waits for its window or save bar to go. */
+  const away = step?.path && step.path !== pathname ? step.path : null;
+  useEffect(() => {
+    if (!away) return;
+    const timer = window.setInterval(() => {
+      if (!document.querySelector('.modal__scrim, .savebar')) navigate(away);
+    }, 300);
+    return () => window.clearInterval(timer);
+  }, [away, navigate]);
+
   useEffect(() => {
     if (step?.advance !== 'click') return;
     const onClick = (event: MouseEvent) => {
-      const target = event.target as Element | null;
-      if (target?.closest(`[data-spotlight="${CSS.escape(step.anchor)}"]`)) window.setTimeout(() => go(1), 0);
+      if (found.current?.contains(event.target as Node)) window.setTimeout(() => go(1), 0);
     };
     document.addEventListener('click', onClick, true);
     return () => document.removeEventListener('click', onClick, true);
-  }, [step]);
+  }, [step, found]);
 
   useLayoutEffect(() => {
     if (card.current) setHeight(card.current.offsetHeight);
@@ -159,7 +225,7 @@ export function Spotlight() {
           {run.guide.title} · {run.index + 1} of {total}
         </p>
         <h2 className="spot__title">{step.title}</h2>
-        <p className="spot__body">{box ? step.body : 'Finish what is open, or go back to the start of this guide.'}</p>
+        <p className="spot__body">{box || whole ? step.body : 'Finish what is open. If this is not on the screen, skip it or start again.'}</p>
         {step.value ? (
           <button
             type="button"
@@ -173,19 +239,23 @@ export function Spotlight() {
         ) : null}
         <div className="spot__foot">
           <Button tone="plain" onClick={() => setRun(null)}>
-            End
+            Stop
           </Button>
           {run.index > 0 ? <Button onClick={() => go(-1)}>Back</Button> : null}
-          {!box ? (
-            <Button
-              tone="primary"
-              onClick={() => {
-                setRun({ ...run, index: 0 });
-                navigate(run.guide.path);
-              }}
-            >
-              Start again
-            </Button>
+          {!box && !whole ? (
+            <>
+              <Button
+                onClick={() => {
+                  setRun({ ...run, index: 0 });
+                  navigate(run.guide.path);
+                }}
+              >
+                Start again
+              </Button>
+              <Button tone="primary" onClick={() => go(1)}>
+                {run.index + 1 === total ? 'End here' : 'Skip'}
+              </Button>
+            </>
           ) : step.advance === 'click' ? null : (
             <Button tone="primary" onClick={() => go(1)}>
               {run.index + 1 === total ? 'Done' : 'Next'}

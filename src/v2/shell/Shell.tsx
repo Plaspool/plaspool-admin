@@ -12,6 +12,10 @@ import { AlertsBell } from './Alerts';
 import { EraSwitch } from './EraSwitch';
 import { InstallButton } from './InstallButton';
 import { Palette } from './Palette';
+import { ASSISTANT_NAME } from '../../../shared/assistant';
+import { Loopy } from '../assistant/Loopy';
+import { LoopyEverywhere } from '../assistant/LoopyEverywhere';
+import { setPlace, usePlace } from '../assistant/place';
 import { Spotlight } from './Spotlight';
 import { useSettings } from '../../data/settings';
 
@@ -168,6 +172,7 @@ function HandoverPrompt() {
 }
 
 export function Shell({ storeName, userName }: { storeName: string; userName: string }) {
+  const loopy = usePlace();
   const navigate = useNavigate();
   const { pathname } = useLocation();
   /* The era the screens below are drawn from. Read here so the outlet can be
@@ -312,6 +317,15 @@ export function Shell({ storeName, userName }: { storeName: string; userName: st
                   AI assistant
                 </MenuItem>
                 <MenuItem
+                  icon={<Loopy size={16} />}
+                  onSelect={() => {
+                    close();
+                    setPlace({ hidden: !loopy.hidden });
+                  }}
+                >
+                  {loopy.hidden ? `Show ${ASSISTANT_NAME}` : `Hide ${ASSISTANT_NAME}`}
+                </MenuItem>
+                <MenuItem
                   icon={<LogOut aria-hidden="true" />}
                   onSelect={() => {
                     close();
@@ -387,6 +401,7 @@ export function Shell({ storeName, userName }: { storeName: string; userName: st
         </main>
       </div>
 
+      <LoopyEverywhere />
       <Spotlight />
       <Palette open={searchOpen} onClose={() => setSearchOpen(false)} />
     </div>
