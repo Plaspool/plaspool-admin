@@ -8,7 +8,9 @@ import { limit } from '../../../middleware/ratelimit';
 import { requireAuth } from '../../../middleware/session';
 import { NotFoundError } from '../../../repo/errors';
 import { requestEra } from '../../era';
+import { hasDomain } from '../../../../shared/roles';
 import { answer } from './answer';
+import { askedPeriod } from './period';
 import { addUsage, deleteChat, findChat, listChats, listMessages, rateMessage, readUsage, saveMessage, startChat } from './repo';
 
 const TITLE_MAX = 60;
@@ -125,7 +127,14 @@ assistantRoutes.post(`${BASE}/ask`, auth, async (c) => {
         try {
           const found = await answer({
             ai,
-            scope: { db, now, era },
+            scope: {
+              db,
+              now,
+              era,
+              pageDays: body.page.days ?? 30,
+              asked: askedPeriod(body.question, now),
+              seesCustomers: hasDomain(user.role, 'customers'),
+            },
             page: body.page,
             history,
             question,

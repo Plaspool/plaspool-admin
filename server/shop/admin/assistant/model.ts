@@ -36,7 +36,7 @@ export async function askModel(
     tools: a.tools,
     tool_choice: a.mayCall ? 'auto' : 'none',
     max_completion_tokens: 700,
-    temperature: 0.2,
+    temperature: 0,
     chat_template_kwargs: { enable_thinking: false },
   };
   return readReply(await ai.run(MODEL, input), JSON.stringify(a.messages).length + JSON.stringify(a.tools).length);
