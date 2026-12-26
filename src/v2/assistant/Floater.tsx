@@ -14,12 +14,14 @@ export function Floater({ busy, onOpen }: { busy: boolean; onOpen: () => void })
   const [drag, setDrag] = useState<{ x: number; y: number } | null>(null);
   const from = useRef<{ x: number; y: number; dx: number; dy: number; moved: boolean } | null>(null);
   const box = useRef<HTMLDivElement>(null);
+  /* Coming back out of the panel, he has already glided into place. */
+  const [glided] = useState(() => document.documentElement.classList.contains('lp-morph'));
 
   if (place.hidden) {
     return (
       <button
         type="button"
-        className={`lp-peek is-${place.side}`}
+        className={`lp-peek is-${place.side}${glided ? '' : ' is-new'}`}
         style={{ '--down': place.down } as CSSProperties}
         aria-label={`Bring ${ASSISTANT_NAME} back`}
         title={`Bring ${ASSISTANT_NAME} back`}
@@ -58,7 +60,7 @@ export function Floater({ busy, onOpen }: { busy: boolean; onOpen: () => void })
   return (
     <div
       ref={box}
-      className={`lp-float is-${place.side}${drag ? ' is-held' : ''}`}
+      className={`lp-float is-${place.side}${drag ? ' is-held' : ''}${glided ? '' : ' is-new'}`}
       style={(drag ? { left: drag.x, top: drag.y, right: 'auto' } : { '--down': place.down }) as CSSProperties}
     >
       <button
