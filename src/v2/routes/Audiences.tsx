@@ -7,7 +7,9 @@ import {
 } from '../../data/api-marketing';
 import { ApiError } from '../../data/errors';
 import { KIND_COPY, KIND_OPTIONS } from '../../routes/marketing/audience-kinds';
+import { everyoneWords, launchApi, peopleWords, reachWords, type AudienceReach } from '../data/launch';
 import { shortDate } from '../lib/format';
+import { useAsync } from '../lib/useAsync';
 import { PageHeader } from '../ui/Page';
 import { Banner, Button, EmptyState } from '../ui/primitives';
 import { DataTable, IdCell, type Column } from '../ui/DataTable';
@@ -35,6 +37,8 @@ function usedBy(a: Audience): string {
 
 export default function Audiences() {
   const toast = useToast();
+  const [counted, setCounted] = useState(0);
+  const reach = useAsync((signal) => launchApi.reach(signal), [counted]).data ?? null;
   const [rows, setRows] = useState<Audience[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -110,8 +114,18 @@ export default function Audiences() {
       ),
     },
     {
-      key: 'used',
+      key: 'reach',
       mobile: 'keep',
+      header: 'People',
+      render: (a) => (
+        <span className="reach">
+          <Users aria-hidden="true" />
+          {reachWords(a, reach) ?? 'Counting…'}
+        </span>
+      ),
+    },
+    {
+      key: 'used',
       header: 'Used by',
       render: (a) => <span className="muted">{usedBy(a)}</span>,
     },
@@ -230,8 +244,10 @@ export default function Audiences() {
         <AudienceModal
           audience={editing === 'new' ? null : editing}
           onClose={() => setEditing('closed')}
+          reach={reach}
           onDone={(next) => {
             adopt(next);
+            setCounted((n) => n + 1);
             setEditing('closed');
           }}
         />
@@ -268,10 +284,12 @@ export default function Audiences() {
 
 function AudienceModal({
   audience,
+  reach,
   onClose,
   onDone,
 }: {
   audience: Audience | null;
+  reach: AudienceReach | null;
   onClose: () => void;
   onDone: (next: Audience) => void;
 }) {
@@ -382,10 +400,17 @@ function AudienceModal({
           {KIND_OPTIONS.map((o) => (
             <option key={o.value} value={o.value}>
               {o.label}
+              {reach?.kinds[o.value] === undefined ? '' : ` (${reach.kinds[o.value]!.toLocaleString('en-NG')})`}
             </option>
           ))}
         </SelectField>
         <span className="field__hint">{KIND_COPY[kind].help}</span>
+        {reach ? (
+          <span className="reach">
+            <Users aria-hidden="true" />
+            {kind === 'everyone' ? everyoneWords(reach.kinds.everyone) : peopleWords(reach.kinds[kind] ?? 0)}
+          </span>
+        ) : null}
         <TextArea
           label="Also include these emails (optional)"
           rows={5}

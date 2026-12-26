@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
 import {
   Archive,
   GraduationCap,
@@ -51,6 +51,8 @@ import { Defs } from '../ui/Defs';
 import { Modal } from '../ui/Modal';
 import { MenuItem } from '../ui/Menu';
 import { AffixField, Checkbox, MoneyField, SelectField, TextArea, TextField } from '../ui/Field';
+import { launchApi } from '../data/launch';
+import { LaunchModal, LinkedItems, PauseModal, linkedSummary } from './PromotionLaunch';
 import { WhoFields } from './PromotionWho';
 import { evidenceProblems } from './PromotionEvidence';
 import { SaveBar } from '../ui/SaveBar';
@@ -241,7 +243,7 @@ function plain(d: Draft) {
   };
 }
 
-type Section = 'discount' | 'who' | 'dates' | 'words' | 'email' | 'more';
+type Section = 'discount' | 'who' | 'dates' | 'links' | 'words' | 'email' | 'more';
 
 export default function PromotionDetail() {
   const { id = '' } = useParams<{ id: string }>();
@@ -258,12 +260,17 @@ export default function PromotionDetail() {
 
   const [open, setOpen] = useState<Section | null>(null);
   const [archiving, setArchiving] = useState(false);
+  const [params, setParams] = useSearchParams();
+  const [switching, setSwitching] = useState<'active' | 'paused' | null>(
+    params.has('turn-on') ? 'active' : null,
+  );
 
   /* Two reads that are not the programme row. The discount list is the ONLY way to see
      what the attached code is actually worth — there is no `GET /discounts/:id`. The
      promotion list is here to say WHICH of those codes is automatic, because
      `Discount` carries no `apply_mode` and a typable code must not be offered as a
      member's copy source. */
+  const launch = useAsync((signal) => launchApi.get(id, signal), [id, row?.revision]);
   const codesAsync = useAsync((signal) => discountsApi.list(signal), []);
   const programmesAsync = useAsync((signal) => promotionsApi.list(signal), []);
   /* The saved audience buckets for the aim picker below. Read like `Banners.tsx` reads
@@ -355,6 +362,9 @@ export default function PromotionDetail() {
   const endsAt = parseWhen(draft.endsAt);
   if (draft.startsAt.trim() && startsAt === null) errors.startsAt = 'That start date is not readable.';
   if (draft.endsAt.trim() && endsAt === null) errors.endsAt = 'That end date is not readable.';
+  if (offerChanged && endsAt !== null && arm.arm?.endsAt != null && arm.arm.endsAt > endsAt) {
+    errors.offerEnds = 'The discount can’t end after the promotion.';
+  }
   if (startsAt !== null && endsAt !== null && endsAt <= startsAt) {
     errors.endsAt = 'The end date must be after the start date.';
   }
@@ -432,6 +442,11 @@ export default function PromotionDetail() {
 
   /** A status change is immediate and touches only the status column, so an unsaved
    *  edit on screen is neither lost nor silently shipped with it. */
+  function stopSwitching() {
+    setSwitching(null);
+    if (params.has('turn-on')) setParams({}, { replace: true });
+  }
+
   async function setStatus(status: PromotionStatus) {
     if (saving || !row) return;
     setSaving(true);
@@ -462,6 +477,7 @@ export default function PromotionDetail() {
     } finally {
       setSaving(false);
       setArchiving(false);
+      stopSwitching();
     }
   }
 
@@ -629,8 +645,10 @@ export default function PromotionDetail() {
               {main ? (
                 <Button
                   tone={main.to === 'active' ? 'primary' : 'default'}
-                  disabled={saving}
-                  onClick={() => void setStatus(main.to)}
+                  data-spotlight="promotion-switch"
+                  disabled={saving || dirty}
+                  title={dirty ? 'Save your changes first' : undefined}
+                  onClick={() => setSwitching(main.to === 'active' ? 'active' : 'paused')}
                 >
                   {main.icon}
                   {main.label}
@@ -642,7 +660,7 @@ export default function PromotionDetail() {
 
         <div className="form2__main">
           <div className="folds">
-            <Disclosure
+            <Disclosure spotlight="promotion-discount"
               title="Discount"
               {...fold('discount', discountDraft, [
                 'offerPercent',
@@ -783,7 +801,7 @@ export default function PromotionDetail() {
               />
             </Disclosure>
 
-            <Disclosure
+            <Disclosure spotlight="promotion-dates"
               title="Dates"
               {...fold('dates', dateWords(startsAt, endsAt), ['startsAt', 'endsAt'])}
             >
@@ -801,11 +819,15 @@ export default function PromotionDetail() {
                   type="datetime-local"
                   value={draft.endsAt}
                   error={errors.endsAt ?? null}
-                  hint="Empty means no end."
+                  hint="Empty means no end. Moving it earlier also stops linked banners and posts."
                   onChange={(e) => set('endsAt', e.target.value)}
                 />
               </div>
             </Disclosure>
+
+              <Disclosure spotlight="promotion-links" title="Banners and blog posts" {...fold('links', linkedSummary(launch.data ?? null), [])}>
+                <LinkedItems promotion={row} launch={launch} />
+              </Disclosure>
 
             <Disclosure
               title="Name and description"
@@ -949,6 +971,29 @@ export default function PromotionDetail() {
         </Modal>
       ) : null}
 
+      {switching === 'active' && row.status !== 'active' && !archived ? (
+        <LaunchModal
+          promotion={row}
+          launch={launch}
+          discount={hasCode ? discountNow : null}
+          limit={code?.maxRedemptions ?? null}
+          big={(code?.percentBps ?? 0) >= 3000}
+          saving={saving}
+          onClose={stopSwitching}
+          onConfirm={() => void setStatus('active')}
+        />
+      ) : null}
+
+      {switching === 'paused' && row.status === 'active' ? (
+        <PauseModal
+          promotion={row}
+          launch={launch}
+          saving={saving}
+          onClose={stopSwitching}
+          onConfirm={() => void setStatus('paused')}
+        />
+      ) : null}
+
       {archiving ? (
         <Modal
           title={`Archive “${row.name}”?`}
@@ -964,6 +1009,7 @@ export default function PromotionDetail() {
         >
           <p className="po__line">
             This ends the promotion for good and can’t be undone. To stop for a while, use Pause.
+            {(launch.data?.posts.length ?? 0) > 0 ? ' Its blog posts stay hidden unless you unlink them first.' : ''}
           </p>
         </Modal>
       ) : null}

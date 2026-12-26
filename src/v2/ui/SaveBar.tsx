@@ -55,6 +55,7 @@ export function SaveBar({
       <button
         type="button"
         className="savebar__btn savebar__btn--save"
+        data-spotlight="save-changes"
         onClick={onSave}
         disabled={disabled || saving}
       >

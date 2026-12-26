@@ -12,6 +12,7 @@ import {
   listAudiences,
   patchAudience,
 } from './repo';
+import { audienceReach } from './membership';
 import type { AppEnv } from '../../app-env';
 
 export const routes = new Hono<AppEnv>();
@@ -47,6 +48,8 @@ routes.get('/audiences', auth, async (c) => {
   const audiences = await listAudiences(currentDb(c));
   return c.json({ audiences });
 });
+
+routes.get('/audiences/reach', auth, async (c) => c.json({ reach: await audienceReach(currentDb(c)) }));
 
 routes.get('/audiences/:id', auth, async (c) => {
   const id = pathParam(c, 'id');

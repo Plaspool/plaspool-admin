@@ -810,6 +810,8 @@ export const marketingBanners = pgTable(
     priority: integer('priority').notNull().default(0),
     audienceId: text('audience_id'),
     imageId: text('image_id'),
+    promotionId: text('promotion_id'),
+    popup: jsonb('popup').notNull().default(sql`'{}'::jsonb`),
     revision: integer('revision').notNull().default(1),
     createdAt: epochMs('created_at').notNull(),
     updatedAt: epochMs('updated_at').notNull(),

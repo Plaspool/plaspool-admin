@@ -1,3 +1,4 @@
+import { Users } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { Audience } from '../../data/api-marketing';
 import { KIND_COPY } from '../../routes/marketing/audience-kinds';
@@ -7,6 +8,7 @@ import {
   type PromotionJoinMode,
   type PromotionReapplyPolicy,
 } from '../data/promotions';
+import { reachWords, useReach } from '../data/launch';
 import { Segmented, SelectField, TextField } from '../ui/Field';
 import { EvidenceBuilder } from './PromotionEvidence';
 
@@ -40,6 +42,8 @@ export function WhoFields({
   onChange: (patch: Partial<WhoValue>) => void;
 }) {
   const picked = value.audienceId === '' ? null : audiences.find((a) => a.id === value.audienceId) ?? null;
+  const reach = useReach();
+  const size = picked ? reachWords(picked, reach) : null;
   const joining = picked?.kind !== 'everyone' || paysReward || Boolean(errors.evidence || errors.cooldown);
 
   return (
@@ -54,12 +58,19 @@ export function WhoFields({
           {audiences.map((a) => (
             <option key={a.id} value={a.id}>
               {a.name}
+              {reach?.audiences[a.id] === undefined ? '' : ` (${reach.audiences[a.id]!.toLocaleString('en-NG')})`}
             </option>
           ))}
           {value.audienceId !== '' && picked === null ? (
             <option value={value.audienceId}>Audience not found</option>
           ) : null}
         </SelectField>
+        {size ? (
+          <span className="reach">
+            <Users aria-hidden="true" />
+            {size}
+          </span>
+        ) : null}
         <span className="field__hint">
           {loadError
             ? 'Your audiences did not load. Reload the page to pick one.'

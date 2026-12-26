@@ -131,6 +131,7 @@ const fieldMessage = (field: string): string =>
  */
 const CHIP: Record<DerivedBannerStatus, string> = {
   draft: 'chip--draft',
+  waiting: 'bnrchip--scheduled',
   scheduled: 'bnrchip--scheduled',
   live: 'bnrchip--live',
   ended: 'bnrchip--ended',
@@ -139,6 +140,7 @@ const CHIP: Record<DerivedBannerStatus, string> = {
 
 const WHAT: Record<DerivedBannerStatus, string> = {
   draft: 'Draft',
+  waiting: 'Waiting',
   scheduled: 'Scheduled',
   live: 'Live',
   ended: 'Ended',
@@ -1777,6 +1779,8 @@ function sentenceFor(
   switch (derived) {
     case 'draft':
       return 'Off. Nothing is shown and nothing is scheduled — switch it on when the words are right.';
+    case 'waiting':
+      return 'Shows when its promotion is on.';
     case 'scheduled':
       return schedule.startsAt === null
         ? 'Waiting for its window to open.'

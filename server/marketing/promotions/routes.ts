@@ -23,6 +23,11 @@ import {
   noteGrant,
   patchPromotion,
 } from './repo';
+import { SHOP_POSTS } from '../../../shared/marketing/launch';
+import { assertAuthorized } from '../../authorize';
+import { getPost, publishPost } from '../../repo/posts';
+import { revalidateBlog, revalidateMarketing } from '../../shop/catalog/revalidate';
+import { linkPost, linkedPosts, promotionLaunch, unlinkPost } from './launch';
 import type { AppEnv } from '../../app-env';
 import type {
   PromotionDraft,
@@ -447,6 +452,8 @@ const PatchPromotionBody = z
 
 // --------------------------------------------------------------------- routes
 
+const UUID = /^[0-9a-f-]{36}$/i;
+
 routes.get('/promotions', auth, async (c) => {
   return c.json({ promotions: await listPromotions(currentDb(c)) });
 });
@@ -492,12 +499,53 @@ routes.post('/promotions', staff, async (c) => {
 routes.patch('/promotions/:id', staff, async (c) => {
   const id = pathParam(c, 'id');
   const { expectedRevision, ...patch } = await readJson(c, PatchPromotionBody);
-  const promotion = await patchPromotion(currentDb(c), id, patch, {
+  const db = currentDb(c);
+  const posts = await linkedPosts(db, id);
+  if (patch.status === 'active') {
+    /* Before the promotion opens, not after: until then a published post stays hidden,
+       so a failed save can never leave one showing on its own. */
+    for (const post of posts.filter((p) => p.status === 'draft')) {
+      await publishPost(db, post.ref, currentUser(c));
+    }
+  }
+  const promotion = await patchPromotion(db, id, patch, {
     expectedRevision,
     actorId: currentUser(c).id,
     now: Date.now(),
   });
+  revalidateMarketing();
+  if (posts.length > 0) revalidateBlog();
   return c.json({ promotion });
+});
+
+routes.get('/promotions/:id/launch', auth, async (c) =>
+  c.json({ launch: await promotionLaunch(currentDb(c), pathParam(c, 'id')) }),
+);
+
+routes.put('/promotions/:id/posts/:ref', staff, async (c) => {
+  const db = currentDb(c);
+  const id = pathParam(c, 'id');
+  const ref = pathParam(c, 'ref');
+  const body = await readJson(
+    c,
+    z.object({ endsAt: z.number().int().min(0).max(8_640_000_000_000_000).nullable() }).strict(),
+  );
+  if (!SHOP_POSTS.some((post) => post.slug === ref)) {
+    const post = UUID.test(ref) ? await getPost(db, ref) : null;
+    if (!post) throw new BadRequestError('post');
+    assertAuthorized(post, currentUser(c), 'write');
+  }
+  await linkPost(db, { promotionId: id, ref, endsAt: body.endsAt, actorId: currentUser(c).id, now: Date.now() });
+  revalidateBlog();
+  return c.json({ launch: await promotionLaunch(db, id) });
+});
+
+routes.delete('/promotions/:id/posts/:ref', staff, async (c) => {
+  const db = currentDb(c);
+  const id = pathParam(c, 'id');
+  await unlinkPost(db, id, pathParam(c, 'ref'));
+  revalidateBlog();
+  return c.json({ launch: await promotionLaunch(db, id) });
 });
 
 /**

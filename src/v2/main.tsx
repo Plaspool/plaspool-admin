@@ -9,6 +9,7 @@ import './styles/add-ons.css';
 import './styles/shipping.css';
 import './styles/manual-orders.css';
 import './styles/promotions.css';
+import './styles/launch.css';
 import './styles/analytics.css';
 import './styles/shell.css';
 import './styles/mcp.css';

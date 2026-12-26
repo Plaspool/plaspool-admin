@@ -17,7 +17,15 @@
  * intent crossed with the clock.
  */
 
-export type DerivedBannerStatus = 'draft' | 'scheduled' | 'live' | 'ended' | 'archived';
+export type DerivedBannerStatus = 'draft' | 'waiting' | 'scheduled' | 'live' | 'ended' | 'archived';
+
+export interface BannerPromotion {
+  id: string;
+  name: string;
+  status: 'draft' | 'active' | 'paused' | 'archived';
+  startsAt: number | null;
+  endsAt: number | null;
+}
 
 export interface BannerSchedule {
   status: 'draft' | 'live' | 'archived';
@@ -25,6 +33,8 @@ export interface BannerSchedule {
   startsAt: number | null;
   /** Epoch ms, exclusive. Null means "until someone turns it off". */
   endsAt: number | null;
+  /** The promotion it belongs to. It never shows outside that promotion. */
+  promotion?: BannerPromotion | null;
 }
 
 /**
@@ -41,7 +51,17 @@ export interface BannerSchedule {
 export function deriveBannerStatus(banner: BannerSchedule, now: number): DerivedBannerStatus {
   if (banner.status === 'archived') return 'archived';
   if (banner.status === 'draft') return 'draft';
-  if (banner.startsAt !== null && banner.startsAt > now) return 'scheduled';
+  const owner = banner.promotion ?? null;
   if (banner.endsAt !== null && banner.endsAt <= now) return 'ended';
+  if (owner && (owner.status === 'archived' || (owner.endsAt !== null && owner.endsAt <= now))) return 'ended';
+  if (owner && owner.status !== 'active') return 'waiting';
+  if (owner?.startsAt != null && owner.startsAt > now) return 'scheduled';
+  if (banner.startsAt !== null && banner.startsAt > now) return 'scheduled';
   return 'live';
+}
+
+/** When it really stops: its own end, or the promotion's, whichever is first. */
+export function bannerEnd(banner: BannerSchedule): number | null {
+  const ends = [banner.endsAt, banner.promotion?.endsAt ?? null].filter((v): v is number => v !== null);
+  return ends.length === 0 ? null : Math.min(...ends);
 }

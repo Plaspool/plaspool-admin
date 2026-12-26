@@ -12,6 +12,7 @@ import {
 } from './query';
 import { encodeCursor, pageLimit, rejectNul, requireCursor } from './cursor';
 import { BadRequestError } from './errors';
+import { notHeldByPromotion } from '../marketing/promotions/held';
 import { rowToPublicPost, rowToPublicPostDetail } from './public-projection';
 import type { PublicPost, PublicPostDetail } from '../../shared/types';
 
@@ -91,7 +92,9 @@ function conjoin(names: readonly PublicConjunct[]): SQL {
  * index silently stops serving the list and every request sorts the whole
  * published set, which is a performance cliff with no error to notice.
  */
-export const PUBLIC_POST_PREDICATE: SQL = conjoin(PUBLIC_CONJUNCT_ORDER);
+export const PUBLIC_POST_PREDICATE: SQL = sql`${conjoin(PUBLIC_CONJUNCT_ORDER)} AND ${notHeldByPromotion(
+  sql`l.ref IN (p.id::text, p.slug)`,
+)}`;
 
 /**
  * Only for the mutation tests: the predicate with one conjunct removed.

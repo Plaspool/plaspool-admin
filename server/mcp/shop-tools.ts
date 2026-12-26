@@ -142,6 +142,23 @@ export function registerShopTools(
     },
   });
 
+  tool(server, 'see_offers', {
+    description: 'What is on in the shop right now for this customer: offers and announcements, with when they end. Discounts apply by themselves at checkout.',
+    input: {},
+    hints: READ,
+    run: async () => {
+      const { banners } = await call('GET', '/marketing/me/banners');
+      return {
+        offers: (banners as Json[]).map((b) => ({
+          title: b.title,
+          message: b.body,
+          link: b.ctaUrl === null ? null : new URL(b.ctaUrl, `${storefrontOrigin()}/`).href,
+          ends: b.endsAt === null ? null : new Date(b.endsAt).toISOString(),
+        })),
+      };
+    },
+  });
+
   tool(server, 'view_cart', {
     description: "The customer's basket. It is the same basket they see on the website when signed in.",
     input: {},
