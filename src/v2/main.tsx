@@ -13,6 +13,7 @@ import './styles/launch.css';
 import './styles/analytics.css';
 import './styles/shell.css';
 import './styles/mcp.css';
+import './styles/assistant.css';
 
 import { getSession, initSession, startSessionWatch, subscribe } from '../data/session';
 import { startSplash } from './shell/splash';
@@ -62,6 +63,7 @@ import Posts from './routes/Posts';
 import PostEditor from './routes/PostEditor';
 import PostEditorAdvanced from './routes/PostEditorAdvanced';
 import Analytics from './routes/Analytics';
+import { AnalyticsWithAssistant } from './assistant/AnalyticsWithAssistant';
 import AnalyticsProducts from './routes/AnalyticsProducts';
 import AnalyticsProduct from './routes/AnalyticsProduct';
 import AnalyticsDiscounts from './routes/AnalyticsDiscounts';
@@ -274,11 +276,16 @@ const router = createHashRouter([
       { path: '/emails/templates', element: <EmailTemplates /> },
       { path: '/emails/subscribers', element: <EmailSubscribers /> },
       { path: '/emails/outbox', element: <EmailOutbox /> },
-      { path: '/analytics', element: <Analytics /> },
-      { path: '/analytics/products', element: <AnalyticsProducts /> },
-      { path: '/analytics/products/:id', element: <AnalyticsProduct /> },
-      { path: '/analytics/discounts', element: <AnalyticsDiscounts /> },
-      { path: '/analytics/heard-from', element: <AnalyticsHeardFrom /> },
+      {
+        element: <AnalyticsWithAssistant />,
+        children: [
+          { path: '/analytics', element: <Analytics /> },
+          { path: '/analytics/products', element: <AnalyticsProducts /> },
+          { path: '/analytics/products/:id', element: <AnalyticsProduct /> },
+          { path: '/analytics/discounts', element: <AnalyticsDiscounts /> },
+          { path: '/analytics/heard-from', element: <AnalyticsHeardFrom /> },
+        ],
+      },
 
       /* ── settings ────────────────────────────────────────────────────── */
       { path: '/settings', element: <Settings /> },

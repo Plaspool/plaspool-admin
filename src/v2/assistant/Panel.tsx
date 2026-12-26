@@ -1,0 +1,345 @@
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { ArrowLeft, ArrowUp, Check, Copy, History, Maximize2, Minimize2, SquarePen, ThumbsDown, ThumbsUp, Trash2, X } from 'lucide-react';
+import { ASSISTANT_NAME, QUESTIONS_PER_CHAT, QUESTION_MAX, type AssistantChat, type AssistantMessage } from '../../../shared/assistant';
+import { assistantApi } from '../../data/api-assistant';
+import { Answer } from './Answer';
+import { Block } from './blocks';
+import { Loopy } from './Loopy';
+import type { Assistant } from './useAssistant';
+
+const STARTERS = ['How are sales doing this month?', 'What are my best sellers?', 'Are discounts hurting my profit?', 'Which day sold the most?'];
+
+export interface Draft {
+  text: string;
+  quote: string | null;
+}
+
+export function QuoteChip({ text, onClear }: { text: string; onClear?: () => void }) {
+  return (
+    <div className="lp-quote">
+      <span>{text}</span>
+      {onClear ? (
+        <button type="button" aria-label="Remove quote" onClick={onClear}>
+          <X size={13} aria-hidden="true" />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function Meter({ label, share, value }: { label: string; share: number; value: string }) {
+  return (
+    <div className="lp-meter">
+      <span>{label}</span>
+      <span className="num">{value}</span>
+      <div
+        role="progressbar"
+        aria-label={label}
+        aria-valuenow={share}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        className={share >= 90 ? 'lp-meter__bar is-low' : 'lp-meter__bar'}
+      >
+        <i style={{ width: `${share}%` }} />
+      </div>
+    </div>
+  );
+}
+
+/** How much is left, always one tap away. */
+function Limits({ assistant }: { assistant: Assistant }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const { usage, asked } = assistant;
+  useEffect(() => {
+    if (!open) return;
+    const away = (event: PointerEvent) => !box.current?.contains(event.target as Node) && setOpen(false);
+    document.addEventListener('pointerdown', away);
+    return () => document.removeEventListener('pointerdown', away);
+  }, [open]);
+  if (!usage) return null;
+  const used = Math.max(usage.you, usage.shop);
+  const resets = new Date(usage.resetsAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  return (
+    <div className="lp-limits" ref={box}>
+      <button type="button" className="lp-ring" aria-expanded={open} aria-label={`Limits: ${used}% of today used`} onClick={() => setOpen((v) => !v)}>
+        <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
+          <circle cx="10" cy="10" r="8" />
+          <circle className={used >= 90 ? 'is-low' : undefined} cx="10" cy="10" r="8" pathLength="100" strokeDasharray={`${used} 100`} transform="rotate(-90 10 10)" />
+        </svg>
+        <span className="num">{used}%</span>
+      </button>
+      {open ? (
+        <div className="lp-limits__card" role="group" aria-label="Limits">
+          <div className="lp-limits__head">
+            <strong>Limits</strong>
+            <span>Resets at {resets}</span>
+          </div>
+          <Meter label="This chat" share={Math.min(100, (asked / QUESTIONS_PER_CHAT) * 100)} value={`${asked} of ${QUESTIONS_PER_CHAT} questions`} />
+          <Meter label="You, today" share={usage.you} value={`${usage.you}%`} />
+          <Meter label="Everyone, today" share={usage.shop} value={`${usage.shop}%`} />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function Actions({ message, onRate }: { message: AssistantMessage; onRate: Assistant['rate'] }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(message.text.replace(/\*\*/g, ''));
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setCopied(false);
+    }
+  };
+  const vote = (rating: 'up' | 'down') => () => onRate(message.id, message.rating === rating ? null : rating);
+  return (
+    <div className="lp-actions">
+      <button type="button" aria-label={copied ? 'Copied' : 'Copy answer'} onClick={() => void copy()}>
+        {copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+      </button>
+      <button type="button" aria-label="Good answer" aria-pressed={message.rating === 'up'} onClick={vote('up')}>
+        <ThumbsUp size={15} aria-hidden="true" />
+      </button>
+      <button type="button" aria-label="Bad answer" aria-pressed={message.rating === 'down'} onClick={vote('down')}>
+        <ThumbsDown size={15} aria-hidden="true" />
+      </button>
+    </div>
+  );
+}
+
+function Recents({ onOpen, onRemoved }: { onOpen: (chat: AssistantChat) => void; onRemoved: (id: string) => void }) {
+  const [chats, setChats] = useState<AssistantChat[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [asking, setAsking] = useState<string | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    assistantApi.chats(controller.signal).then(setChats, () => !controller.signal.aborted && setFailed(true));
+    return () => controller.abort();
+  }, []);
+  const remove = async (id: string) => {
+    setAsking(null);
+    try {
+      await assistantApi.remove(id);
+      setChats((was) => was?.filter((c) => c.id !== id) ?? null);
+      onRemoved(id);
+    } catch {
+      setFailed(true);
+    }
+  };
+  if (failed) return <p className="lp-empty">Something went wrong with your chats. Go back and try again.</p>;
+  if (!chats) return <p className="lp-empty">Loading your chats</p>;
+  if (chats.length === 0) return <p className="lp-empty">No chats yet. Your questions will show up here.</p>;
+  return (
+    <ul className="lp-chats">
+      {chats.map((c) => (
+        <li key={c.id}>
+          <button type="button" className="lp-chats__open" onClick={() => onOpen(c)}>
+            <span>{c.title}</span>
+            <time dateTime={new Date(c.updatedAt).toISOString()}>
+              {new Date(c.updatedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}
+            </time>
+          </button>
+          {asking === c.id ? (
+            <button type="button" className="lp-chats__sure" onClick={() => void remove(c.id)}>
+              Delete?
+            </button>
+          ) : (
+            <button type="button" className="lp-icon" aria-label={`Delete ${c.title}`} onClick={() => setAsking(c.id)}>
+              <Trash2 size={15} aria-hidden="true" />
+            </button>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Composer({
+  assistant,
+  draft,
+  setDraft,
+  input,
+  onSend,
+}: {
+  assistant: Assistant;
+  draft: Draft;
+  setDraft: (draft: Draft) => void;
+  input: RefObject<HTMLTextAreaElement | null>;
+  onSend: () => void;
+}) {
+  useLayoutEffect(() => {
+    const el = input.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+  }, [draft.text, input]);
+  const blocked = assistant.full || assistant.spent;
+  const hint = assistant.spent ? 'Today’s questions are used up' : assistant.full ? 'This chat is full. Start a new one' : `Ask ${ASSISTANT_NAME} about your sales`;
+  return (
+    <form
+      className="lp-composer"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSend();
+      }}
+    >
+      {draft.quote ? <QuoteChip text={draft.quote} onClear={() => setDraft({ ...draft, quote: null })} /> : null}
+      <textarea
+        ref={input}
+        rows={1}
+        value={draft.text}
+        maxLength={QUESTION_MAX}
+        disabled={blocked}
+        placeholder={hint}
+        aria-label={`Ask ${ASSISTANT_NAME}`}
+        onChange={(event) => setDraft({ ...draft, text: event.target.value })}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
+          event.preventDefault();
+          onSend();
+        }}
+      />
+      <div className="lp-composer__foot">
+        <Loopy size={24} busy={assistant.busy} />
+        <Limits assistant={assistant} />
+        <button type="submit" className="lp-send" aria-label="Send" disabled={blocked || assistant.busy || (!draft.text.trim() && !draft.quote)}>
+          <ArrowUp size={16} aria-hidden="true" />
+        </button>
+      </div>
+    </form>
+  );
+}
+
+export function Panel({
+  assistant,
+  draft,
+  setDraft,
+  input,
+  onSend,
+  onAsk,
+  onClose,
+}: {
+  assistant: Assistant;
+  draft: Draft;
+  setDraft: (draft: Draft) => void;
+  input: RefObject<HTMLTextAreaElement | null>;
+  onSend: () => void;
+  onAsk: (question: string) => void;
+  onClose: () => void;
+}) {
+  const [view, setView] = useState<'chat' | 'recents'>('chat');
+  const [wide, setWide] = useState(false);
+  const log = useRef<HTMLDivElement>(null);
+  const { messages, status, blocks, error, freshId, chat } = assistant;
+
+  useEffect(() => {
+    log.current?.scrollTo({ top: log.current.scrollHeight, behavior: 'smooth' });
+  }, [messages, status, blocks, error]);
+
+  const fresh = () => {
+    assistant.startNew();
+    setView('chat');
+    window.setTimeout(() => input.current?.focus());
+  };
+  const empty = messages.length === 0 && !status && !error;
+
+  return (
+    <aside className={wide ? 'lp-panel is-wide' : 'lp-panel'} aria-label={ASSISTANT_NAME} onKeyDown={(event) => event.key === 'Escape' && onClose()}>
+      <header className="lp-head">
+        {view === 'recents' ? (
+          <>
+            <button type="button" className="lp-icon" aria-label="Back to chat" onClick={() => setView('chat')}>
+              <ArrowLeft size={17} aria-hidden="true" />
+            </button>
+            <strong>Your chats</strong>
+          </>
+        ) : (
+          <>
+            <button type="button" className="lp-recents" onClick={() => setView('recents')}>
+              <History size={15} aria-hidden="true" /> Recents
+            </button>
+            <strong key={chat?.id ?? 'new'} className="lp-head__title">{chat?.title}</strong>
+          </>
+        )}
+        <button type="button" className="lp-icon" aria-label="New chat" title="New chat" onClick={fresh}>
+          <SquarePen size={16} aria-hidden="true" />
+        </button>
+        <button type="button" className="lp-icon lp-wide" aria-label={wide ? 'Make smaller' : 'Make bigger'} onClick={() => setWide((v) => !v)}>
+          {wide ? <Minimize2 size={16} aria-hidden="true" /> : <Maximize2 size={16} aria-hidden="true" />}
+        </button>
+        <button type="button" className="lp-icon" aria-label="Close" onClick={onClose}>
+          <X size={17} aria-hidden="true" />
+        </button>
+      </header>
+
+      {view === 'recents' ? (
+        <div key="recents" className="lp-view is-recents">
+          <Recents
+            onOpen={(c) => {
+              void assistant.open(c);
+              setView('chat');
+            }}
+            onRemoved={(id) => id === chat?.id && assistant.startNew()}
+          />
+        </div>
+      ) : (
+        <div key="chat" className="lp-view">
+          <div className="lp-log" ref={log} role="log" aria-live="polite">
+            {empty ? (
+              <div className="lp-hello">
+                <Loopy size={72} />
+                <h2>{chat ? 'Opening your chat' : 'What would you like to know?'}</h2>
+                {chat ? null : (
+                  <div className="lp-starters">
+                    {STARTERS.map((s) => (
+                      <button key={s} type="button" disabled={assistant.spent} onClick={() => onAsk(s)}>
+                        {s}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : null}
+            {messages.map((m) =>
+              m.role === 'user' ? (
+                <div key={m.id} className="lp-mine">
+                  {m.quote ? <QuoteChip text={m.quote} /> : null}
+                  <p>{m.text}</p>
+                </div>
+              ) : (
+                <div key={m.id} className="lp-reply">
+                  {m.blocks.map((b, i) => (
+                    <Block key={i} block={b} />
+                  ))}
+                  <Answer text={m.text} fresh={m.id === freshId} />
+                  {m.checked ? null : <p className="lp-warn">One figure above could not be matched to your data. Check it before you use it.</p>}
+                  <Actions message={m} onRate={assistant.rate} />
+                </div>
+              ),
+            )}
+            {blocks.length > 0 ? (
+              <div className="lp-reply">
+                {blocks.map((b, i) => (
+                  <Block key={i} block={b} />
+                ))}
+              </div>
+            ) : null}
+            {status ? (
+              <div className="lp-status">
+                <Loopy size={26} busy />
+                <span key={status}>{status}</span>
+              </div>
+            ) : null}
+            {error ? <p className="lp-error" role="alert">{error}</p> : null}
+          </div>
+          <Composer assistant={assistant} draft={draft} setDraft={setDraft} input={input} onSend={onSend} />
+          <p className="lp-foot">{ASSISTANT_NAME} can make mistakes. Check important figures.</p>
+        </div>
+      )}
+    </aside>
+  );
+}

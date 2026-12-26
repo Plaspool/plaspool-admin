@@ -46,7 +46,12 @@
 			"vars": {
 				"APP_ORIGINS": "https://admin.dev.plaspool.com,https://dev.plaspool.com",
 				"STOREFRONT_ORIGIN": "https://dev.plaspool.com",
-				"NODE_ENV": "production"
+				"NODE_ENV": "production",
+				// Cloudflare gives the account 10,000 free neurons a day. Dev and prod stay under it together.
+				"ASSISTANT_DAILY_NEURONS": "2000"
+			},
+			"ai": {
+				"binding": "AI"
 			},
 			"queues": {
 				"producers": [
@@ -94,7 +99,12 @@
 			"vars": {
 				"APP_ORIGINS": "https://admin.plaspool.com,https://plaspool.com",
 				"STOREFRONT_ORIGIN": "https://plaspool.com",
-				"NODE_ENV": "production"
+				"NODE_ENV": "production",
+				// Cloudflare gives the account 10,000 free neurons a day. Dev and prod stay under it together.
+				"ASSISTANT_DAILY_NEURONS": "7500"
+			},
+			"ai": {
+				"binding": "AI"
 			},
 			"queues": {
 				"producers": [
