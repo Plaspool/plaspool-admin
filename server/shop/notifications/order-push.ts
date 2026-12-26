@@ -27,6 +27,7 @@
  * caller is the commerce-event consumer, where an exception parks an event
  * whose state change already stands.
  */
+import { formatAmount } from '../orders/mailer';
 import { sql } from 'drizzle-orm';
 import { hasDomain } from '../../../shared/roles';
 import { getNotificationSettings } from './repo';
@@ -43,19 +44,6 @@ interface OrderLine {
   currency: string;
   grandTotal: number;
   email: string;
-}
-
-/**
- * Money, for a notification title.
- *
- * MINOR UNITS AT 100 PER NAIRA, and formatted here rather than reusing the
- * mail renderer's helper because that one belongs to a subsystem this file does
- * not import. Two decimal places and the ISO code, matching what every order
- * email already says — a phone that reads "32600.00 NGN" and an inbox that
- * reads the same thing are describing one order, which is the point.
- */
-function money(minor: number, currency: string): string {
-  return `${(minor / 100).toFixed(2)} ${currency}`;
 }
 
 /**
@@ -102,7 +90,7 @@ export async function sendStaffOrderPush(db: Db, orderId: string, now: number): 
       userIds,
       {
         title: `New order ${order.orderNumber}`,
-        body: `${money(order.grandTotal, order.currency)} — ${order.email} paid. Nothing sent out yet.`,
+        body: `${formatAmount(order.grandTotal, order.currency)} — ${order.email} paid. Nothing sent out yet.`,
         /* Hash-routed, because `src/v2/main.tsx` uses `createHashRouter`, and
            the admin's OWN origin rather than the storefront's — the packer is
            being sent to the order screen, not to a shop page. */
