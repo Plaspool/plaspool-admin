@@ -75,11 +75,12 @@
   position: relative;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--s2);
   color: #cfc8ff;
   font-size: var(--t-sm);
   font-weight: var(--w-medium);
 }
+.spot__face { display: grid; place-items: center; width: 1.875rem; height: 1.875rem; border-radius: var(--r-full); background: #fff; box-shadow: 0 -2px 0 0 #b9b2e6 inset; }
 .spot__stop {
   display: grid;
   place-items: center;

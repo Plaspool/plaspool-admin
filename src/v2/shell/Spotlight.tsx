@@ -146,14 +146,6 @@ function placeCard(box: Box | null, height: number): Placed {
   return above > GAP ? { style: { ...style, top: above }, arrow: 'bottom' } : { style: { ...style, bottom: GAP }, arrow: null };
 }
 
-/** A guide that visits several screens is counted screen by screen, so a long one does not look endless. */
-function progress(steps: GuideStep[], index: number): { label: string; share: number } {
-  const starts = steps.flatMap((s, i) => (i === 0 || s.path ? [i] : []));
-  const share = ((index + 1) / steps.length) * 100;
-  if (starts.length < 2) return { label: steps.length === 1 ? 'Tip' : `Tip ${index + 1} of ${steps.length}`, share };
-  return { label: `Part ${starts.filter((i) => i <= index).length} of ${starts.length}`, share };
-}
-
 const OPEN = '.modal__scrim, .savebar';
 const TROUBLE = '[aria-invalid="true"], [role="alert"], .field__error, .banner--critical, .toast--critical';
 const troubles = () => document.querySelectorAll(TROUBLE).length;
@@ -294,7 +286,6 @@ export function Spotlight() {
   const lost = !box && !whole;
   const last = run.index + 1 === total;
   const { style, arrow } = placeCard(box, height);
-  const { label, share } = progress(run.guide.steps, run.index);
   const pointsRight = box ? box.left + box.width + PAD + POINTER < window.innerWidth : false;
   const body = lost ? 'I cannot see this step here. Finish what is open, or skip it.' : step.body;
 
@@ -313,8 +304,10 @@ export function Spotlight() {
       ) : null}
       <div ref={card} className={arrow ? `spot__card has-${arrow}` : 'spot__card'} role="dialog" aria-label={run.guide.title} style={style}>
         <div className="spot__head">
-          <Loopy size={20} onDark />
-          <span title={run.guide.title}>{label}</span>
+          <span className="spot__face">
+            <Loopy size={22} />
+          </span>
+          <span title={run.guide.title}>Tip</span>
           <button type="button" className="spot__stop" aria-label="Stop this guide" title="Stop" onClick={() => setRun(null)}>
             <X size={14} aria-hidden="true" />
           </button>
@@ -368,7 +361,7 @@ export function Spotlight() {
           )}
         </div>
         <div className="spot__bar" aria-hidden="true">
-          <i style={{ width: `${share}%` }} />
+          <i style={{ width: `${((run.index + 1) / total) * 100}%` }} />
         </div>
       </div>
     </div>
