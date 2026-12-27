@@ -13,7 +13,7 @@ import { Task, plan } from './plans';
 import { READ, WRITE, tool } from './tool';
 
 /* The only paths this server reads. `:id` marks the ones that need an id. */
-const RESOURCES = {
+export const RESOURCES = {
   stats: '/shop/admin/stats',
   analytics: '/shop/admin/analytics',
   discount_analytics: '/shop/admin/analytics/discounts',
