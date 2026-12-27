@@ -1,9 +1,10 @@
-export const MODEL = '@cf/zai-org/glm-4.7-flash';
-const NEURONS_PER_INPUT_TOKEN = 5_500 / 1e6;
-const NEURONS_PER_OUTPUT_TOKEN = 36_400 / 1e6;
+export const MODEL = '@cf/deepseek-ai/deepseek-v4.1-flash-1214';
+/* Only for a reply that does not say what it cost. */
+const NEURONS_PER_INPUT_TOKEN = 27_273 / 1e6;
+const NEURONS_PER_OUTPUT_TOKEN = 109_091 / 1e6;
 
 export interface AiBinding {
-  run: (model: string, input: Record<string, unknown>) => Promise<unknown>;
+  run: (model: string, input: Record<string, unknown>, options?: { headers?: Record<string, string> }) => Promise<unknown>;
 }
 
 export interface ToolCall {
@@ -29,17 +30,19 @@ export interface ModelReply {
 
 export async function askModel(
   ai: AiBinding,
-  a: { messages: ModelMessage[]; tools: unknown[]; mayCall: boolean },
+  a: { messages: ModelMessage[]; tools: unknown[]; calls: 'none' | 'auto' | 'required'; chatId: string },
 ): Promise<ModelReply> {
   const input = {
     messages: a.messages,
     tools: a.tools,
-    tool_choice: a.mayCall ? 'auto' : 'none',
-    max_completion_tokens: 700,
+    tool_choice: a.calls,
+    max_completion_tokens: 900,
     temperature: 0,
     chat_template_kwargs: { enable_thinking: false },
   };
-  return readReply(await ai.run(MODEL, input), JSON.stringify(a.messages).length + JSON.stringify(a.tools).length);
+  /* Keeps one chat on one machine, where the part of the prompt it has already read costs far less. */
+  const options = { headers: { 'x-session-affinity': a.chatId } };
+  return readReply(await ai.run(MODEL, input, options), JSON.stringify(a.messages).length + JSON.stringify(a.tools).length);
 }
 
 interface RawReply {
@@ -49,7 +52,7 @@ interface RawReply {
       tool_calls?: { id?: string; function?: { name?: string; arguments?: unknown } }[] | null;
     };
   }[];
-  usage?: { prompt_tokens?: number; completion_tokens?: number };
+  usage?: { prompt_tokens?: number; completion_tokens?: number; neurons?: number };
 }
 
 export function readReply(raw: unknown, sentChars: number): ModelReply {
@@ -65,5 +68,5 @@ export function readReply(raw: unknown, sentChars: number): ModelReply {
   const text = (message.content ?? '').replace(/<think>[\s\S]*?<\/think>/g, '').trim();
   const input = reply.usage?.prompt_tokens ?? sentChars / 4;
   const output = reply.usage?.completion_tokens ?? text.length / 4 + 40 * calls.length;
-  return { text, calls, neurons: input * NEURONS_PER_INPUT_TOKEN + output * NEURONS_PER_OUTPUT_TOKEN };
+  return { text, calls, neurons: reply.usage?.neurons ?? input * NEURONS_PER_INPUT_TOKEN + output * NEURONS_PER_OUTPUT_TOKEN };
 }

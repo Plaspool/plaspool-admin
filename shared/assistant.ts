@@ -5,6 +5,7 @@ export const ASSISTANT_NAME = 'Loopy';
 export const QUESTIONS_PER_CHAT = 20;
 export const QUESTION_MAX = 500;
 export const QUOTE_MAX = 400;
+export const SCREEN_MAX = 4000;
 export const FEEDBACK_MAX = 500;
 
 export interface StatsBlock {
