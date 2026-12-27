@@ -1,5 +1,6 @@
 import type { Audience, Discount } from '../../data/api-marketing';
 import { money, shortDate } from '../lib/format';
+import { comboWords } from './combo-words';
 import { scopeWords } from './discounts';
 import type { Promotion } from './promotions';
 
@@ -27,6 +28,7 @@ export function scopeOf(d: Discount): string {
 }
 
 export function discountWords(d: Discount): string {
+  if (d.combo) return comboWords(d.combo, d.currency ?? 'NGN');
   if (d.kind === 'free_shipping') {
     return d.shippingCapMinor
       ? `Up to ${money(d.shippingCapMinor, d.currency ?? 'NGN')} off delivery`

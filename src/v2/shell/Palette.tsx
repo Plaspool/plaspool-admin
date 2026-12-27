@@ -10,6 +10,7 @@ import {
   UserRound,
 } from 'lucide-react';
 import type { ListPost } from '../../../shared/types';
+import { comboWords } from '../data/combo-words';
 import { api } from '../../data/api';
 import { shopApi, type ShopOrderRow, type ShopProduct } from '../../data/api-shop';
 import { discountsApi } from '../data/discounts';
@@ -206,7 +207,7 @@ export function Palette({ open, onClose }: { open: boolean; onClose: () => void 
 
     if ((scope === 'all' || scope === 'discounts') && pool) {
       const hits = pool.discounts
-        .filter((d) => has(`${d.code} ${d.note ?? ''}`))
+        .filter((d) => has(`${d.code} ${d.combo?.label ?? ''} ${d.note ?? ''}`))
         .slice(0, cap)
         .map<Hit>((d) => ({
           key: `discount:${d.id}`,
@@ -215,7 +216,9 @@ export function Palette({ open, onClose }: { open: boolean; onClose: () => void 
           title: <span className="mono">{d.code}</span>,
           text: d.code,
           meta:
-            d.kind === 'percent'
+            d.combo
+              ? comboWords(d.combo, d.currency ?? 'NGN')
+              : d.kind === 'percent'
               ? `${((d.percentBps ?? 0) / 100).toFixed((d.percentBps ?? 0) % 100 === 0 ? 0 : 2)}% off`
               : d.kind === 'free_shipping'
                 ? d.shippingCapMinor === null

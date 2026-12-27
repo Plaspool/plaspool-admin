@@ -1,3 +1,4 @@
+import type { ComboRule } from '../../shared/commerce/combo';
 import { sql } from 'drizzle-orm';
 import {
   bigint,
@@ -913,7 +914,7 @@ export const marketingDiscountCodes = pgTable(
      * and 'summer' as two rows is a customer typing one and being told it does
      * not exist. */
     code: text('code').notNull(),
-    kind: text('kind').$type<'percent' | 'fixed_amount' | 'free_shipping'>().notNull(),
+    kind: text('kind').$type<'percent' | 'fixed_amount' | 'free_shipping' | 'combo'>().notNull(),
     percentBps: integer('percent_bps'),
     amountMinor: integer('amount_minor'),
     currency: text('currency'),
@@ -932,7 +933,7 @@ export const marketingDiscountCodes = pgTable(
      *  `promotion_id` is NULL is meaningless — nothing can resolve it — and
      *  `marketing_discount_codes_auto_link_ck` below is what stops that state
      *  being written. */
-    applyMode: text('apply_mode').$type<'code' | 'auto'>().notNull().default('code'),
+    applyMode: text('apply_mode').$type<'code' | 'auto' | 'choice'>().notNull().default('code'),
     /** Which basket lines the code may reduce (migration 1480). Two NAME lists
      *  rather than a third kind, and an EMPTY array means unrestricted — which is
      *  what every row written before the column existed already meant, so the
@@ -946,6 +947,8 @@ export const marketingDiscountCodes = pgTable(
       .notNull()
       .default(sql`'{}'::text[]`),
     scopeTags: text('scope_tags').array().notNull().default(sql`'{}'::text[]`),
+    /** Every setting of a combined discount (migration 1720). `shared/commerce/combo.ts` reads it. */
+    combo: jsonb('combo').$type<ComboRule>(),
     note: text('note'),
     revision: integer('revision').notNull().default(1),
     createdAt: epochMs('created_at').notNull(),
@@ -960,7 +963,12 @@ export const marketingDiscountCodes = pgTable(
     ),
     check(
       'marketing_discount_codes_kind_ck',
-      sql`${t.kind} IN ('percent','fixed_amount','free_shipping')`,
+      sql`${t.kind} IN ('percent','fixed_amount','free_shipping','combo')`,
+    ),
+    check(
+      'marketing_discount_codes_combo_ck',
+      sql`(${t.kind} = 'combo') = (${t.combo} IS NOT NULL)
+          AND (${t.combo} IS NULL OR (jsonb_typeof(${t.combo}) = 'object' AND ${t.currency} IS NOT NULL))`,
     ),
     check(
       'marketing_discount_codes_shipping_cap_ck',
@@ -1000,12 +1008,12 @@ export const marketingDiscountCodes = pgTable(
       sql`${t.maxRedemptions} IS NULL OR ${t.maxRedemptions} > 0`,
     ),
     check('marketing_discount_codes_redeemed_count_ck', sql`${t.redeemedCount} >= 0`),
-    check('marketing_discount_codes_apply_mode_ck', sql`${t.applyMode} IN ('code','auto')`),
+    check('marketing_discount_codes_apply_mode_ck', sql`${t.applyMode} IN ('code','auto') OR (${t.applyMode} = 'choice' AND ${t.kind} = 'combo')`),
     /* A row becomes a promise the moment it is typed, so an `auto` code that
      * belongs to no promotion is a discount nothing can ever hand out. */
     check(
       'marketing_discount_codes_auto_link_ck',
-      sql`${t.applyMode} = 'code' OR ${t.promotionId} IS NOT NULL`,
+      sql`${t.applyMode} = 'code' OR ${t.promotionId} IS NOT NULL OR ${t.kind} = 'combo'`,
     ),
     /* A bounded list of names, with no empty string and no NULL element. Twenty is
      * the ceiling 1480 chose and the admin's scope picker counts against, so the
@@ -1031,7 +1039,7 @@ export const marketingDiscountCodes = pgTable(
      * edited into the combination and no UPDATE path has to refuse it. */
     check(
       'marketing_discount_codes_scope_kind_ck',
-      sql`${t.kind} <> 'free_shipping'
+      sql`${t.kind} NOT IN ('free_shipping','combo')
           OR (${t.scopeCategories} = '{}'::text[] AND ${t.scopeTags} = '{}'::text[])`,
     ),
     check('marketing_discount_codes_revision_ck', sql`${t.revision} > 0`),

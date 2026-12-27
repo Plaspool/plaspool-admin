@@ -107,6 +107,9 @@ describe('evaluateAddOns', () => {
     expect(offers).toEqual([
       {
         id: 'ado_box',
+        required: true,
+        requiredWhy: 'For 5 or more items',
+        conditions: [{ attribute: 'item_count', op: 'gte', value: 5 }],
         title: 'Gift box',
         description: 'Boxed and ribboned.',
         imageUrl: null,

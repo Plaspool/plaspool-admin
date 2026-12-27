@@ -57,7 +57,9 @@ export type DiscountRejection =
   /** A `fixed_amount` code priced in a currency this cart is not in. */
   | 'currency_mismatch'
   /** `max_redemptions` is reached. Not the shopper's fault, and not fixable. */
-  | 'limit_reached';
+  | 'limit_reached'
+  /** A combined discount whose rules this order or shopper does not meet. */
+  | 'conditions_not_met';
 
 export type DiscountOutcome =
   | {
@@ -85,6 +87,9 @@ export interface DiscountCodePort {
     /** The cart's currency, ISO-4217 uppercase. */
     currency: string;
     now: number;
+    /** Who is asking, for the rules that depend on it. Absent reads as nobody known. */
+    email?: string | null;
+    customerId?: string | null;
   }): Promise<DiscountOutcome>;
 
   /**

@@ -56,6 +56,8 @@ export interface PromotionCandidate {
   /** The literal, uppercase, as the redemption row will record it. */
   code: string;
   discount: CodeDiscount;
+  /** Offered, and applied only when the shopper picks it. */
+  optional?: boolean;
 }
 
 /**
@@ -82,6 +84,8 @@ export interface PromotionOffer {
   label: string;
   purpose: PromotionPurpose;
   savingMinor: number;
+  /** Waits to be picked. Never applied on its own. */
+  optional?: boolean;
 }
 
 /**

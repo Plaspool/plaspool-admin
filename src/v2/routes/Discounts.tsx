@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ChevronRight, Percent, Receipt, TicketPercent, Truck } from 'lucide-react';
+import { ChevronRight, Layers, Percent, Receipt, TicketPercent, Truck } from 'lucide-react';
 import type { Discount } from '../../data/api-marketing';
+import { APPLY_WORDS, comboWords } from '../data/combo-words';
 import { discountsApi, scopeWords } from '../data/discounts';
 import { dateWords } from '../data/promotion-words';
 import { promotionsApi, type Promotion } from '../data/promotions';
@@ -110,6 +111,7 @@ function heldByProgramme(d: Discount, now: number, gatedBy: Map<string, Promotio
 }
 
 function valueOf(d: Discount): string {
+  if (d.combo) return comboWords(d.combo, d.currency ?? 'NGN');
   /*
    * The scope rides on the value, in the same words the frozen receipt label uses
    * (`server/marketing/discounts/port.ts#offWords`), because "10% off" in a list is a
@@ -178,7 +180,8 @@ export default function Discounts() {
     return all.filter((d) => {
       if (tab !== 'all' && derive(d, now, gatedBy.get(d.id)).tab !== tab) return false;
       if (!q) return true;
-      return d.code.toLowerCase().includes(q) || (d.note ?? '').toLowerCase().includes(q);
+      return d.code.toLowerCase().includes(q) ||
+        (d.combo?.label ?? '').toLowerCase().includes(q) || (d.note ?? '').toLowerCase().includes(q);
     });
   }, [all, tab, search, now, gatedBy]);
 
@@ -187,7 +190,7 @@ export default function Discounts() {
     const redemptions = all.reduce((n, d) => n + d.redeemedCount, 0);
     return [
       { label: 'Codes', value: String(all.length) },
-      { label: 'Automatic', value: String(all.filter((d) => owners.has(d.id)).length) },
+      { label: 'Automatic', value: String(all.filter((d) => owners.has(d.id) || d.applyMode === 'auto').length) },
       { label: 'Active now', value: String(live.length) },
       /* Named short on purpose: `.abar__cell` is a 9.5rem flex basis with an
          ellipsised nowrap label, and on a 360px viewport the metric bar is 242px
@@ -228,7 +231,9 @@ export default function Discounts() {
         return (
           <IdCell
             thumb={
-              d.kind === 'percent' ? (
+              d.kind === 'combo' ? (
+                <Layers aria-hidden="true" />
+              ) : d.kind === 'percent' ? (
                 <Percent aria-hidden="true" />
               ) : d.kind === 'free_shipping' ? (
                 <Truck aria-hidden="true" />
@@ -236,14 +241,24 @@ export default function Discounts() {
                 <Receipt aria-hidden="true" />
               )
             }
-            title={<span className="mono">{d.code}</span>}
-            href={owner ? `/promotions/${owner.promotion.id}` : undefined}
+            title={d.combo ? d.combo.label : <span className="mono">{d.code}</span>}
+            href={
+              owner
+                ? `/promotions/${owner.promotion.id}`
+                : d.combo
+                  ? `/promotions/discounts/combined?from=${encodeURIComponent(d.id)}`
+                  : undefined
+            }
             meta={
               owner
                 ? owner.role === 'offer'
                   ? `Applied automatically by ${owner.promotion.name}`
                   : `Used by ${owner.promotion.name}`
-                : d.note ?? undefined
+                : d.combo
+                  ? d.applyMode === 'code'
+                    ? `Code ${d.code}`
+                    : APPLY_WORDS[d.applyMode ?? 'auto']
+                  : d.note ?? undefined
             }
           />
         );
@@ -389,7 +404,7 @@ export default function Discounts() {
           onClose={() => setPicking(false)}
           onPick={(kind) => {
             setPicking(false);
-            navigate(`/promotions/discounts/new?kind=${kind}`);
+            navigate(kind === 'combo' ? '/promotions/discounts/combined' : `/promotions/discounts/new?kind=${kind}`);
           }}
         />
       ) : null}
@@ -402,12 +417,12 @@ export default function Discounts() {
 /**
  * The modal the reference admin opens before the create form.
  *
- * THREE TYPES, because that is what the engine prices: a share, a sum, a waiver.
+ * FOUR TYPES, because that is what the engine prices: a share, a sum, a waiver, and
+ * all of them together.
  * What a discount is WORTH and what it APPLIES TO are different questions, so
- * category and tag scope is a condition on the next screen rather than a fourth
- * card here — a fourth card would be a type the backend does not have.
+ * category and tag scope is a condition on the next screen rather than a card here.
  */
-function TypePicker({ onClose, onPick }: { onClose: () => void; onPick: (kind: 'percent' | 'fixed_amount' | 'free_shipping') => void }) {
+function TypePicker({ onClose, onPick }: { onClose: () => void; onPick: (kind: Discount['kind']) => void }) {
   return (
     <Modal title="What kind of discount?" onClose={onClose} flush wide>
       <button className="pick" type="button" onClick={() => onPick('percent')}>
@@ -451,6 +466,18 @@ function TypePicker({ onClose, onPick }: { onClose: () => void; onPick: (kind: '
         </span>
       </button>
 
+      <button className="pick" type="button" onClick={() => onPick('combo')}>
+        <span className="pick__icon">
+          <Layers />
+        </span>
+        <span>
+          <span className="pick__title">Combined discount</span>
+          <span className="pick__body">Free delivery, money off by category, limits and conditions in one.</span>
+        </span>
+        <span className="pick__chev">
+          <ChevronRight />
+        </span>
+      </button>
     </Modal>
   );
 }

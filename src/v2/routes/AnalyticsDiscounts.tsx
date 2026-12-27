@@ -17,6 +17,7 @@ import { Banner, Button, ButtonLink, EmptyState } from '../ui/primitives';
 const describe = (d: DiscountRow): string => {
   const code = d.code && d.code !== d.name ? `${d.code} · ` : '';
   if (d.kind === 'free_shipping') return `${code}Free delivery`;
+  if (d.kind === 'combo') return `${code}Combined discount`;
   if (d.kind === 'percent') return `${code}${(d.percentBps ?? 0) / 100}% off`;
   if (d.kind === 'fixed_amount') return `${code}Amount off`;
   return d.key === 'points' ? 'Points spent at checkout' : d.key === 'other' ? 'Typed in on a recorded sale' : 'Code';

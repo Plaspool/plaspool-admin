@@ -708,6 +708,13 @@
                         "when":  1799230000000,
                         "tag":  "1710_combined_parcel_booking",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  101,
+                        "version":  "7",
+                        "when":  1799240000000,
+                        "tag":  "1720_combined_discount",
+                        "breakpoints":  true
                     }
                 ]
 }

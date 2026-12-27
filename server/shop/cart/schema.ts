@@ -165,7 +165,7 @@ export const shopCarts = pgTable(
       'shop_carts_promotion_choice_ck',
       sql`${t.promotionChoice} IS NULL
           OR ${t.promotionChoice} = 'none'
-          OR (${t.promotionChoice} <> '' AND ${t.promotionChoice} ~ '^prm_')`,
+          OR ${t.promotionChoice} ~ '^(prm|dsc)_'`,
     ),
     check(
       'shop_carts_frozen_ck',

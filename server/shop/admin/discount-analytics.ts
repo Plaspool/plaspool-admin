@@ -9,7 +9,7 @@ export interface DiscountRow extends AnalyticsDiscountSide {
   key: string;
   name: string;
   code: string | null;
-  kind: 'percent' | 'fixed_amount' | 'free_shipping' | null;
+  kind: 'percent' | 'fixed_amount' | 'free_shipping' | 'combo' | null;
   percentBps: number | null;
   customers: number;
   /** What this discount alone took off the items. */

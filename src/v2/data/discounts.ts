@@ -1,3 +1,4 @@
+import type { ComboRule } from '../../../shared/commerce/combo';
 import { apiFetch } from '../../data/api';
 import { marketingApi, type Discount } from '../../data/api-marketing';
 
@@ -88,7 +89,19 @@ export interface FreeShippingDraft {
   note?: string | null;
 }
 
-export type DiscountDraft = PercentDraft | FixedDraft | FreeShippingDraft;
+export interface ComboDraft {
+  kind: 'combo';
+  code: string;
+  currency: string;
+  applyMode: 'code' | 'auto' | 'choice';
+  combo: ComboRule;
+  startsAt?: number | null;
+  endsAt?: number | null;
+  maxRedemptions?: number | null;
+  note?: string | null;
+}
+
+export type DiscountDraft = PercentDraft | FixedDraft | FreeShippingDraft | ComboDraft;
 
 /**
  * The scope in words, byte-for-byte the server's `port.ts#scopePhrase`: `Filament`,

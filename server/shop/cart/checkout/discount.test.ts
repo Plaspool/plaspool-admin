@@ -143,7 +143,7 @@ describe('applying and removing', () => {
   it('stores the code so it survives a reload', async () => {
     const cart = await readyCart();
 
-    const result = await applyDiscount(db, configWith(portAnswering(null)), {
+    const result = await applyDiscount(db, catalog, configWith(portAnswering(null)), {
       cartId: cart.id,
       code: 'welcome10',
       now: 1_000,
@@ -160,7 +160,7 @@ describe('applying and removing', () => {
   it('refuses a bad code with its reason, and stores nothing', async () => {
     const cart = await readyCart();
 
-    const result = await applyDiscount(db, configWith(portAnswering('expired')), {
+    const result = await applyDiscount(db, catalog, configWith(portAnswering('expired')), {
       cartId: cart.id,
       code: 'GONE',
       now: 1_000,
@@ -172,7 +172,7 @@ describe('applying and removing', () => {
 
   it('removes a code that was applied', async () => {
     const cart = await readyCart();
-    await applyDiscount(db, configWith(portAnswering(null)), {
+    await applyDiscount(db, catalog, configWith(portAnswering(null)), {
       cartId: cart.id,
       code: 'WELCOME10',
       now: 1_000,
@@ -196,7 +196,7 @@ describe('what the code does to the price', () => {
   it('reaches the frozen totals, pre-tax', async () => {
     const cart = await readyCart();
     const config = configWith(portAnswering(null));
-    await applyDiscount(db, config, { cartId: cart.id, code: 'WELCOME10', now: 1_000 });
+    await applyDiscount(db, catalog, config, { cartId: cart.id, code: 'WELCOME10', now: 1_000 });
 
     const result = await freezeCheckout(db, catalog, config, { cartId: cart.id });
 
@@ -213,7 +213,7 @@ describe('what the code does to the price', () => {
   it('is priced identically by the preview and the freeze', async () => {
     const cart = await readyCart();
     const config = configWith(portAnswering(null));
-    await applyDiscount(db, config, { cartId: cart.id, code: 'WELCOME10', now: 1_000 });
+    await applyDiscount(db, catalog, config, { cartId: cart.id, code: 'WELCOME10', now: 1_000 });
 
     const preview = await previewCheckout(db, catalog, config, { cartId: cart.id });
     const freeze = await freezeCheckout(db, catalog, config, { cartId: cart.id });
@@ -244,7 +244,7 @@ describe('what the code does to the price', () => {
 describe('re-judged at the money moment', () => {
   it('REFUSES the freeze when the code died after it was applied', async () => {
     const cart = await readyCart();
-    await applyDiscount(db, configWith(portAnswering(null)), {
+    await applyDiscount(db, catalog, configWith(portAnswering(null)), {
       cartId: cart.id,
       code: 'WELCOME10',
       now: 1_000,
@@ -264,7 +264,7 @@ describe('re-judged at the money moment', () => {
 
   it('re-judges on the PREVIEW too, so the storefront learns before the freeze', async () => {
     const cart = await readyCart();
-    await applyDiscount(db, configWith(portAnswering(null)), {
+    await applyDiscount(db, catalog, configWith(portAnswering(null)), {
       cartId: cart.id,
       code: 'WELCOME10',
       now: 1_000,
@@ -284,7 +284,7 @@ describe('re-judged at the money moment', () => {
   it('asks about the stored code, in the cart’s own currency', async () => {
     const cart = await readyCart();
     const config = configWith(portAnswering(null));
-    await applyDiscount(db, config, { cartId: cart.id, code: 'welcome10', now: 1_000 });
+    await applyDiscount(db, catalog, config, { cartId: cart.id, code: 'welcome10', now: 1_000 });
     asked = [];
 
     await freezeCheckout(db, catalog, config, { cartId: cart.id });
@@ -295,7 +295,7 @@ describe('re-judged at the money moment', () => {
   it('carries the code onto the frozen cart row, for the order to inherit', async () => {
     const cart = await readyCart();
     const config = configWith(portAnswering(null));
-    await applyDiscount(db, config, { cartId: cart.id, code: 'WELCOME10', now: 1_000 });
+    await applyDiscount(db, catalog, config, { cartId: cart.id, code: 'WELCOME10', now: 1_000 });
 
     await freezeCheckout(db, catalog, config, { cartId: cart.id });
 

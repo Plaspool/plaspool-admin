@@ -32,6 +32,7 @@ import { shopDb, shopLimit } from '../shop-env';
 import type { ShopEnv } from '../shop-env';
 import type { Context } from 'hono';
 import type { Db } from '../../../db/client';
+import type { CodeDiscount, FrozenTotals } from '../../../../shared/commerce/ports';
 
 /**
  * The checkout surface (brief §6).
@@ -273,7 +274,7 @@ export function checkoutRoutes(deps: ShopCartDeps): Hono<ShopEnv> {
     if (!result.ok) return refusePricing(c, result);
 
     await extendReservations(db, cart.id);
-    return c.json({ totals: result.totals });
+    return c.json({ totals: publicTotals(result.totals) });
   });
 
   /**
@@ -314,7 +315,7 @@ export function checkoutRoutes(deps: ShopCartDeps): Hono<ShopEnv> {
      * this cart qualifies for, priced against this basket. Absent rather than
      * empty would be a different fact — "no offers" is a renderable answer. */
     return c.json({
-      totals: result.totals,
+      totals: publicTotals(result.totals),
       redemption: result.redemption,
       addOns: result.addOns,
       promotions: result.promotions,
@@ -344,7 +345,7 @@ export function checkoutRoutes(deps: ShopCartDeps): Hono<ShopEnv> {
     const cart = await requireCart(c, db);
     const config = await loadConfig(db);
 
-    const result = await applyDiscount(db, config, {
+    const result = await applyDiscount(db, deps.catalog, config, {
       cartId: cart.id,
       code: body.code,
       baseRevision: body.baseRevision,
@@ -353,7 +354,7 @@ export function checkoutRoutes(deps: ShopCartDeps): Hono<ShopEnv> {
     if (!result.ok) {
       return c.json({ error: 'discount_rejected', reason: result.reason }, 409);
     }
-    return c.json({ discount: result.discount });
+    return c.json({ discount: publicDiscount(result.discount) });
   });
 
   /**
@@ -446,7 +447,7 @@ export function checkoutRoutes(deps: ShopCartDeps): Hono<ShopEnv> {
   routes.get('/checkout/totals', async (c) => {
     const db = shopDb(c);
     const cart = await requireCart(c, db);
-    return c.json({ totals: await frozenTotals(db, cart.id) });
+    return c.json({ totals: publicTotals(await frozenTotals(db, cart.id)) });
   });
 
   /**
@@ -825,6 +826,11 @@ const AddOnChoiceBody = z.object({ choice: z.enum(['accepted', 'declined']), bas
  * an omitted key must not silently mean "decline" on a screen where the shopper
  * meant to pick one. `max(64)` is the column's own width (migration 1540).
  */
+/** A combined discount's budget and audience are the shop's business, not the shopper's. */
+const publicDiscount = (d: CodeDiscount) =>
+  d.kind === 'combo' ? { code: d.code, label: d.label, kind: d.kind, currency: d.currency } : d;
+const publicTotals = (t: FrozenTotals) => (t.discount ? { ...t, discount: publicDiscount(t.discount) } : t);
+
 const PromotionChoiceBody = z
   .object({ promotionId: str().min(1).max(64).nullable(), baseRevision: Base })
   .strict();
