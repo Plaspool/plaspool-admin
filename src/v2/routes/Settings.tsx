@@ -71,7 +71,7 @@ const DOORS: SettingsDoor[] = [
     to: '/settings/prints',
     icon: <Box />,
     title: '3D printing',
-    body: 'Turn print requests on or off, and set materials and file size.',
+    body: 'Show or hide the page, and set your materials and colours.',
   },
   {
     to: '/settings/mystery-box',

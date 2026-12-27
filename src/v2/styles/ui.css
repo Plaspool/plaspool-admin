@@ -3460,3 +3460,99 @@ button.catrow > .catcol--bar {
   align-items: end;
   gap: var(--s3);
 }
+
+/* What the 3D printing page offers: materials and colours, each with its switch. */
+.stock {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.stock--grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+  column-gap: var(--s6);
+}
+.stock-row__main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  min-height: 2.75rem;
+}
+.stock-name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+}
+.stock-dot {
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
+  border-radius: var(--r-full);
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 15%);
+}
+.stock-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  padding: var(--s1) 0 var(--s4);
+}
+.stock-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 2.25rem;
+  padding: 0 var(--s3);
+  border: 0;
+  border-radius: var(--r-full);
+  background: var(--surface-hover);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--t-sm);
+  cursor: pointer;
+}
+.stock-chip[aria-pressed='false'] {
+  background: none;
+  color: var(--ink-muted);
+  text-decoration: line-through;
+}
+.stock-chip[aria-pressed='false'] .stock-dot {
+  opacity: 0.35;
+}
+.stock-chip:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.stock-add {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--s2);
+}
+.stock-add > .field {
+  flex: 1;
+  min-width: 0;
+}
+.stock-add__shade {
+  flex: none;
+  width: 2.75rem;
+  height: 2.25rem;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  cursor: pointer;
+}
+.stock-size {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--s3);
+  margin: var(--s2) 0 var(--s1);
+}
+.stock-turn {
+  transition: transform 150ms;
+}
+.stock-turn.is-open {
+  transform: rotate(180deg);
+}
