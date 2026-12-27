@@ -186,3 +186,28 @@ export async function reviewProductSlug(db: Db, reviewId: string): Promise<strin
   const row = res.rows[0];
   return row ? String(row.product_slug) : null;
 }
+
+/** Everything this person has bought and not reviewed yet, newest purchase first. */
+export async function productsToReview(
+  db: Db,
+  customer: ReviewsCustomer,
+): Promise<{ slug: string; title: string }[]> {
+  const email = customer.email;
+  const res = await db.execute(sql`
+    SELECT p.slug AS slug, p.title AS title
+      FROM shop_order_lines l
+      JOIN shop_orders o ON o.id = l.order_id
+      JOIN shop_variants v ON v.id = l.variant_id
+      JOIN shop_products p ON p.id = v.product_id
+     WHERE o.status = ANY(${sql.param([...PURCHASED_STATUSES])}::text[])
+       AND (
+             o.customer_id = ${customer.id}::text
+          OR (${email}::text IS NOT NULL AND lower(o.email) = lower(${email}::text))
+           )
+     GROUP BY p.slug, p.title
+     ORDER BY max(o.placed_at) DESC
+     LIMIT 60`);
+  const bought = res.rows.map((row) => ({ slug: String(row.slug), title: String(row.title) }));
+  const done = await reviewedProducts(db, customer, bought.map((p) => p.slug));
+  return bought.filter((p) => !done.has(p.slug));
+}

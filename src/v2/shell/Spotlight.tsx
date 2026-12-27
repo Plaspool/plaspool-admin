@@ -43,7 +43,7 @@ const BY_WORDS: Record<string, { in: string; words?: string }> = {
   field: { in: '.field, label.check, label.tsel__show', words: '.field__label, label' },
   button: { in: '.btn, .menu__item, [role="menuitem"], .cellbtn, .fold__head, main button, .modal button' },
   section: { in: '.card', words: '.card__title' },
-  row: { in: '.main tbody tr' },
+  row: { in: '.main tbody tr, .po__gcard' },
 };
 const tidy = (text: string | null | undefined) => (text ?? '').replace(/…/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
 const visible = (el: HTMLElement) => el.getClientRects().length > 0 && !el.closest('.spot, .lp-panel, .lp-dock');
