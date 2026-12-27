@@ -10,7 +10,7 @@ import { eraScope } from '../../era';
 import { LISTS, LIST_NAMES, LIST_STATUSES, readList, readOrder, readProduct } from './look';
 import { define, type AssistantTool, type ToolResult, type ToolScope } from './tools';
 
-const COSTS_IN_ONE_GUIDE = 3;
+const COSTS_IN_ONE_GUIDE = 5;
 
 export const DOMAIN_WORDS: Record<Domain, string> = {
   content: 'the blog and banners', products: 'products and stock', orders: 'orders', customers: 'customer names and details', payments: 'payments and refunds',
@@ -207,7 +207,7 @@ const CHECKS: Check[] = [
     domain: 'products',
     look: async (s) => {
       const { total } = await withoutCost(s.db);
-      return total ? { title: 'Cost prices are missing', detail: `${several(total, 'product version has', 'product versions have')} none, so profit is incomplete.`, guide: (await costGuide(s)).block } : null;
+      return total ? { title: 'Cost prices are missing', detail: `${several(total, 'product version has', 'product versions have')} none, so profit is incomplete.${total > COSTS_IN_ONE_GUIDE ? ` The guide covers the ${COSTS_IN_ONE_GUIDE} that sold most.` : ''}`, guide: (await costGuide(s)).block } : null;
     },
   },
   {
@@ -242,7 +242,13 @@ const CHECKS: Check[] = [
     domain: 'payments',
     look: async ({ call }) => {
       const p = await call('GET', '/shop/admin/payments/settings');
-      return p.gateways[p.activeProvider]?.hasKey ? null : { title: 'Card payments are not ready', detail: `The chosen payment company (${p.activeProvider}) has no keys yet, so cards will fail.`, guide: howTo('payment_settings') };
+      if (p.gateways[p.activeProvider]?.hasKey) return null;
+      const name = (id: string) => id.charAt(0).toUpperCase() + id.slice(1);
+      const ready = Object.keys(p.gateways).filter((id) => p.gateways[id].hasKey && p.gateways[id].canCharge.includes('NGN'));
+      const wrong = `${name(p.activeProvider)} has no keys, so cards will fail.`;
+      return ready.length
+        ? { title: 'Card payments are not ready', detail: `${wrong} You can switch to ${ready.map(name).join(' or ')}.`, guide: howTo('payment_settings') }
+        : { title: 'Card payments are not ready', detail: `${wrong} Keys cannot be added in the admin. Ask your developer.`, guide: null };
     },
   },
   {
@@ -343,7 +349,7 @@ export const ADMIN_TOOLS: Record<string, AssistantTool> = {
       const block: AssistantBlock | null = found.length
         ? { kind: 'todo', title: 'Things to sort out', period: several(found.length, 'thing', 'things'), note, rows: found.map((f) => ({ title: f.title, detail: f.detail, guide: f.guide?.guide ?? null })) }
         : null;
-      return { data: { thingsToFix: found.map((f) => ({ what: f.title, detail: f.detail })), allClear: found.length === 0, note, result: found.length ? 'Each one has a button on their screen that walks them through it.' : undefined }, block };
+      return { data: { thingsToFix: found.map((f) => ({ what: f.title, detail: f.detail, ...(f.guide ? {} : { button: 'none, say who can fix it' }) })), allClear: found.length === 0, note, result: found.length ? 'Each one below your answer has a Show me button, unless it says button: none.' : undefined }, block };
     },
   }),
 };

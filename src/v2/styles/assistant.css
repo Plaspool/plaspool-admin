@@ -276,6 +276,7 @@
 .lp-show:hover:not(:disabled) { background: linear-gradient(#444, #303030); }
 .lp-show:active:not(:disabled) { transform: translateY(1px); }
 .lp-show:disabled { opacity: 0.45; cursor: default; }
+.lp-show.is-done { opacity: 1; background: var(--surface-active); color: var(--ink-sub); box-shadow: none; animation: lp-rise 260ms var(--ease-out); }
 .lp-guide { margin-top: var(--s2); }
 .lp-guide ol { display: grid; gap: 6px; margin: 0 0 var(--s4); padding: 0; list-style: none; counter-reset: step; font-size: var(--t-md); color: var(--ink); }
 .lp-guide li { counter-increment: step; display: flex; align-items: baseline; gap: var(--s2); }

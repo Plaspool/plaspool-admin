@@ -68,17 +68,17 @@ const step = (
 
 /** From a product page to the window where one version's price and cost price are typed. */
 const openVariant = (productId: string, sku: string): GuideStep[] => [
-  { ...step('button', 'click', `Open the menu for ${sku}`, 'It is the three dots at the end of its row.'), target: `Actions for ${sku}`, path: `/products/${productId}` },
-  { ...step('button', 'click', 'Choose Edit variant', 'A window opens with its prices.'), target: 'Edit variant' },
+  { ...step('button', 'click', 'Open this menu', 'The three dots at the end of the row.'), target: `Actions for ${sku}`, path: `/products/${productId}` },
+  { ...step('button', 'click', 'Choose Edit variant', ''), target: 'Edit variant' },
 ];
 
 export const costSteps = (v: { productId: string; sku: string; name: string }, costNaira?: number): GuideStep[] => [
   ...openVariant(v.productId, v.sku),
   {
-    ...step('field', 'input', 'Enter the cost price', `What one ${v.name} costs you to buy or make. Customers never see it.`, costNaira ? plain(costNaira) : undefined),
+    ...step('field', 'input', 'Enter the cost price', `What one ${v.name} costs you. Customers never see it.`, costNaira ? plain(costNaira) : undefined),
     target: 'Cost price',
   },
-  step('price-confirm', 'click', 'Save variant', 'Your profit figures use it straight away.'),
+  step('price-confirm', 'click', 'Save it', 'Your profit updates straight away.'),
 ];
 
 export interface Plan {
@@ -99,10 +99,10 @@ export async function plan(call: Call, t: Task): Promise<Plan> {
         path: `/orders/${order.id}`,
         steps: [
           step('order-actions', 'click', 'Open More actions', `This is order ${order.orderNumber}, ${order.email}.`),
-          step('order-refund', 'click', 'Choose Refund payment', 'This only opens the refund window.'),
+          step('order-refund', 'click', 'Choose Refund payment', 'Nothing is refunded yet.'),
           step('refund-amount', 'input', 'Enter the amount', 'Check it matches what you agreed.', plain(t.amountNaira)),
           ...(t.reason ? [step('refund-reason', 'input', 'Add the reason', 'Only your team sees this.', t.reason)] : []),
-          step('refund-confirm', 'click', `Refund ${text(t.amountNaira)}`, 'Pressing this sends the money back. It cannot be undone.'),
+          step('refund-confirm', 'click', `Refund ${text(t.amountNaira)}`, 'This sends the money back. It cannot be undone.'),
         ],
       };
     }
@@ -113,7 +113,8 @@ export async function plan(call: Call, t: Task): Promise<Plan> {
         path: `/orders/${order.id}`,
         steps: [
           step('order-actions', 'click', 'Open More actions', `This is order ${order.orderNumber}, ${moneyText(order.grandTotal, order.currency)}.`),
-          step('order-cancel', 'click', 'Choose Cancel order', 'You confirm it in the window that opens.'),
+          step('order-cancel', 'click', 'Choose Cancel order', 'Nothing is cancelled yet.'),
+          step('screen', 'manual', 'Confirm it in the window', 'Then press Done here.'),
         ],
       };
     }
@@ -128,7 +129,7 @@ export async function plan(call: Call, t: Task): Promise<Plan> {
         steps: [
           ...openVariant(product.id, variant.sku),
           step('price-amount', 'input', 'Enter the new price', `From ${now} to ${text(t.newPriceNaira)}.`, plain(t.newPriceNaira)),
-          step('price-confirm', 'click', 'Save variant', 'Customers see the new price straight away.'),
+          step('price-confirm', 'click', 'Save it', 'Customers see it straight away.'),
         ],
       };
     }
@@ -144,7 +145,7 @@ export async function plan(call: Call, t: Task): Promise<Plan> {
           step('discount-type', 'input', 'Pick the type', `Choose ${label}. It cannot be changed later.`),
           ...(t.kind === 'percent' ? [step('discount-percent', 'input', 'Enter the percentage', `${value}% off.`, String(value))] : []),
           ...(t.kind === 'fixed_amount' ? [step('discount-amount', 'input', 'Enter the amount', `${text(value)} off.`, plain(value))] : []),
-          step('discount-save', 'click', 'Save', 'Check dates and limits first. The code works as soon as it is saved.'),
+          step('discount-save', 'click', 'Save', 'The code works as soon as it is saved.'),
         ],
       };
     }
@@ -276,7 +277,7 @@ export async function plan(call: Call, t: Task): Promise<Plan> {
         path: `/orders/${order.id}`,
         steps: [
           { ...step('button', 'click', 'Press Send out items', `This is for ${order.email}.`), target: 'Send out items' },
-          step('screen', 'manual', 'Check what goes in the parcel', 'Set how many of each item you are sending, then finish in the window.'),
+          step('screen', 'manual', 'Check what goes in the parcel', 'Finish in the window, then press Done here.'),
         ],
       };
     }

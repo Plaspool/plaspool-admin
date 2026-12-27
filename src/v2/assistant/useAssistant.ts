@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { QUESTIONS_PER_CHAT, type AssistantBlock, type AssistantChat, type AssistantMessage, type AssistantUsage } from '../../../shared/assistant';
+import { QUESTIONS_PER_CHAT, type AssistantChat, type AssistantMessage, type AssistantUsage } from '../../../shared/assistant';
 import { assistantApi, type AssistantAsk } from '../../data/api-assistant';
 import { ApiError, OfflineError } from '../../data/errors';
 
@@ -21,7 +21,6 @@ export function useAssistant(readPage: () => AssistantAsk['page']) {
   const [chat, setChat] = useState<AssistantChat | null>(null);
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
   const [status, setStatus] = useState<string | null>(null);
-  const [blocks, setBlocks] = useState<AssistantBlock[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [freshId, setFreshId] = useState<string | null>(null);
   /** Bumped whenever the screen moves to another chat, so a late reply cannot land in the wrong one. */
@@ -46,7 +45,6 @@ export function useAssistant(readPage: () => AssistantAsk['page']) {
     running.current?.abort();
     running.current = null;
     setStatus(null);
-    setBlocks([]);
     setError(null);
     setFreshId(null);
     return turn.current;
@@ -80,7 +78,6 @@ export function useAssistant(readPage: () => AssistantAsk['page']) {
       id: 'sending', role: 'user', text: question, quote, blocks: [], checked: true, rating: null, feedback: null, createdAt: Date.now(),
     };
     setError(null);
-    setBlocks([]);
     setStatus('Thinking');
     setMessages((was) => [...was, draft]);
     let ended = false;
@@ -91,13 +88,13 @@ export function useAssistant(readPage: () => AssistantAsk['page']) {
           setChat(event.chat);
           setMessages((was) => was.map((m) => (m.id === draft.id ? event.question : m)));
         } else if (event.type === 'status') setStatus(event.text);
-        else if (event.type === 'block') setBlocks((was) => [...was, event.block]);
+        /* The answer carries its cards too, and they wait until its words are out. */
+        else if (event.type === 'block') return;
         else if (event.type === 'answer') {
           ended = true;
           setFreshId(event.message.id);
           setMessages((was) => [...was, event.message]);
-          setBlocks([]);
-          setUsage(event.usage);
+                setUsage(event.usage);
         } else {
           ended = true;
           setError(event.message);
@@ -137,7 +134,7 @@ export function useAssistant(readPage: () => AssistantAsk['page']) {
 
   const asked = messages.filter((m) => m.role === 'user').length;
   const spent = usage?.spent ?? false;
-  return { usage, chat, messages, status, blocks, error, freshId, busy, asked, spent, full: asked >= QUESTIONS_PER_CHAT, ask, open, startNew, rate, refreshUsage };
+  return { usage, chat, messages, status, error, freshId, busy, asked, spent, full: asked >= QUESTIONS_PER_CHAT, ask, open, startNew, rate, refreshUsage };
 }
 
 export type Assistant = ReturnType<typeof useAssistant>;
