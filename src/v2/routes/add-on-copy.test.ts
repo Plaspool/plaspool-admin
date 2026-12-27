@@ -38,8 +38,8 @@ describe('add-on copy', () => {
 
   it('reads a rule as one sentence', () => {
     expect(describeRule(demo[0], 150_000, 'NGN')).toBe('Ask when Items in cart is between 1 and 4');
-    expect(describeRule(demo[1], 150_000, 'NGN')).toBe('Included free when Items in cart is at least 5');
-    expect(norm(describeRule({ when: [], then: 'include', amountMinor: 20_000 }, 150_000, 'NGN'))).toMatch(/^Included at (?:₦|NGN ?)200\.00 always$/);
+    expect(describeRule(demo[1], 150_000, 'NGN')).toBe('Compulsory, free when Items in cart is at least 5');
+    expect(norm(describeRule({ when: [], then: 'include', amountMinor: 20_000 }, 150_000, 'NGN'))).toMatch(/^Compulsory at (?:₦|NGN ?)200\.00 always$/);
     expect(describeRule({ when: [], then: 'ask' }, 150_000, 'NGN')).toBe('Ask always');
   });
 
@@ -76,7 +76,7 @@ describe('add-on copy', () => {
     // Free to take out is not a saving, and must not read as one.
     expect(describeRule({ when: [], then: 'opt_out', amountMinor: 0 }, 50_000, 'NGN')).toBe('In the price always');
     expect(norm(describeRule({ when: [], then: 'ask', basis: 'item' }, 50_000, 'NGN'))).toMatch(/^Ask, (?:₦|NGN ?)500\.00 each always$/);
-    expect(norm(describeRule({ when: [], then: 'include', basis: 'item' }, 50_000, 'NGN'))).toMatch(/^Included at (?:₦|NGN ?)500\.00 each always$/);
+    expect(norm(describeRule({ when: [], then: 'include', basis: 'item' }, 50_000, 'NGN'))).toMatch(/^Compulsory at (?:₦|NGN ?)500\.00 each always$/);
   });
 
   it('every mode and every basis has a label, straight off the registry', () => {
