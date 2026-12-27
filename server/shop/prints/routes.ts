@@ -14,13 +14,14 @@ import { clientIp, limit } from '../../middleware/ratelimit';
 import { requireAdmin, requireAuth } from '../../middleware/session';
 import { BadRequestError, NotFoundError } from '../../repo/errors';
 import { deleteObject, headObject, presignGet, presignPut } from '../../storage/r2';
+import { revalidateMarketing } from '../catalog/revalidate';
 import { shopCors, shopPreflight } from '../cart/cors';
 import { getCustomer, resolveShopCustomer } from '../cart/identity/customers';
 import { Address } from '../cart/routes/checkout';
 import type { ShopEnv } from '../cart/shop-env';
 import {
-  PRINT_FILE_TYPES, PrintSpec,
-  attachFile, claimLinks, createPrint, getPrint, getPrintByLink, getPrintSettings,
+  PRINT_FILE_TYPES, PrintOptions, PrintSpec,
+  attachFile, claimLinks, createPrint, getPrint, getPrintByLink, getPrintSettings, inStock,
   listPrints, movePrint, quotePrint, savePrintSettings, setStaffNote,
 } from './repo';
 import type { PrintRequest } from './repo';
@@ -45,8 +46,21 @@ function later(c: Context<AppEnv>, work: Promise<unknown>): void {
 }
 
 async function publicSettings(c: Context<AppEnv>) {
-  const { enabled, maxFileMb, materials, turnaround } = await getPrintSettings(currentDb(c));
-  return { enabled, maxFileMb, materials, turnaround, fileTypes: PRINT_FILE_TYPES };
+  const s = await getPrintSettings(currentDb(c));
+  const materials = s.materials.filter((m) => m.on);
+  return {
+    launched: s.page !== 'hidden',
+    enabled: s.page === 'open',
+    materials: materials.map((m) => m.name),
+    notSure: s.notSure,
+    colours: s.colours.filter((colour) => colour.on).map(({ name, hex }) => ({ name, hex })),
+    without: Object.fromEntries(materials.map((m) => [m.name, m.without])),
+    otherColours: s.otherColours,
+    maxSize: s.maxSize,
+    maxFileMb: s.maxFileMb,
+    turnaround: s.turnaround,
+    fileTypes: PRINT_FILE_TYPES,
+  };
 }
 
 /** Streams the model through us, because storage does not answer browsers from another origin. */
@@ -85,7 +99,7 @@ export function createPrintLinkRoutes(app: () => Hono<AppEnv>, mailer: Mailer): 
   const base = '/prints/link/:link';
   routes.use('/prints/link/*', cors({ origin: '*', allowMethods: ['GET', 'PUT', 'POST'] }));
   routes.get('/public/shop/print-settings', async (c) => {
-    c.header('cache-control', 'public, s-maxage=15');
+    c.header('cache-control', 'no-store');
     c.header('access-control-allow-origin', '*');
     return c.json({ settings: await publicSettings(c) });
   });
@@ -194,14 +208,14 @@ export function createPrintCustomerRoutes(mailer: Mailer): Hono<AppEnv> {
     const id = await customerId(c);
     const { spec, address } = await readJson(c, z.object({ spec: PrintSpec, address: Address }).strict());
     const settings = await getPrintSettings(db);
-    if (!settings.enabled) return c.json({ error: 'prints_closed', detail: 'PlaSpool is not taking new 3D prints right now.' }, 409);
-    const material = [...settings.materials, 'Not sure'].find((m) => m.toLowerCase() === spec.material.toLowerCase());
-    if (!material) return c.json({ error: 'material', detail: `Choose one of: ${settings.materials.join(', ')}, Not sure.` }, 400);
+    if (settings.page !== 'open') return c.json({ error: 'prints_closed', detail: 'PlaSpool is not taking new 3D prints right now.' }, 409);
+    const stock = inStock(settings, spec);
+    if ('error' in stock) return c.json(stock, 400);
     const open = (await listPrints(db, { customerId: id })).filter((p) => p.stage === 'awaiting_file' || p.stage === 'submitted');
     if (open.length >= MAX_OPEN) {
       return c.json({ error: 'too_many_open', detail: `${MAX_OPEN} requests are already waiting. Cancel one or wait for a price.` }, 409);
     }
-    const created = await createPrint(db, { customerId: id, spec: { ...spec, material }, address });
+    const created = await createPrint(db, { customerId: id, spec: { ...spec, material: stock.material }, address });
     if (spec.modelUrl) later(c, getPrint(db, created.id).then((print) => received(db, mailer, print)));
     return c.json({ reference: created.reference, link: created.link }, 201);
   });
@@ -228,18 +242,19 @@ export function createPrintAdminRoutes(mailer: Mailer): Hono<AppEnv> {
     const db = currentDb(c);
     const next = await readJson(
       c,
-      z
-        .object({
-          enabled: z.boolean(),
+      PrintOptions.extend({
           /* Cloudflare refuses a request body over 100 MB before the Worker sees it. */
           maxFileMb: z.number().int().min(1).max(95),
-          materials: z.array(str().trim().min(1).max(40)).min(1).max(20),
           turnaround: str().trim().max(120),
           revision: z.number().int(),
-        })
-        .strict(),
+        }),
     );
+    if (next.page === 'open') {
+      if (!next.notSure && !next.materials.some((m) => m.on)) throw new BadRequestError('materials');
+      if (!next.otherColours && !next.colours.some((colour) => colour.on)) throw new BadRequestError('colours');
+    }
     if (!(await savePrintSettings(db, next, currentUser(c).id))) return c.json({ error: 'conflict' }, 409);
+    revalidateMarketing();
     return c.json({ settings: await getPrintSettings(db) });
   });
 

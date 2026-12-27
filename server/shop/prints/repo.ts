@@ -181,33 +181,98 @@ export async function setStaffNote(db: Db, id: string, note: string): Promise<vo
   await db.execute(sql`UPDATE shop_print_requests SET staff_note = ${note} WHERE id = ${id}`);
 }
 
-export interface PrintSettings {
-  enabled: boolean;
+export const NOT_SURE = 'Not sure';
+
+const Size = z.number().min(10).max(3000);
+export const PrintOptions = z
+  .object({
+    /** Hidden shows a contact form in the page's place. Paused shows the page but takes no new requests. */
+    page: z.enum(['hidden', 'open', 'paused']),
+    materials: z
+      .array(
+        z
+          .object({
+            name: str().trim().min(1).max(40),
+            on: z.boolean(),
+            /** Colours this material does not come in. */
+            without: z.array(str().max(60)).max(40),
+          })
+          .strict(),
+      )
+      .max(20),
+    notSure: z.boolean(),
+    colours: z
+      .array(z.object({ name: str().trim().min(1).max(60), hex: str().regex(/^#[0-9a-f]{6}$/i), on: z.boolean() }).strict())
+      .max(40),
+    otherColours: z.boolean(),
+    /** The biggest print in mm: length, width, height. */
+    maxSize: z.tuple([Size, Size, Size]).nullable(),
+  })
+  .strict();
+export type PrintOptions = z.infer<typeof PrintOptions>;
+
+export interface PrintSettings extends PrintOptions {
   maxFileMb: number;
-  materials: string[];
   turnaround: string;
   revision: number;
 }
 
+const COLOURS: [string, string][] = [
+  ['Black', '#1d1d20'], ['White', '#f4f3ef'], ['Grey', '#8b8d93'], ['Red', '#d0252c'], ['Orange', '#f2741f'],
+  ['Yellow', '#f5c518'], ['Green', '#2f9e4f'], ['Blue', '#1f5fd0'], ['Purple', '#6b3fb5'], ['Pink', '#ee6fa3'],
+  ['Brown', '#70452b'], ['Clear', '#dfe8ee'],
+];
+
 export async function getPrintSettings(db: Db): Promise<PrintSettings> {
   const row = (await db.execute(sql`SELECT * FROM shop_print_settings WHERE id = 'main'`)).rows[0];
-  if (!row) return { enabled: false, maxFileMb: 95, materials: [], turnaround: '', revision: 0 };
+  const names = row ? json<string[]>(row.materials) : [];
   return {
-    enabled: row.enabled === true,
-    maxFileMb: Number(row.max_file_mb),
-    materials: json<string[]>(row.materials),
-    turnaround: String(row.turnaround),
-    revision: Number(row.revision),
+    /* Until someone chooses, only the staging shop shows the page. */
+    page: getEnv().APP_ORIGINS.includes('//dev.plaspool.com') ? 'open' : 'hidden',
+    materials: names.map((name) => ({ name, on: true, without: [] })),
+    notSure: true,
+    colours: COLOURS.map(([name, hex]) => ({ name, hex, on: true })),
+    otherColours: true,
+    maxSize: null,
+    ...(row ? json<Partial<PrintOptions>>(row.options) : {}),
+    maxFileMb: Number(row?.max_file_mb ?? 95),
+    turnaround: String(row?.turnaround ?? ''),
+    revision: Number(row?.revision ?? 0),
   };
 }
 
 export async function savePrintSettings(db: Db, next: PrintSettings, actorId: string): Promise<boolean> {
+  const { maxFileMb, turnaround, revision, ...options } = next;
   const res = await db.execute(sql`
     UPDATE shop_print_settings
-       SET enabled = ${next.enabled}, max_file_mb = ${next.maxFileMb}, materials = ${JSON.stringify(next.materials)}::jsonb,
-           turnaround = ${next.turnaround}, revision = revision + 1, updated_at = ${Date.now()}, updated_by = ${actorId}::uuid
-     WHERE id = 'main' AND revision = ${next.revision} RETURNING 1`);
+       SET enabled = ${options.page === 'open'}, max_file_mb = ${maxFileMb},
+           materials = ${JSON.stringify(options.materials.filter((m) => m.on).map((m) => m.name))}::jsonb,
+           options = ${JSON.stringify(options)}::jsonb,
+           turnaround = ${turnaround}, revision = revision + 1, updated_at = ${Date.now()}, updated_by = ${actorId}::uuid
+     WHERE id = 'main' AND revision = ${revision} RETURNING 1`);
   return res.rows.length > 0;
+}
+
+const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/** The material as the shop spells it, or what to tell the customer. */
+export function inStock(settings: PrintSettings, spec: PrintSpec): { material: string } | { error: string; detail: string } {
+  const offered = settings.materials.filter((m) => m.on);
+  const material = offered.find((m) => same(m.name, spec.material));
+  if (!material && !(settings.notSure && same(NOT_SURE, spec.material))) {
+    const names = [...offered.map((m) => m.name), ...(settings.notSure ? [NOT_SURE] : [])];
+    return { error: 'material', detail: `Choose one of: ${names.join(', ')}.` };
+  }
+  const comesIn = (name: string) => !material?.without.some((w) => same(w, name));
+  const listed = settings.colours.find((c) => same(c.name, spec.colour));
+  if (listed ? !listed.on || !comesIn(listed.name) : !settings.otherColours) {
+    const names = settings.colours.filter((c) => c.on && comesIn(c.name)).map((c) => c.name);
+    return {
+      error: 'colour',
+      detail: `We don't have ${spec.colour}${material ? ` in ${material.name}` : ''} right now.${names.length ? ` Choose one of: ${names.join(', ')}.` : ''}`,
+    };
+  }
+  return { material: material?.name ?? NOT_SURE };
 }
 
 export async function attachFile(

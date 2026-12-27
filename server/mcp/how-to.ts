@@ -109,7 +109,12 @@ export const HOW_TO = {
     title: 'Change 3D print settings',
     path: '/settings/prints',
     domain: 'orders',
-    steps: [look('Set what you accept', 'Materials, the largest file and how long it takes.', 'section', 'What you accept'), save],
+    steps: [
+      look('Show or hide the page', 'Hidden puts a contact form in its place. Paused stops new requests.', 'section', '3D printing page'),
+      look('Choose your materials', 'Switch off what you do not have.', 'section', 'Materials'),
+      look('Choose your colours', 'Switch off what you do not have.', 'section', 'Colours'),
+      save,
+    ],
   },
   mystery_box: {
     title: 'Set up the mystery box',
