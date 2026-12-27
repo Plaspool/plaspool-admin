@@ -995,8 +995,8 @@ export async function transitionFulfillmentGroup(
     sql`changed AS (
       UPDATE shop_fulfillments f
          SET ${transition.set(now)}, revision = f.revision + 1
-        FROM members m, valid v
-       WHERE f.id = m.id AND v.ok AND ${transition.guard}
+        FROM (SELECT id AS member_id FROM members) m, valid v
+       WHERE f.id = m.member_id AND v.ok AND ${transition.guard}
       RETURNING ${sql.raw(returning('f'))}
     )`,
     sql`timeline AS (

@@ -437,20 +437,12 @@ export const shopFulfillments = pgTable(
     ),
     index('shop_fulfillments_order_idx').on(t.orderId, t.createdAt),
     /**
-     * PARTIAL UNIQUE per booking owner: grouped members may repeat their shared
-     * waybill, but no other group or standalone parcel may claim it. The typed
-     * owner key keeps a webhook's deterministic primary bound to one booking.
+     * PARTIAL UNIQUE for a parcel on its own (1710). Members of a combined box
+     * share one waybill, so they are left out.
      */
     uniqueIndex('shop_fulfillments_provider_ref_uq')
-      .on(
-        t.provider,
-        t.providerRef,
-        sql`(CASE
-          WHEN ${t.shipmentGroupId} IS NULL THEN 'fulfillment:' || ${t.id}
-          ELSE 'group:' || ${t.shipmentGroupId}
-        END)`,
-      )
-      .where(sql`${t.providerRef} IS NOT NULL`),
+      .on(t.provider, t.providerRef)
+      .where(sql`${t.providerRef} IS NOT NULL AND ${t.shipmentGroupId} IS NULL`),
     /**
      * NON-UNIQUE companion to the owner-scoped `..._uq` (migration 1440). A grouped
      * parcel deliberately shares its group's single waybill across every member

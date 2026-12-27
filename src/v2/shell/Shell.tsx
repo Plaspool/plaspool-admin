@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { CircleAlert, CornerDownRight, LogOut, Menu as MenuIcon, Search } from 'lucide-react';
 import { McpMark } from '../ui/McpMark';
-import { NAV, NAV_FOOT, type NavEntry } from './nav';
+import { NAV, NAV_FOOT, navWithoutPoints, type NavEntry } from './nav';
+import { usePoints } from '../lib/pointsState';
 import { Menu, MenuItem, MenuSeparator } from '../ui/Menu';
 import { adoptUser, getSession, logout } from '../../data/session';
 import { teamApi, type OwnershipTransfer } from '../../data/api-team';
@@ -173,6 +174,7 @@ function HandoverPrompt() {
 
 export function Shell({ storeName, userName }: { storeName: string; userName: string }) {
   const loopy = usePlace();
+  const nav = usePoints().shown ? NAV : navWithoutPoints(NAV);
   const navigate = useNavigate();
   const { pathname } = useLocation();
   /* The era the screens below are drawn from. Read here so the outlet can be
@@ -362,7 +364,7 @@ export function Shell({ storeName, userName }: { storeName: string; userName: st
             if ((event.target as HTMLElement).closest('a')) setRailOpen(false);
           }}
         >
-          {NAV.map((entry) => (
+          {nav.map((entry) => (
             <NavItem key={entry.to} entry={entry} pathname={pathname} />
           ))}
           <div className="side__foot">

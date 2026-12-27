@@ -182,8 +182,15 @@ export const COVERED: Record<string, string[]> = {
     'GET /admin/email/subscribers',
     'POST /admin/email/subscribers',
   ],
+  'read_store:blog_categories': ['GET /categories'],
+  'read_store:collection_areas': ['GET /marketing/areas'],
+  'read_store:bulk_discount': ['GET /shop/admin/bulk-tiers'],
+  set_bulk_discount: ['PUT /shop/admin/bulk-tiers'],
+  change_blog_category: [
+    'PATCH /categories/:id',
+    'DELETE /categories/:id',
+  ],
   'how_to:write_post': [
-    'GET /categories',
     'POST /categories',
     'POST /posts',
     'GET /posts/:id',
@@ -225,30 +232,30 @@ export const COVERED: Record<string, string[]> = {
   update_parcel: ['PATCH /shop/admin/fulfillments/:id'],
   reply_to_review: ['POST /shop/reviews/:id/staff-replies'],
   make_review_link: ['POST /shop/admin/orders/:id/review-link'],
-  'guide_money_action:change_order_item': ['POST /shop/admin/orders/:id/lines/:lineId/change'],
-  'guide_money_action:book_courier': [
+  change_order_item: ['POST /shop/admin/orders/:id/lines/:lineId/change'],
+  courier: [
     'POST /shop/admin/fulfillments/:id/courier/book',
     'POST /shop/admin/fulfillments/:id/courier/cancel',
     'POST /shop/admin/fulfillments/:id/courier/quote',
     'POST /shop/admin/fulfillments/:id/courier/refresh',
   ],
-  'guide_money_action:change_manual_sale': [
+  change_manual_sale: [
     'PUT /shop/admin/orders/:id/manual',
     'POST /shop/admin/orders/:id/void',
   ],
-  'guide_money_action:decide_application': [
+  decide_application: [
     'POST /marketing/promotions/:id/grants',
     'POST /marketing/promotions/:id/grants/:email/decision',
     'POST /marketing/promotions/:id/grants/:email/note',
   ],
   'guide_money_action:email_promotion': ['POST /marketing/promotions/:id/letters'],
-  'guide_money_action:spool_return': [
+  finish_spool_return: [
     'POST /marketing/returns/:id/cancel',
     'POST /marketing/returns/:id/costs',
     'POST /marketing/returns/:id/inspect',
     'POST /marketing/returns/:id/reject',
   ],
-  'guide_money_action:give_points': ['POST /marketing/adjustments'],
+  give_points: ['POST /marketing/adjustments'],
   'how_to:currencies': [
     'PATCH /shop/admin/payments/currency',
     'PUT /shop/admin/payments/currency/:code/multiplier',
@@ -510,9 +517,4 @@ export const NOT_NEEDED: Record<string, string[]> = {
 };
 
 /** Wanted, not built yet. Move a route up once a tool or guide covers it. */
-export const NOT_YET: string[] = [
-  'PATCH /categories/:id',
-  'DELETE /categories/:id',
-  'GET /shop/admin/bulk-tiers',
-  'PUT /shop/admin/bulk-tiers',
-];
+export const NOT_YET: string[] = [];

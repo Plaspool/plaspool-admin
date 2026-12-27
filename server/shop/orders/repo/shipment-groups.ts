@@ -595,6 +595,7 @@ export async function ungroupShipping(
              provider_last_error = NULL, revision = f.revision + 1
         FROM members m, valid v
        WHERE f.id = m.id AND v.ok
+      RETURNING f.id
     ), timeline AS (
       INSERT INTO shop_order_events (id, order_id, type, message, occurred_at, actor_id)
       SELECT 'oev_' || replace(gen_random_uuid()::text, '-', ''), m.order_id,
