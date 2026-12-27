@@ -20,6 +20,7 @@ import { MoneyField, SelectField } from '../ui/Field';
 import { Modal } from '../ui/Modal';
 import { PopEdit, PopEditFoot } from '../ui/PopEdit';
 import { SearchSelect } from '../ui/SearchSelect';
+import { refreshPoints } from '../lib/pointsState';
 import { useToast } from '../ui/Toast';
 import { ProgramModal } from './ProgramModal';
 
@@ -141,6 +142,7 @@ export default function SpoolsRates() {
           ? `${program.name} paused — nobody can ask for a pickup until you resume it`
           : `${program.name} is active again`,
       );
+      void refreshPoints();
       void load();
     } catch (cause) {
       toast.show(
@@ -162,6 +164,7 @@ export default function SpoolsRates() {
         defaultReturnProgramId: programId || null,
       });
       setSettings(next);
+      void refreshPoints();
       toast.show(
         programId
           ? 'Saved — new requests join that programme'
@@ -454,7 +457,7 @@ export default function SpoolsRates() {
               you kept — that’s what an item really costs us.
             </p>
             <div>
-              <ButtonLink to="/spools/analytics">See what items cost us</ButtonLink>
+              <ButtonLink to="/analytics/spools">See what items cost us</ButtonLink>
             </div>
           </Card>
         </aside>

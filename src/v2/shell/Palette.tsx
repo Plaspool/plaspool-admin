@@ -15,7 +15,8 @@ import { shopApi, type ShopOrderRow, type ShopProduct } from '../../data/api-sho
 import { discountsApi } from '../data/discounts';
 import { marketingApi, type CustomerRow, type Discount } from '../../data/api-marketing';
 import { humanise, money } from '../lib/format';
-import { NAV, NAV_FOOT } from './nav';
+import { NAV, NAV_FOOT, navWithoutPoints } from './nav';
+import { usePoints } from '../lib/pointsState';
 
 /**
  * Ctrl+K — the application search.
@@ -63,9 +64,9 @@ interface Pool {
   posts: ListPost[];
 }
 
-function pageHits(): Hit[] {
+function pageHits(points: boolean): Hit[] {
   const hits: Hit[] = [];
-  for (const entry of [...NAV, ...NAV_FOOT]) {
+  for (const entry of [...(points ? NAV : navWithoutPoints(NAV)), ...NAV_FOOT]) {
     hits.push({
       key: `page:${entry.to}`,
       group: 'Pages',
@@ -91,6 +92,7 @@ function pageHits(): Hit[] {
 
 export function Palette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const navigate = useNavigate();
+  const points = usePoints().shown;
   const [q, setQ] = useState('');
   const [scope, setScope] = useState<Scope>('all');
   const [hot, setHot] = useState(0);
@@ -166,7 +168,7 @@ export function Palette({ open, onClose }: { open: boolean; onClose: () => void 
     const result: { label: Hit['group']; hits: Hit[] }[] = [];
 
     if (scope === 'all' || scope === 'pages') {
-      const hits = pageHits().filter((h) => has(h.text));
+      const hits = pageHits(points).filter((h) => has(h.text));
       if (hits.length) result.push({ label: 'Pages', hits: hits.slice(0, query ? cap : 30) });
     }
 

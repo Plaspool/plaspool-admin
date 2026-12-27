@@ -701,6 +701,13 @@
                         "when":  1799220000000,
                         "tag":  "1700_print_options",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  100,
+                        "version":  "7",
+                        "when":  1799230000000,
+                        "tag":  "1710_combined_parcel_booking",
+                        "breakpoints":  true
                     }
                 ]
 }

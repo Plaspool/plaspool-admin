@@ -7,13 +7,14 @@ import { deriveBannerStatus } from '../../shared/marketing/banners';
 import { POPUP_PAGES, POPUP_TEMPLATES, popupLimitWords, popupSettings } from '../../shared/marketing/popups';
 import { AUDIENCE_KINDS } from '../marketing/schema';
 import type { Db } from '../db/client';
+import { registerConfirmedTools } from './confirmed-tools';
 import { saveGuide } from './guides';
 import type { Call, Json } from './internal';
 import { Task, plan } from './plans';
 import { READ, WRITE, tool } from './tool';
 
 /* The only paths this server reads. `:id` marks the ones that need an id. */
-const RESOURCES = {
+export const RESOURCES = {
   stats: '/shop/admin/stats',
   analytics: '/shop/admin/analytics',
   discount_analytics: '/shop/admin/analytics/discounts',
@@ -44,6 +45,25 @@ const RESOURCES = {
   prints: '/shop/admin/prints',
   print: '/shop/admin/prints/:id',
   audit: '/shop/admin/audit',
+  applications: '/marketing/promotions/:id/grants',
+  promotion_history: '/marketing/promotions/:id/events',
+  points: '/marketing/customers',
+  customer_points: '/marketing/customers/:id',
+  points_history: '/marketing/customers/:id/ledger',
+  return: '/marketing/returns/:id',
+  returns_analytics: '/marketing/returns/analytics',
+  order_changes: '/shop/admin/orders/:id/revisions',
+  shipping_matches: '/shop/admin/shipping-matches',
+  sent_emails: '/shop/admin/emails',
+  email_templates: '/admin/email/templates',
+  email_template: '/admin/email/templates/:id',
+  currencies: '/shop/admin/payments/currency',
+  variant_currency_prices: '/shop/admin/variants/:id/multipliers',
+  review_replies: '/shop/reviews/:id/replies',
+  post_versions: '/posts/:id/revisions',
+  blog_categories: '/categories',
+  collection_areas: '/marketing/areas',
+  bulk_discount: '/shop/admin/bulk-tiers',
 } as const;
 type Resource = keyof typeof RESOURCES;
 
@@ -56,10 +76,11 @@ export function registerAdminTools(
   a: { db: Db; call: Call; user: AuthUser; origin: string },
 ): void {
   const { db, call, user, origin } = a;
+  registerConfirmedTools(server, { call, user });
 
   tool(server, 'read_store', {
     description:
-      'Read store data. Use order, product and print with an id; order_by_number with an order number. promotion_launch lists everything that goes live when that promotion is turned on, with how many people it reaches. audience_sizes gives the number of people in every rule and saved audience. Useful query keys: orders {status, search, limit, cursor}, products {status, category, limit, cursor}, analytics and discount_analytics {days: 7, 30, 90 or 365, category, product: variant id, source: online or manual, discount: with, without, points, other or code:<CODE>}, heard_from {days}, inventory {belowOnly, threshold}, prints {status: awaiting_file, submitted, quoted, paid, printing, done, shipped, delivered, declined}, returns {view, q}, not_bought {tab, query}. Money is in kobo.',
+      'Read store data. Use order, product and print with an id; order_by_number with an order number. promotion_launch lists everything that goes live when that promotion is turned on, with how many people it reaches. audience_sizes gives the number of people in every rule and saved audience. Useful query keys: orders {status, search, limit, cursor}, products {status, category, limit, cursor}, analytics and discount_analytics {days: 7, 30, 90 or 365, category, product: variant id, source: online or manual, discount: with, without, points, other or code:<CODE>}, heard_from {days}, inventory {belowOnly, threshold}, prints {status: awaiting_file, submitted, quoted, paid, printing, done, shipped, delivered, declined}, returns {view: needs_action, requested, scheduled, collected, received, done or all, q}, returns_analytics {range}, applications {status: pending, approved, rejected, suspended}, not_bought {tab, query}. applications and promotion_history take a promotion id, customer_points and points_history take an email as id. Money is in kobo.',
     input: {
       resource: z.enum(Object.keys(RESOURCES) as [Resource, ...Resource[]]),
       id: Id.optional(),
@@ -73,7 +94,12 @@ export function registerAdminTools(
         path = path.replace(':id', encodeURIComponent(id));
       }
       const params = new URLSearchParams(Object.entries(query ?? {}).map(([k, v]): [string, string] => [k, String(v)]));
-      return call('GET', params.size ? `${path}?${params}` : path);
+      const found = await call('GET', params.size ? `${path}?${params}` : path);
+      if (resource === 'collection_areas') {
+        return { areas: (found.areas as Json[]).filter((x) => x.active).map((x) => ({ areaId: x.id, name: x.name, state: x.region })) };
+      }
+      if (resource !== 'email_templates') return found;
+      return { templates: (found.items as Json[]).map(({ html: _html, text: _text, ...template }) => template) };
     },
   });
 
@@ -221,6 +247,98 @@ export function registerAdminTools(
         note: audience.kind === 'everyone' ? 'New visitors are on top of this number.' : 'An estimate from right now.',
       };
     },
+  });
+
+  tool(server, 'update_spool_return', {
+    description:
+      'Move a spool pickup along. schedule sets or changes the day and driver and emails the customer; collect when the driver has them; receive when they reach the shop; note adds a note. Checking, refusing or cancelling is finish_spool_return.',
+    input: {
+      returnId: Id,
+      step: z.enum(['schedule', 'collect', 'receive', 'note']),
+      pickupAt: z.iso.datetime({ offset: true }).optional().describe('For schedule'),
+      driverName: z.string().max(200).optional(),
+      driverPhone: z.string().max(200).optional(),
+      pickupAddress: z.string().max(1000).optional(),
+      note: z.string().max(1000).optional(),
+    },
+    hints: WRITE,
+    run: async ({ returnId, step, pickupAt, driverName, driverPhone, pickupAddress, note }) => {
+      const path = `/marketing/returns/${encodeURIComponent(returnId)}`;
+      if (step === 'note') {
+        if (!note) throw new Error('Pass the note.');
+        return call('POST', `${path}/notes`, { note });
+      }
+      if (step === 'schedule' && !pickupAt) throw new Error('Pass pickupAt.');
+      const { request } = await call('GET', path);
+      return call('POST', `${path}/${step}`, {
+        expectedRevision: request.revision,
+        ...(note ? { note } : {}),
+        ...(step === 'schedule'
+          ? {
+              pickupAt: Date.parse(pickupAt!),
+              ...(driverName ? { driverName } : {}),
+              ...(driverPhone ? { driverPhone } : {}),
+              ...(pickupAddress ? { pickupAddress } : {}),
+            }
+          : {}),
+      });
+    },
+  });
+
+  tool(server, 'add_spool_return', {
+    description: 'Record a spool pickup for a customer who asked by phone or chat. Get areaId from read_store collection_areas: without one the pickup can never pay points.',
+    input: {
+      email: z.string().min(3).max(320),
+      areaId: Id,
+      quantity: z.number().int().min(1).max(100_000),
+      customerName: z.string().max(200).optional(),
+      customerPhone: z.string().max(200).optional(),
+      pickupAddress: z.string().max(1000).optional(),
+      note: z.string().max(1000).optional(),
+    },
+    hints: WRITE,
+    run: ({ quantity, areaId, ...rest }) =>
+      call('POST', '/marketing/returns', {
+        qtyDeclared: quantity,
+        serviceAreaId: areaId,
+        ...Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined)),
+      }),
+  });
+
+  tool(server, 'update_parcel', {
+    description:
+      'Add tracking to a parcel, or mark it shipped or delivered. Get parcelId from the fulfillments of read_store order. Marking it shipped emails the customer the carrier and tracking number, which cannot be changed after, so confirm them first. To pack one use send_order in guide_money_action, and to book a courier use courier.',
+    input: {
+      parcelId: Id,
+      status: z.enum(['shipped', 'delivered']).optional(),
+      carrier: z.string().max(300).optional(),
+      trackingNumber: z.string().max(300).optional(),
+    },
+    hints: WRITE,
+    run: ({ parcelId, ...fields }) =>
+      call(
+        'PATCH',
+        `/shop/admin/fulfillments/${encodeURIComponent(parcelId)}`,
+        Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)),
+      ),
+  });
+
+  tool(server, 'reply_to_review', {
+    description: 'Post a public reply from the shop under a review that is already approved. Show the user the exact words and get their yes first.',
+    input: { reviewId: Id, reply: z.string().trim().min(2).max(2000), replyingTo: Id.optional().describe('Reply id, to answer a reply') },
+    hints: WRITE,
+    run: ({ reviewId, reply, replyingTo }) =>
+      call('POST', `/shop/reviews/${encodeURIComponent(reviewId)}/staff-replies`, {
+        body: reply,
+        ...(replyingTo ? { parentId: replyingTo } : {}),
+      }),
+  });
+
+  tool(server, 'make_review_link', {
+    description: 'A link for one order that lets that customer review what they bought without signing in. Send it only to them.',
+    input: { orderId: Id },
+    hints: WRITE,
+    run: ({ orderId }) => call('POST', `/shop/admin/orders/${encodeURIComponent(orderId)}/review-link`),
   });
 
   tool(server, 'guide_money_action', {

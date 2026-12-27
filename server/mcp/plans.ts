@@ -33,6 +33,7 @@ export const Task = z.discriminatedUnion('task', [
   z.object({ task: z.literal('change_stock'), productId: Id, variantId: Id, newStock: z.number().int().min(0).max(1_000_000) }),
   z.object({ task: z.literal('edit_product'), productId: Id, what: What }),
   z.object({ task: z.literal('send_order'), orderNumber: Id }),
+  z.object({ task: z.literal('email_promotion'), promotionId: Id }),
   z.object({ task: z.literal('how_to'), what: z.enum(HOW_TO_IDS), note: z.string().max(300).optional().describe('The values to enter, in plain words') }),
   z.object({
     task: z.literal('custom'),
@@ -279,6 +280,15 @@ export async function plan(call: Call, t: Task): Promise<Plan> {
           { ...step('button', 'click', 'Press Send out items', `This is for ${order.email}.`), target: 'Send out items' },
           step('screen', 'manual', 'Check what goes in the parcel', 'Finish in the window, then press Done here.'),
         ],
+      };
+    }
+    case 'email_promotion': {
+      const { promotion } = await call('GET', `/marketing/promotions/${encodeURIComponent(t.promotionId)}`);
+      if (promotion.status !== 'active') throw new Error('Turn the promotion on first.');
+      return {
+        title: `Email people about ${promotion.name}`,
+        path: `/promotions/${promotion.id}`,
+        steps: [{ ...step('button', 'click', 'Press Send emails', 'Nobody gets the same email twice.'), target: 'Send emails' }],
       };
     }
     case 'how_to': {

@@ -145,17 +145,15 @@ async function guardedUpdate(
         })()
     : sql`true`;
   const ctes: SQL[] = [
-    /* Every grouped writer takes the group lock before any member lock. The
-     * one-row LEFT JOIN keeps standalone parcels on the same statement shape. */
-    sql`group_target AS (
-      SELECT shipment_group_id FROM shop_fulfillments WHERE id = ${id}
+    /* Every grouped writer takes the group lock before any member lock. Postgres
+     * refuses to lock the nullable side of an outer join, so the row is locked on
+     * its own and `group_lock` stays one row, with a NULL id for a lone parcel. */
+    sql`group_row AS (
+      SELECT g.id FROM shop_shipment_groups g
+       WHERE g.id = (SELECT shipment_group_id FROM shop_fulfillments WHERE id = ${id})
+       FOR UPDATE
     )`,
-    sql`group_lock AS (
-      SELECT g.id
-        FROM group_target t
-        LEFT JOIN shop_shipment_groups g ON g.id = t.shipment_group_id
-       FOR UPDATE OF g
-    )`,
+    sql`group_lock AS (SELECT (SELECT id FROM group_row) AS id)`,
     sql`member_lock AS (
       SELECT f.* FROM shop_fulfillments f
        WHERE ((SELECT id FROM group_lock) IS NOT NULL
@@ -176,11 +174,12 @@ async function guardedUpdate(
     sql`ful AS (
       UPDATE shop_fulfillments f
          SET ${set}, revision = revision + 1
-        FROM group_lock gl, member_lock m, primary_valid pv
+        /* Only f may expose the parcel's own column names: SET and the guards use them unqualified. */
+        FROM group_lock gl, (SELECT id AS member_id, shipment_group_id AS member_group FROM member_lock) m, primary_valid pv
        WHERE pv.ok
-         AND ((gl.id IS NOT NULL AND m.shipment_group_id = gl.id)
-              OR (gl.id IS NULL AND m.id = ${id}))
-         AND f.id = m.id
+         AND ((gl.id IS NOT NULL AND m.member_group = gl.id)
+              OR (gl.id IS NULL AND m.member_id = ${id}))
+         AND f.id = m.member_id
          AND ${guard} AND ${wholeGroup} AND ${snapshotGuard}
       RETURNING ${sql.raw(returning('f'))})`,
   ];
