@@ -27,6 +27,8 @@ import { SHOP_POSTS } from '../../../shared/marketing/launch';
 import { assertAuthorized } from '../../authorize';
 import { getPost, publishPost } from '../../repo/posts';
 import { revalidateBlog, revalidateMarketing } from '../../shop/catalog/revalidate';
+import { execCtx } from '../../shop/prints/routes';
+import { mailApplicant } from './applicant-mail';
 import { linkPost, linkedPosts, promotionLaunch, unlinkPost } from './launch';
 import type { AppEnv } from '../../app-env';
 import type {
@@ -637,6 +639,7 @@ routes.post('/promotions/:id/grants', staff, async (c) => {
       { actorId: currentUser(c).id, now: Date.now() },
     );
   }
+  execCtx(c)?.waitUntil(mailApplicant(currentDb(c), grant));
   return c.json({ grant }, 201);
 });
 
@@ -664,6 +667,7 @@ routes.post('/promotions/:id/grants/:email/decision', staff, async (c) => {
     },
     { actorId: currentUser(c).id, now: Date.now() },
   );
+  execCtx(c)?.waitUntil(mailApplicant(currentDb(c), grant));
   return c.json({ grant });
 });
 

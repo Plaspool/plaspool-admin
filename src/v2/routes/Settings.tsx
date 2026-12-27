@@ -17,6 +17,7 @@ import {
 import { McpMark } from '../ui/McpMark';
 import { PageHeader } from '../ui/Page';
 import { Card } from '../ui/Card';
+import { usePoints } from '../lib/pointsState';
 
 /**
  * SETTINGS — `/settings`, now an INDEX rather than a screen that does work.
@@ -115,6 +116,7 @@ const DOORS: SettingsDoor[] = [
 ];
 
 export default function Settings() {
+  const points = usePoints().shown;
   return (
     <div className="page">
       <PageHeader
@@ -124,7 +126,7 @@ export default function Settings() {
       />
 
       <Card flush>
-        {DOORS.map((door) => (
+        {DOORS.filter((door) => points || door.to !== '/spools/areas').map((door) => (
           <Link key={door.to} to={door.to} className="pick">
             <span className="pick__icon" aria-hidden="true">
               {door.icon}

@@ -7,6 +7,7 @@ import { deriveBannerStatus } from '../../shared/marketing/banners';
 import { POPUP_PAGES, POPUP_TEMPLATES, popupLimitWords, popupSettings } from '../../shared/marketing/popups';
 import { AUDIENCE_KINDS } from '../marketing/schema';
 import type { Db } from '../db/client';
+import { registerConfirmedTools } from './confirmed-tools';
 import { saveGuide } from './guides';
 import type { Call, Json } from './internal';
 import { Task, plan } from './plans';
@@ -60,6 +61,9 @@ export const RESOURCES = {
   variant_currency_prices: '/shop/admin/variants/:id/multipliers',
   review_replies: '/shop/reviews/:id/replies',
   post_versions: '/posts/:id/revisions',
+  blog_categories: '/categories',
+  collection_areas: '/marketing/areas',
+  bulk_discount: '/shop/admin/bulk-tiers',
 } as const;
 type Resource = keyof typeof RESOURCES;
 
@@ -72,6 +76,7 @@ export function registerAdminTools(
   a: { db: Db; call: Call; user: AuthUser; origin: string },
 ): void {
   const { db, call, user, origin } = a;
+  registerConfirmedTools(server, { call, user });
 
   tool(server, 'read_store', {
     description:
@@ -90,6 +95,9 @@ export function registerAdminTools(
       }
       const params = new URLSearchParams(Object.entries(query ?? {}).map(([k, v]): [string, string] => [k, String(v)]));
       const found = await call('GET', params.size ? `${path}?${params}` : path);
+      if (resource === 'collection_areas') {
+        return { areas: (found.areas as Json[]).filter((x) => x.active).map((x) => ({ areaId: x.id, name: x.name, state: x.region })) };
+      }
       if (resource !== 'email_templates') return found;
       return { templates: (found.items as Json[]).map(({ html: _html, text: _text, ...template }) => template) };
     },
@@ -243,7 +251,7 @@ export function registerAdminTools(
 
   tool(server, 'update_spool_return', {
     description:
-      'Move a spool pickup along. schedule sets or changes the day and driver and emails the customer; collect when the driver has them; receive when they reach the shop; note adds a note. Checking the spools pays out points, so that, and refusing or cancelling, are done with guide_money_action spool_return.',
+      'Move a spool pickup along. schedule sets or changes the day and driver and emails the customer; collect when the driver has them; receive when they reach the shop; note adds a note. Checking, refusing or cancelling is finish_spool_return.',
     input: {
       returnId: Id,
       step: z.enum(['schedule', 'collect', 'receive', 'note']),
@@ -278,9 +286,10 @@ export function registerAdminTools(
   });
 
   tool(server, 'add_spool_return', {
-    description: 'Record a spool pickup for a customer who asked by phone or chat.',
+    description: 'Record a spool pickup for a customer who asked by phone or chat. Get areaId from read_store collection_areas: without one the pickup can never pay points.',
     input: {
       email: z.string().min(3).max(320),
+      areaId: Id,
       quantity: z.number().int().min(1).max(100_000),
       customerName: z.string().max(200).optional(),
       customerPhone: z.string().max(200).optional(),
@@ -288,16 +297,17 @@ export function registerAdminTools(
       note: z.string().max(1000).optional(),
     },
     hints: WRITE,
-    run: ({ quantity, ...rest }) =>
+    run: ({ quantity, areaId, ...rest }) =>
       call('POST', '/marketing/returns', {
         qtyDeclared: quantity,
+        serviceAreaId: areaId,
         ...Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined)),
       }),
   });
 
   tool(server, 'update_parcel', {
     description:
-      'Add tracking to a parcel, or mark it shipped or delivered. Get parcelId from the fulfillments of read_store order. Marking it shipped emails the customer the carrier and tracking number, which cannot be changed after, so confirm them first. To pack one use send_order, and to book a courier use book_courier, both in guide_money_action.',
+      'Add tracking to a parcel, or mark it shipped or delivered. Get parcelId from the fulfillments of read_store order. Marking it shipped emails the customer the carrier and tracking number, which cannot be changed after, so confirm them first. To pack one use send_order in guide_money_action, and to book a courier use courier.',
     input: {
       parcelId: Id,
       status: z.enum(['shipped', 'delivered']).optional(),

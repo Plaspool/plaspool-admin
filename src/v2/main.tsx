@@ -41,6 +41,7 @@ import Featured from './routes/Featured';
 import Banners from './routes/Banners';
 import BannerPage from './routes/BannerEditor';
 import Audiences from './routes/Audiences';
+import PointsArea from './routes/PointsArea';
 import Spools from './routes/Spools';
 import SpoolsAnalytics from './routes/SpoolsAnalytics';
 import SpoolsAnalyticsAreas from './routes/SpoolsAnalyticsAreas';
@@ -208,19 +209,27 @@ const router = createHashRouter([
          root, then what they cost us (charts, and the district table as its
          own subpage — the same split `/analytics` uses), the programme's
          points and money, and the map of districts a driver collects from. */
-      { path: '/spools', element: <Spools /> },
-      { path: '/spools/analytics', element: <SpoolsAnalytics /> },
-      { path: '/spools/analytics/areas', element: <SpoolsAnalyticsAreas /> },
-      { path: '/spools/rates', element: <SpoolsRates /> },
-      { path: '/spools/areas', element: <SpoolsAreas /> },
+      {
+        element: <PointsArea />,
+        children: [
+          { path: '/spools', element: <Spools /> },
+          { path: '/spools/rates', element: <SpoolsRates /> },
+          { path: '/spools/areas', element: <SpoolsAreas /> },
+          { path: '/promotions/points', element: <Marketing /> },
+        ],
+      },
+      { path: '/analytics/spools', element: <SpoolsAnalytics /> },
+      { path: '/analytics/spools/areas', element: <SpoolsAnalyticsAreas /> },
+      { path: '/spools/analytics', element: <Navigate to="/analytics/spools" replace /> },
+      { path: '/spools/analytics/areas', element: <Navigate to="/analytics/spools/areas" replace /> },
       /* Where these screens lived until 2026-09-06. Bookmarks and mailed
          links keep working; `replace`, so Back does not bounce through the
          old address. */
       { path: '/orders/returns', element: <Navigate to="/spools" replace /> },
-      { path: '/orders/returns/analytics', element: <Navigate to="/spools/analytics" replace /> },
+      { path: '/orders/returns/analytics', element: <Navigate to="/analytics/spools" replace /> },
       {
         path: '/orders/returns/analytics/areas',
-        element: <Navigate to="/spools/analytics/areas" replace />,
+        element: <Navigate to="/analytics/spools/areas" replace />,
       },
 
       /* ── products ────────────────────────────────────────────────────── */
@@ -253,7 +262,6 @@ const router = createHashRouter([
       { path: '/promotions/banners', element: <Banners /> },
       { path: '/promotions/banners/new', element: <BannerPage /> },
       { path: '/promotions/banners/:id', element: <BannerPage /> },
-      { path: '/promotions/points', element: <Marketing /> },
       { path: '/promotions/:id', element: <PromotionDetail /> },
       { path: '/promotions/:id/members', element: <PromotionMembers /> },
       { path: '/discounts', element: <Navigate to="/promotions/discounts" replace /> },
