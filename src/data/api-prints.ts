@@ -5,9 +5,13 @@ export type PrintStatus = 'awaiting_file' | 'submitted' | 'quoted' | 'printing' 
 export type PrintStage = PrintStatus | 'paid' | 'shipped' | 'delivered';
 
 export interface PrintSettings {
-  enabled: boolean;
+  page: 'hidden' | 'open' | 'paused';
+  materials: { name: string; on: boolean; without: string[] }[];
+  notSure: boolean;
+  colours: { name: string; hex: string; on: boolean }[];
+  otherColours: boolean;
+  maxSize: [number, number, number] | null;
   maxFileMb: number;
-  materials: string[];
   turnaround: string;
   revision: number;
 }

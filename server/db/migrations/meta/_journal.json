@@ -694,6 +694,13 @@
                         "when":  1799160000000,
                         "tag":  "1690_assistant_feedback",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  99,
+                        "version":  "7",
+                        "when":  1799220000000,
+                        "tag":  "1700_print_options",
+                        "breakpoints":  true
                     }
                 ]
 }
