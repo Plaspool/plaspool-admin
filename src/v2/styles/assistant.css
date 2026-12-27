@@ -129,12 +129,9 @@
   .shell:has(> .lp-panel) > .shell__body { grid-area: 2 / 1; border-radius: var(--r-lg) var(--r-lg) var(--r-lg) 0; }
   .shell > .lp-panel { grid-area: 2 / 2; }
 
-  /* Bigger: over the page, with the menu still there to leave by. */
   .shell:has(> .lp-panel.is-wide) { grid-template-columns: minmax(0, 1fr); padding: 0; }
   .shell:has(> .lp-panel.is-wide) > .top { margin-right: 0; }
   .shell:has(> .lp-panel.is-wide) > .shell__body { border-radius: var(--r-lg) var(--r-lg) 0 0; }
-  .shell > .lp-panel.is-wide { grid-area: 2 / 1; z-index: 2; margin: var(--s3) var(--s3) var(--s3) calc(var(--sidebar-w) + var(--s3)); box-shadow: var(--bevel); }
-  .shell:has(> .lp-panel.is-wide) .main { visibility: hidden; }
 }
 @media (max-width: 75rem) {
   .lp-panel {
@@ -144,23 +141,31 @@
     width: 25.5rem;
     box-shadow: 0 0 0 1px rgb(0 0 0 / 0.16);
   }
-  .lp-panel.is-wide { width: auto; left: var(--s3); }
 }
-@media (min-width: 60.01rem) and (max-width: 75rem) {
-  .lp-panel.is-wide { left: calc(var(--sidebar-w) + var(--s3)); }
-}
+/* On a phone, and when made bigger, he is a tall sheet over a blurred page. */
+.lp-scrim { display: none; position: fixed; inset: 0; z-index: 68; background: rgb(20 18 40 / 0.42); -webkit-backdrop-filter: blur(14px) saturate(1.1); backdrop-filter: blur(14px) saturate(1.1); touch-action: none; animation: v2-fade 260ms both; }
+.lp-scrim.is-wide { display: block; }
+.lp-grab { display: none; flex: none; height: 1.5rem; margin-bottom: -0.5rem; cursor: grab; touch-action: none; }
+.lp-grab::after { content: ''; display: block; width: 2.5rem; height: 5px; margin: 0.6rem auto 0; border-radius: 3px; background: #cfcdc9; }
+.lp-panel.is-wide { position: fixed; z-index: 69; inset: calc(env(safe-area-inset-top, 0px) + 2.5rem) 0 0; width: min(64rem, calc(100vw - 3rem)); margin: 0 auto; border-radius: 1.5rem 1.5rem 0 0; box-shadow: none; }
 @media (max-width: 48rem) {
-  .lp-panel, .lp-panel.is-wide { inset: var(--topbar-h) 0 0; width: auto; border-radius: var(--r-lg) var(--r-lg) 0 0; }
+  .lp-scrim { display: block; }
+  .lp-grab { display: block; }
+  .lp-panel, .lp-panel.is-wide { position: fixed; z-index: 69; inset: calc(env(safe-area-inset-top, 0px) + 2.5rem) 0 0; width: auto; margin: 0; border-radius: 1.5rem 1.5rem 0 0; box-shadow: none; }
+  .lp-log, .lp-view.is-recents { overscroll-behavior: contain; }
   .lp-wide { display: none; }
-  .lp-dock input, .lp-composer textarea { font-size: 1rem; }
 }
+@media (max-width: 48rem) { .lp-dock input, .lp-composer textarea { font-size: 1rem; } }
 
 /* ── moving between them ──
    The bar, the circle and the panel share one name, so whichever is showing grows into the panel, and back. */
 .lp-morph :is(.lp-dock, .lp-float__face, .lp-peek, .lp-panel) { view-transition-name: lp-loopy; }
 .lp-morph :is(.lp-dock, .lp-float__face, .lp-peek) > .loopy, .lp-morph .lp-composer .loopy { view-transition-name: lp-face; }
-.lp-morph .shell__body { view-transition-name: lp-page; }
-.lp-morph .main { view-transition-name: lp-main; }
+/* Left alone behind the sheet, where they have to stay under the blur. */
+@media (min-width: 48.01rem) {
+  .lp-morph:not(:has(.lp-panel.is-wide)) .shell__body { view-transition-name: lp-page; }
+  .lp-morph:not(:has(.lp-panel.is-wide)) .main { view-transition-name: lp-main; }
+}
 .lp-morph::view-transition-group(*) { animation-duration: 440ms; animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1); }
 .lp-morph::view-transition-group(root) { animation: none; }
 .lp-morph::view-transition-group(lp-page) { overflow: clip; border-radius: var(--r-lg) var(--r-lg) 0 0; background: var(--bg); }

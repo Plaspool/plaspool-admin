@@ -10,6 +10,9 @@ import { useStarters } from './starters';
 import type { Assistant } from './useAssistant';
 import { chatWhen, dayLine, sameDay } from './when';
 
+/** Pulled down this far, the sheet closes. */
+const PULL_PX = 90;
+
 export interface Draft {
   text: string;
   quote: string | null;
@@ -335,6 +338,8 @@ export function Panel({
   const [view, setView] = useState<'chat' | 'recents'>('chat');
   const starters = useStarters();
   const log = useRef<HTMLDivElement>(null);
+  const sheet = useRef<HTMLElement>(null);
+  const pulled = useRef<number | null>(null);
   const { messages, status, error, freshId, chat } = assistant;
 
   /* The newest question stays at the top of the view, with its answer growing below it. */
@@ -353,104 +358,129 @@ export function Panel({
   const last = messages[messages.length - 1];
 
   return (
-    <aside className={wide ? 'lp-panel is-wide' : 'lp-panel'} aria-label={ASSISTANT_NAME} onKeyDown={(event) => event.key === 'Escape' && onClose()}>
-      <header className="lp-head">
-        {view === 'recents' ? (
-          <button type="button" className="lp-round" aria-label="Back to chat" title="Back" onClick={() => setView('chat')}>
-            <ArrowLeft size={16} aria-hidden="true" />
-          </button>
-        ) : (
+    <>
+      <div className={wide ? 'lp-scrim is-wide' : 'lp-scrim'} aria-hidden="true" onClick={onClose} />
+      <aside ref={sheet} className={wide ? 'lp-panel is-wide' : 'lp-panel'} aria-label={ASSISTANT_NAME} onKeyDown={(event) => event.key === 'Escape' && onClose()}>
+        <div
+          className="lp-grab"
+          aria-hidden="true"
+          onPointerDown={(event) => {
+            event.currentTarget.setPointerCapture(event.pointerId);
+            pulled.current = event.clientY;
+          }}
+          onPointerMove={(event) => {
+            if (pulled.current === null || !sheet.current) return;
+            sheet.current.style.translate = `0 ${Math.max(0, event.clientY - pulled.current)}px`;
+          }}
+          onPointerUp={(event) => {
+            const far = pulled.current !== null && event.clientY - pulled.current > PULL_PX;
+            pulled.current = null;
+            if (far) onClose();
+            else if (sheet.current) sheet.current.style.translate = '';
+          }}
+          onPointerCancel={() => {
+            pulled.current = null;
+            if (sheet.current) sheet.current.style.translate = '';
+          }}
+        />
+        <header className="lp-head">
+          {view === 'recents' ? (
+            <button type="button" className="lp-round" aria-label="Back to chat" title="Back" onClick={() => setView('chat')}>
+              <ArrowLeft size={16} aria-hidden="true" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={chat ? 'lp-round' : 'lp-round is-worded'}
+              aria-label="Recent chats"
+              title="Recent chats"
+              onClick={() => setView('recents')}
+            >
+              <History size={16} aria-hidden="true" />
+              {chat ? null : 'Recents'}
+            </button>
+          )}
+          <strong key={view === 'recents' ? view : (chat?.id ?? 'new')}>{view === 'recents' ? 'Your chats' : chat?.title}</strong>
+          {chat || view === 'recents' ? (
+            <button type="button" className="lp-round" aria-label="New chat" title="New chat" onClick={fresh}>
+              <SquarePen size={15} aria-hidden="true" />
+            </button>
+          ) : null}
           <button
             type="button"
-            className={chat ? 'lp-round' : 'lp-round is-worded'}
-            aria-label="Recent chats"
-            title="Recent chats"
-            onClick={() => setView('recents')}
+            className="lp-round lp-wide"
+            aria-label={wide ? 'Make smaller' : 'Make bigger'}
+            title={wide ? 'Make smaller' : 'Make bigger'}
+            onClick={onWide}
           >
-            <History size={16} aria-hidden="true" />
-            {chat ? null : 'Recents'}
+            {wide ? <Minimize2 size={15} aria-hidden="true" /> : <Maximize2 size={15} aria-hidden="true" />}
           </button>
-        )}
-        <strong key={view === 'recents' ? view : (chat?.id ?? 'new')}>{view === 'recents' ? 'Your chats' : chat?.title}</strong>
-        {chat || view === 'recents' ? (
-          <button type="button" className="lp-round" aria-label="New chat" title="New chat" onClick={fresh}>
-            <SquarePen size={15} aria-hidden="true" />
+          <button type="button" className="lp-round" aria-label="Close" title="Close" onClick={onClose}>
+            <X size={16} aria-hidden="true" />
           </button>
-        ) : null}
-        <button
-          type="button"
-          className="lp-round lp-wide"
-          aria-label={wide ? 'Make smaller' : 'Make bigger'}
-          title={wide ? 'Make smaller' : 'Make bigger'}
-          onClick={onWide}
-        >
-          {wide ? <Minimize2 size={15} aria-hidden="true" /> : <Maximize2 size={15} aria-hidden="true" />}
-        </button>
-        <button type="button" className="lp-round" aria-label="Close" title="Close" onClick={onClose}>
-          <X size={16} aria-hidden="true" />
-        </button>
-      </header>
+        </header>
 
-      {view === 'recents' ? (
-        <div key="recents" className="lp-view is-recents">
-          <Recents
-            onOpen={(c) => {
-              void assistant.open(c);
-              setView('chat');
-            }}
-            onRemoved={(id) => id === chat?.id && assistant.startNew()}
-          />
-        </div>
-      ) : (
-        <div key="chat" className="lp-view">
-          <div className="lp-log" ref={log} role="log" aria-live="polite">
-            {empty ? (
-              <div className="lp-hello">
-                <Loopy size={92} busy={chat !== null} />
-                <h2>{chat ? 'Opening your chat' : 'What would you like to know?'}</h2>
-                {chat ? null : (
-                  <div className="lp-starters">
-                    {starters.map((s) => (
-                      <button key={s} type="button" disabled={assistant.spent} onClick={() => onAsk(s)}>
-                        {s}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="lp-thread">
-                {messages.flatMap((m, i) => {
-                  if (m.role === 'assistant') {
-                    return (
-                      <Reply key={`re-${messages[i - 1]?.id}`} message={m} status={null} fresh={m.id === freshId} onRate={assistant.rate} />
-                    );
-                  }
-                  const mine = (
-                    <div key={m.id} className="lp-mine">
-                      {m.quote ? <QuoteChip text={m.quote} /> : null}
-                      <p>{m.text}</p>
-                    </div>
-                  );
-                  const before = messages[i - 1];
-                  const day =
-                    before && sameDay(before.createdAt, m.createdAt) ? [] : [<p key={`day-${m.id}`} className="lp-day">{dayLine(m.createdAt)}</p>];
-                  return m === last && status
-                    ? [...day, mine, <Reply key={`re-${m.id}`} message={null} status={status} fresh={false} onRate={assistant.rate} />]
-                    : [...day, mine];
-                })}
-                {error ? (
-                  <p className="lp-error" role="alert">
-                    {error}
-                  </p>
-                ) : null}
-              </div>
-            )}
+        {view === 'recents' ? (
+          <div key="recents" className="lp-view is-recents">
+            <Recents
+              onOpen={(c) => {
+                void assistant.open(c);
+                setView('chat');
+              }}
+              onRemoved={(id) => id === chat?.id && assistant.startNew()}
+            />
           </div>
-          <Composer assistant={assistant} draft={draft} setDraft={setDraft} input={input} onSend={onSend} />
-          <p className="lp-foot">{ASSISTANT_NAME} only reads and guides. Check important figures.</p>
-        </div>
-      )}
-    </aside>
+        ) : (
+          <div key="chat" className="lp-view">
+            <div className="lp-log" ref={log} role="log" aria-live="polite">
+              {empty ? (
+                <div className="lp-hello">
+                  <Loopy size={92} busy={chat !== null} />
+                  <h2>{chat ? 'Opening your chat' : 'What would you like to know?'}</h2>
+                  {chat ? null : (
+                    <div className="lp-starters">
+                      {starters.map((s) => (
+                        <button key={s} type="button" disabled={assistant.spent} onClick={() => onAsk(s)}>
+                          {s}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="lp-thread">
+                  {messages.flatMap((m, i) => {
+                    if (m.role === 'assistant') {
+                      return (
+                        <Reply key={`re-${messages[i - 1]?.id}`} message={m} status={null} fresh={m.id === freshId} onRate={assistant.rate} />
+                      );
+                    }
+                    const mine = (
+                      <div key={m.id} className="lp-mine">
+                        {m.quote ? <QuoteChip text={m.quote} /> : null}
+                        <p>{m.text}</p>
+                      </div>
+                    );
+                    const before = messages[i - 1];
+                    const day =
+                      before && sameDay(before.createdAt, m.createdAt) ? [] : [<p key={`day-${m.id}`} className="lp-day">{dayLine(m.createdAt)}</p>];
+                    return m === last && status
+                      ? [...day, mine, <Reply key={`re-${m.id}`} message={null} status={status} fresh={false} onRate={assistant.rate} />]
+                      : [...day, mine];
+                  })}
+                  {error ? (
+                    <p className="lp-error" role="alert">
+                      {error}
+                    </p>
+                  ) : null}
+                </div>
+              )}
+            </div>
+            <Composer assistant={assistant} draft={draft} setDraft={setDraft} input={input} onSend={onSend} />
+            <p className="lp-foot">{ASSISTANT_NAME} only reads and guides. Check important figures.</p>
+          </div>
+        )}
+      </aside>
+    </>
   );
 }
