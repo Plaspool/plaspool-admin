@@ -252,7 +252,7 @@ describe('SendModal', () => {
 
     await waitFor(() => expect(callTo('POST', BROADCASTS)).toBeTruthy());
     expect(callTo('POST', `${BROADCASTS}/bc_1/send`)).toBeFalsy();
-    expect(await screen.findByText(/internal/i)).toBeTruthy();
+    expect(await screen.findByText(/on our side/i)).toBeTruthy();
     expect(onSent).not.toHaveBeenCalled();
 
     /* Nothing was created — Send stays enabled and retryable. */

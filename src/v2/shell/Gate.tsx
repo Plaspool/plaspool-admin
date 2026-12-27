@@ -1,7 +1,9 @@
-import { Suspense, lazy, useSyncExternalStore } from 'react';
-import { getSession, subscribe } from '../../data/session';
+import { Suspense, lazy, useState, useSyncExternalStore } from 'react';
+import { calmWords } from '../../data/errors';
+import { getSession, initSession, subscribe } from '../../data/session';
+import type { ReactNode } from 'react';
 import { brand } from '../../brand';
-import { Spinner } from '../ui/primitives';
+import { Button, Spinner } from '../ui/primitives';
 import { Shell } from './Shell';
 
 /**
@@ -26,6 +28,28 @@ const ClerkGate = lazy(() => import('./ClerkGate'));
 
 export function Gate() {
   const session = useSyncExternalStore(subscribe, getSession, getSession);
+
+  const [retrying, setRetrying] = useState(false);
+  if (retrying || (session.status === 'offline' && !session.user)) {
+    return (
+      <SignIn>
+        <div className="signin__card stack" role="status">
+          <h1 className="signin__title">We’ll be right back</h1>
+          <p className="signin__lede">{calmWords(0)}</p>
+          <Button
+            tone="primary"
+            disabled={retrying}
+            onClick={() => {
+              setRetrying(true);
+              void initSession().finally(() => setRetrying(false));
+            }}
+          >
+            {retrying ? 'Trying' : 'Try again'}
+          </Button>
+        </div>
+      </SignIn>
+    );
+  }
 
   /* `unknown` means `/auth/me` has not answered. Rendering nothing here is
      what keeps the sign-in screen from flashing at somebody who is already
@@ -65,7 +89,7 @@ function NotConfigured() {
   );
 }
 
-function SignIn() {
+function SignIn({ children }: { children?: ReactNode }) {
   return (
     <div className="signin">
       <div className="signin__col">
@@ -77,7 +101,7 @@ function SignIn() {
           <span style={{ fontSize: 'var(--t-2xl)', fontWeight: 'var(--w-bold)' }}>{brand.name}</span>
         )}
 
-        {CLERK_KEY ? (
+        {children ?? (CLERK_KEY ? (
           <Suspense
             fallback={
               <div
@@ -93,7 +117,7 @@ function SignIn() {
           </Suspense>
         ) : (
           <NotConfigured />
-        )}
+        ))}
       </div>
     </div>
   );

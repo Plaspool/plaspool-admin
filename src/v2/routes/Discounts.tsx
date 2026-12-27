@@ -365,6 +365,7 @@ export default function Discounts() {
         loading={loading}
         tabs={{ value: tab, tabs: TABS, onChange: setTab }}
         search={{ value: search, placeholder: 'Search codes and notes', onChange: setSearch }}
+        failed={Boolean(error)}
         empty={
           (
             <EmptyState

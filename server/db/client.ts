@@ -205,6 +205,21 @@ export class DbError extends Error {
   }
 }
 
+const NO_DATABASE = /^(08|53|57P|EPIPE|ECONN|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH)/;
+
+/** The database did not answer, was full, or hung up. None of that is about the query. */
+export function isDatabaseDown(err: unknown): boolean {
+  if (err instanceof DbError) return err.code === null || NO_DATABASE.test(err.code);
+  let cur: unknown = err;
+  for (let hops = 0; hops < 8 && cur != null; hops += 1) {
+    const { code, message, cause } = cur as { code?: unknown; message?: unknown; cause?: unknown };
+    if (typeof code === 'string' && NO_DATABASE.test(code)) return true;
+    if (typeof message === 'string' && /exceeded when trying to connect|connection terminated/i.test(message)) return true;
+    cur = cause;
+  }
+  return false;
+}
+
 interface PgErrorish {
   code?: unknown;
   constraint?: unknown;
@@ -426,6 +441,9 @@ export function guardDb(db: Db): Db {
 /** The database takes 15 connections in all, so one page of figures must not claim ten of them. */
 const CONNECTIONS_PER_REQUEST = 3;
 
+/** Without this the driver waits for ever on a database that never picks up. */
+const CONNECT_MS = 8_000;
+
 /**
  * Drizzle builds the `pg` pool internally, which is what we want: a `pg.Client`
  * only submits a query once it has seen `ReadyForQuery`, and it reaches that
@@ -437,7 +455,7 @@ const CONNECTIONS_PER_REQUEST = 3;
 function build(connectionString: string): Db {
   return guardDb(
     drizzleNodePg({
-      connection: { connectionString, application_name: 'plaspool-admin', max: CONNECTIONS_PER_REQUEST },
+      connection: { connectionString, application_name: 'plaspool-admin', max: CONNECTIONS_PER_REQUEST, connectionTimeoutMillis: CONNECT_MS },
       schema,
     }) as unknown as Db,
   );

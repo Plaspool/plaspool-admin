@@ -349,6 +349,7 @@ export default function Orders() {
           options: SOURCES,
           onChange: (next) => resetPaging(() => setSource(next as OrderSource | 'all')),
         }}
+        failed={Boolean(error)}
         empty={
           (
             <EmptyState

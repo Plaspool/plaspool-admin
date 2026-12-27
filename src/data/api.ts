@@ -10,6 +10,7 @@ import {
   StaleWriteError,
 } from './errors';
 import type { NotFeaturableReason } from './errors';
+import { isOffline, reportConnection } from './connection';
 import { readSettings } from './settings';
 import { ERA_HEADER } from '../../shared/commerce/era';
 import type {
@@ -94,6 +95,8 @@ export interface RequestOptions {
   /** What that id IS. 'Post' unless the route is about something else. */
   subject?: string;
   signal?: AbortSignal;
+  /** For a read. How long to wait for each of its two tries. */
+  timeoutMs?: number;
 }
 
 function url(path: string, query: RequestOptions['query']): string {
@@ -204,12 +207,53 @@ function toError(res: Response, body: unknown, opts: RequestOptions): ApiError {
     detail,
     body,
     requestId,
-    retryAfter: res.status === 429 ? retryAfterFrom(res, rec) : undefined,
+    retryAfter: res.status === 429 || res.status === 503 ? retryAfterFrom(res, rec) : undefined,
   });
 }
 
+const READ_MS = 45_000;
+const NO_ANSWER = 'We didn’t hear back. Check whether it went through before you try again.';
+const HICCUP: ReadonlySet<number> = new Set([502, 503, 504]);
+
+/** Only a read is asked twice. A write whose answer was lost may still have happened. */
 async function send(path: string, opts: RequestOptions): Promise<Response> {
+  const read = (opts.method ?? 'GET') === 'GET';
+  const limit = opts.timeoutMs ?? READ_MS;
+  try {
+    if (!read) {
+      if (isOffline()) throw new OfflineError();
+      return ours(
+        await sendOnce(path, opts).catch((err: unknown) => {
+          throw err instanceof OfflineError ? new OfflineError({ message: NO_ANSWER }) : err;
+        }),
+      );
+    }
+    const first = await sendOnce(path, opts, limit).catch((err: unknown) => {
+      if (opts.signal?.aborted || isOffline()) throw err;
+      return null;
+    });
+    if (first && !HICCUP.has(first.status)) return ours(first);
+    await new Promise((done) => setTimeout(done, 400 + Math.random() * 400));
+    return ours(await sendOnce(path, opts, limit));
+  } catch (err) {
+    if (err instanceof OfflineError) reportConnection('unreachable');
+    throw err;
+  }
+}
+
+/** A page of HTML is a proxy or an empty address talking, whatever its status says. */
+function ours(res: Response): Response {
+  if (res.status !== 429 && (res.headers?.get?.('content-type') ?? '').includes('text/html')) throw new OfflineError();
+  return res;
+}
+
+async function sendOnce(path: string, opts: RequestOptions, limitMs?: number): Promise<Response> {
   const hasBody = opts.body !== undefined;
+  const stopper = new AbortController();
+  const stop = () => stopper.abort();
+  if (opts.signal?.aborted) stop();
+  opts.signal?.addEventListener('abort', stop, { once: true });
+  const timer = limitMs === undefined ? undefined : setTimeout(stop, limitMs);
   try {
     return await fetch(url(path, opts.query), {
       method: opts.method ?? 'GET',
@@ -219,9 +263,10 @@ async function send(path: string, opts: RequestOptions): Promise<Response> {
         ...(hasBody ? { 'content-type': 'application/json' } : undefined),
       },
       body: hasBody ? JSON.stringify(opts.body) : undefined,
-      signal: opts.signal,
+      signal: stopper.signal,
     });
   } catch {
+    if (opts.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     /*
      * `fetch` rejects for DNS, a refused connection, a dropped link and CORS —
      * i.e. every case where the request got no answer at all. It is NOT a 5xx:
@@ -230,6 +275,8 @@ async function send(path: string, opts: RequestOptions): Promise<Response> {
      * would delete a writer's whole offline library.
      */
     throw new OfflineError();
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -262,6 +309,8 @@ export async function apiFetch<T>(path: string, opts: RequestOptions = {}): Prom
     body = undefined;
   }
 
+  if ((body as { error?: unknown } | undefined)?.error === 'unavailable') reportConnection('database');
+  else reportConnection('ok');
   if (!res.ok) {
     if (res.status === 401) announceAuthExpired();
     throw toError(res, body, opts);
@@ -370,7 +419,7 @@ async function transition(id: string, op: LifecycleOp): Promise<Post> {
 export const api = {
   // ------------------------------------------------------------------ auth
   async me(): Promise<AuthUser> {
-    return (await apiFetch<{ user: AuthUser }>('/auth/me')).user;
+    return (await apiFetch<{ user: AuthUser }>('/auth/me', { timeoutMs: 10_000 })).user;
   },
 
   /*

@@ -216,6 +216,7 @@ export default function Audiences() {
         onRowClick={(a) => setEditing(a)}
         loading={rows === null && !loadError}
         search={{ value: search, placeholder: 'Search audiences', onChange: setSearch }}
+        failed={Boolean(loadError)}
         empty={
           <EmptyState
             icon={<Users />}

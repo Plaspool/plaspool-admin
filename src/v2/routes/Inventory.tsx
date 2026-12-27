@@ -430,6 +430,7 @@ export default function Inventory() {
           placeholder: 'Filter the variants on this page',
           onChange: setSearch,
         }}
+        failed={Boolean(error)}
         empty={
           category && !search ? (
             <EmptyState

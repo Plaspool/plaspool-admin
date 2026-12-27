@@ -122,6 +122,7 @@ export default function AddOns() {
         loading={loading}
         tabs={{ value: tab, tabs: TABS, onChange: setTab }}
         search={{ value: search, placeholder: 'Filter add-ons', onChange: setSearch }}
+        failed={Boolean(error)}
         empty={
           <EmptyState
             icon={search || tab !== 'all' ? <Gift /> : undefined}

@@ -18,7 +18,7 @@ const routes = new Set(
 );
 
 const tools = new Set<string>();
-const recorder = { registerTool: (name: string) => tools.add(name) } as unknown as McpServer;
+const recorder = { registerTool: (name: string) => tools.add(name), registerResource: () => undefined } as unknown as McpServer;
 registerAdminTools(recorder, { user: {} } as Parameters<typeof registerAdminTools>[1]);
 registerAccountTools(recorder, { customer: {} } as Parameters<typeof registerAccountTools>[1]);
 registerShopTools(recorder, { customer: {} } as Parameters<typeof registerShopTools>[1]);

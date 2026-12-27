@@ -50,6 +50,8 @@ const STALE_MS = 60_000;
  * and the throttle stays what it is for the focus and open-panel paths.
  */
 const POLL_MS = 45_000;
+/** Failed polls in a row before it waits for someone to come back to the tab. */
+const GIVE_UP_AFTER = 4;
 
 /** "Sunday at 4:05 PM" inside the week, "21 Aug at 4:05 PM" beyond it. */
 function whenLabel(ms: number): string {
@@ -76,6 +78,7 @@ export function AlertsBell() {
   const trigger = useRef<HTMLButtonElement>(null);
   const lastFetch = useRef(0);
   const inFlight = useRef(false);
+  const misses = useRef(0);
   /**
    * The order alerts this bell has already seen, and `null` until the first
    * list has landed.
@@ -98,6 +101,7 @@ export function AlertsBell() {
       lastFetch.current = Date.now();
       setItems(next);
       setFailed(false);
+      misses.current = 0;
 
       /* Only orders that were not in the PREVIOUS list ring. Swapping the ref
          before raising anything means a notification that somehow throws (it
@@ -123,6 +127,7 @@ export function AlertsBell() {
       }
     } catch {
       setFailed(true);
+      misses.current += 1;
     } finally {
       inFlight.current = false;
     }
@@ -180,7 +185,7 @@ export function AlertsBell() {
      brought forward without the tab changing fires only `focus`. */
   useEffect(() => {
     const timer = window.setInterval(() => {
-      if (document.hidden) return;
+      if (document.hidden || misses.current >= GIVE_UP_AFTER) return;
       void refresh(true);
     }, POLL_MS);
     const onVisible = () => {

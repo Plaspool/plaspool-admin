@@ -171,6 +171,7 @@ export default function AnalyticsDiscounts() {
             rowKey={(d) => d.key}
             onRowClick={(d) => state.set({ discount: d.key })}
             loading={waiting}
+            failed={Boolean(error)}
             empty={<EmptyState icon={<Tag />} title="No discounts used" body="They show here once a discounted order is paid." />}
             footer={
               disc?.discounts.length ? (
