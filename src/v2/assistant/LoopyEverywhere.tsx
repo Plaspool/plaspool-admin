@@ -11,6 +11,7 @@ import { Loopy } from './Loopy';
 import { morph } from './morph';
 import { Panel, type Draft } from './Panel';
 import { usePlace } from './place';
+import { readScreen } from './screen';
 import { useAssistant } from './useAssistant';
 
 const EXPLAIN = 'Explain this in simple words.';
@@ -29,6 +30,7 @@ export function LoopyEverywhere() {
     ...(onAnalytics ? { days, category, source, discount } : {}),
     path: pathname.slice(0, 200),
     screen: document.querySelector('.main .page__titletext')?.textContent?.trim().slice(0, 120) || undefined,
+    text: readScreen(),
   }));
   const [open, setOpen] = useState(false);
   const [wide, setWide] = useState(false);

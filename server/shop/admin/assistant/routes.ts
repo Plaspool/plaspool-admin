@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
-import { QUESTIONS_PER_CHAT, QUESTION_MAX, QUOTE_MAX, FEEDBACK_MAX, type AssistantEvent } from '../../../../shared/assistant';
+import { QUESTIONS_PER_CHAT, QUESTION_MAX, QUOTE_MAX, SCREEN_MAX, FEEDBACK_MAX, type AssistantEvent } from '../../../../shared/assistant';
 import { currentDb, currentUser, type AppEnv } from '../../../app-env';
 import { pathParam, readJson, str } from '../../../middleware/errors';
 import { limit } from '../../../middleware/ratelimit';
@@ -32,6 +32,7 @@ const AskBody = z
         discount: str().max(80).optional(),
         path: str().max(200).optional(),
         screen: str().max(120).optional(),
+        text: str().max(SCREEN_MAX).optional(),
       })
       .strict()
       .default({}),
@@ -150,6 +151,7 @@ export function createAssistantRoutes(app: () => Hono<AppEnv>): Hono<AppEnv> {
                 path: body.page.path ?? '',
               },
               page: body.page,
+              chatId: chat.id,
               history,
               question,
               lessons: lessonsFor(question.text, await recentFeedback(db, user.id)),
