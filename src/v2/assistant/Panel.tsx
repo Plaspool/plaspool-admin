@@ -5,6 +5,7 @@ import { assistantApi } from '../../data/api-assistant';
 import { Answer, streamMs } from './Answer';
 import { Block } from './blocks';
 import { Feedback } from './Feedback';
+import { onTouch, useKeyboardRoom } from './keyboard';
 import { Loopy } from './Loopy';
 import { useStarters } from './starters';
 import type { Assistant } from './useAssistant';
@@ -340,6 +341,7 @@ export function Panel({
   const log = useRef<HTMLDivElement>(null);
   const sheet = useRef<HTMLElement>(null);
   const pulled = useRef<number | null>(null);
+  useKeyboardRoom(sheet);
   const { messages, status, error, freshId, chat } = assistant;
 
   /* The newest question stays at the top of the view, with its answer growing below it. */
@@ -352,7 +354,7 @@ export function Panel({
   const fresh = () => {
     assistant.startNew();
     setView('chat');
-    window.setTimeout(() => input.current?.focus());
+    if (!onTouch()) window.setTimeout(() => input.current?.focus());
   };
   const empty = messages.length === 0 && !status && !error;
   const last = messages[messages.length - 1];
