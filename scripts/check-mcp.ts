@@ -7,6 +7,7 @@ import { Task } from '../server/mcp/plans';
 Object.assign(process.env, { DATABASE_URL: 'postgres://unused', SESSION_SECRET: 'unused'.repeat(8), APP_ORIGINS: 'https://unused' });
 const { createApp } = await import('../server/index');
 const { RESOURCES, registerAdminTools } = await import('../server/mcp/admin-tools');
+const { registerAccountTools } = await import('../server/mcp/account-tools');
 const { registerShopTools } = await import('../server/mcp/shop-tools');
 
 const shapeOf = (route: string) => route.replace(/:\w+/g, ':');
@@ -19,6 +20,7 @@ const routes = new Set(
 const tools = new Set<string>();
 const recorder = { registerTool: (name: string) => tools.add(name) } as unknown as McpServer;
 registerAdminTools(recorder, { user: {} } as Parameters<typeof registerAdminTools>[1]);
+registerAccountTools(recorder, { customer: {} } as Parameters<typeof registerAccountTools>[1]);
 registerShopTools(recorder, { customer: {} } as Parameters<typeof registerShopTools>[1]);
 const known = new Set([
   ...tools,
