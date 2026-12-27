@@ -151,7 +151,14 @@
 @media (max-width: 48rem) {
   .lp-scrim { display: block; }
   .lp-grab { display: block; }
-  .lp-panel, .lp-panel.is-wide { position: fixed; z-index: 69; inset: calc(env(safe-area-inset-top, 0px) + 2.5rem) 0 0; width: auto; margin: 0; border-radius: 1.5rem 1.5rem 0 0; box-shadow: none; }
+  .lp-panel, .lp-panel.is-wide { position: fixed; z-index: 69; inset: calc(env(safe-area-inset-top, 0px) + 0.75rem + var(--lp-over, 0px)) 0 var(--lp-under, 0px); width: auto; margin: 0; border-radius: 1.5rem 1.5rem 0 0; box-shadow: none; }
+  .lp-scrim, .lp-scrim.is-wide { background: rgb(35 28 80 / 0.72); }
+  .lp-head, .lp-composer, .lp-foot { touch-action: none; }
+  /* With the keyboard up there is half a screen left, so only what helps you type stays. */
+  .lp-panel[data-typing] { top: var(--lp-over, 0px); border-radius: 0; }
+  .lp-panel[data-typing] :is(.lp-grab, .lp-foot, .lp-hello > .loopy) { display: none; }
+  .lp-panel[data-typing] .lp-composer { margin-bottom: var(--s3); }
+  .lp-panel[data-typing] .lp-hello h2 { font-size: var(--t-xl); }
   .lp-log, .lp-view.is-recents { overscroll-behavior: contain; }
   .lp-wide { display: none; }
 }
