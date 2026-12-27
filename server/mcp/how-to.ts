@@ -215,6 +215,42 @@ export const HOW_TO = {
     domain: 'danger',
     steps: [field('Ask buyers where they heard about you', 'Turn the question on', 'Buyers see it after they pay.')],
   },
+  currencies: {
+    title: 'Change currencies and rates',
+    path: '/settings/payments',
+    domain: 'payments',
+    steps: [look('Pick the currency', 'Switch it on or off, or change its rate, then save.', 'section', 'Currencies')],
+  },
+  manage_posts: {
+    title: 'Archive, restore or copy a blog post',
+    path: '/content/posts',
+    domain: 'content',
+    steps: [look('Open the post', 'Change Post status to Archived or back to Published, then save. Duplicate post is in More actions.')],
+  },
+  email_templates: {
+    title: 'Change an email template',
+    path: '/emails/templates',
+    domain: 'content',
+    steps: [look('Open the template', 'Check the preview before you save.')],
+  },
+  sent_emails: {
+    title: 'Resend a failed email',
+    path: '/emails/outbox',
+    domain: 'orders',
+    steps: [look('Find the email', 'Press Retry to send it again.')],
+  },
+  combine_parcels: {
+    title: 'Send several orders in one box',
+    path: '/orders',
+    domain: 'orders',
+    steps: [look('Open a paid order', 'If another order is going to the same place, press Review matches.')],
+  },
+  pack_mystery_boxes: {
+    title: 'Pack mystery boxes',
+    path: '/settings/mystery-box',
+    domain: 'products',
+    steps: [look('Go to Boxes packed ahead', 'For a box already sold, open its order and press Fill instead.')],
+  },
 } as const satisfies Record<string, HowTo>;
 
 export type HowToId = keyof typeof HOW_TO;
