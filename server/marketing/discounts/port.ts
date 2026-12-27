@@ -1,5 +1,8 @@
 import { sql } from 'drizzle-orm';
 import { formatMoney, money } from '../../../shared/commerce/money';
+import { readCombo } from '../../../shared/commerce/combo';
+import { comboFitsShopper } from './combo';
+import type { ComboRule } from '../../../shared/commerce/combo';
 import type { Db } from '../../db/client';
 import type { CodeDiscount, DiscountScope } from '../../../shared/commerce/ports';
 import type {
@@ -48,7 +51,7 @@ import type {
 export interface CodeRow {
   id: string;
   code: string;
-  kind: 'percent' | 'fixed_amount' | 'free_shipping';
+  kind: 'percent' | 'fixed_amount' | 'free_shipping' | 'combo';
   percentBps: number | null;
   amountMinor: number | null;
   shippingCapMinor: number | null;
@@ -70,6 +73,7 @@ export interface CodeRow {
    */
   scopeCategories: readonly string[];
   scopeTags: readonly string[];
+  combo?: ComboRule | null;
 }
 
 /**
@@ -147,6 +151,7 @@ const offWords = (scope: DiscountScope | null): string =>
  * rather than a second implementation of it.
  */
 function labelFor(row: CodeRow, currency: string): string {
+  if (row.combo) return row.combo.label;
   const scope = scopeOf(row);
   if (row.kind === 'percent') {
     // `1000` → "10", `550` → "5.5". Division rather than a fixed decimal count,
@@ -166,6 +171,9 @@ function labelFor(row: CodeRow, currency: string): string {
 function ruleFor(row: CodeRow, currency: string): CodeDiscount {
   const label = labelFor(row, currency);
   const scope = scopeOf(row);
+  if (row.combo) {
+    return { code: row.code, label, kind: 'combo', currency: row.currency ?? currency, combo: row.combo };
+  }
   if (row.kind === 'free_shipping') {
     return {
       code: row.code,
@@ -217,7 +225,7 @@ function refuse(row: CodeRow, currency: string, now: number): DiscountRejection 
      true from where they stand, and it does not disclose that a promotion they are
      not entitled to exists at all. This line is the whole of spec §4.2 — without it
      an `auto` code copied out of the admin's list becomes a public discount. */
-  if (row.applyMode === 'auto') return 'not_found';
+  if (row.applyMode !== 'code') return 'not_found';
   // A switched-off code is switched off whether or not its window is open.
   if (row.status !== 'active') return 'disabled';
   if (row.startsAt !== null && now < row.startsAt) return 'not_started';
@@ -238,11 +246,11 @@ function refuse(row: CodeRow, currency: string, now: number): DiscountRejection 
 
 export function discountPort(db: Db): DiscountCodePort {
   return {
-    async validate({ code, currency, now }): Promise<DiscountOutcome> {
+    async validate({ code, currency, now, email, customerId }): Promise<DiscountOutcome> {
       const res = await db.execute(sql`
         SELECT id, code, kind, percent_bps, amount_minor, currency,
                shipping_cap_minor, status, apply_mode,
-               scope_categories, scope_tags,
+               scope_categories, scope_tags, combo,
                starts_at, ends_at, max_redemptions, redeemed_count
           FROM marketing_discount_codes
          WHERE code = ${normalise(code)}`);
@@ -264,6 +272,7 @@ export function discountPort(db: Db): DiscountCodePort {
          * every row written before the column existed already meant. */
         scopeCategories: textList(raw.scope_categories),
         scopeTags: textList(raw.scope_tags),
+        combo: readCombo(raw.combo ?? null),
         /* `Number`, not a bare comparison: `starts_at` and `ends_at` are bigint
          * columns, which the Neon driver hands back as STRINGS and PGlite is
          * configured to imitate — so `"1786600001000" > now` would be a string
@@ -276,9 +285,18 @@ export function discountPort(db: Db): DiscountCodePort {
       };
 
       const reason = refuse(row, currency, now);
-      return reason
-        ? { ok: false, reason }
-        : { ok: true, id: row.id, discount: ruleFor(row, currency) };
+      if (reason) return { ok: false, reason };
+      if (
+        row.combo &&
+        !(await comboFitsShopper(db, {
+          discountId: row.id,
+          combo: row.combo,
+          viewer: { customerId: customerId ?? null, email: email ?? null },
+        }))
+      ) {
+        return { ok: false, reason: 'conditions_not_met' };
+      }
+      return { ok: true, id: row.id, discount: ruleFor(row, currency) };
     },
 
     async redeem({

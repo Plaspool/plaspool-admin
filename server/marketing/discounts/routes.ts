@@ -171,6 +171,79 @@ const SCOPE_LIST = z.array(z.string().trim().min(1).max(64)).max(20).optional();
  * difference). `redeemedCount` is absent for a sharper reason: it counts
  * promises already kept, so a settable one is a history anybody can invent.
  */
+const NAMES = z.array(str().trim().min(1).max(64)).max(20).default([]);
+const MONEY = AMOUNT_MINOR.nullable().default(null);
+const COUNT = z.number().int().min(1).max(100_000).nullable().default(null);
+const HOUR = z.number().int().min(0).max(24).nullable().default(null);
+
+const ComboPartBody = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('percent'),
+      percentBps: PERCENT_BPS,
+      amountMinor: z.null().default(null),
+      capMinor: MONEY,
+      categories: NAMES,
+      tags: NAMES,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('fixed_amount'),
+      percentBps: z.null().default(null),
+      amountMinor: AMOUNT_MINOR,
+      capMinor: MONEY,
+      categories: NAMES,
+      tags: NAMES,
+    })
+    .strict(),
+]);
+
+const ComboBody = z
+  .object({
+    label: str().trim().min(1).max(80),
+    delivery: z.object({ capMinor: MONEY }).strict().nullable(),
+    parts: z.array(ComboPartBody).max(10),
+    overlap: z.enum(['best', 'stack']).default('best'),
+    maxOffMinor: MONEY,
+    maxCountsVat: z.boolean().default(true),
+    minPayMinor: MONEY,
+    skipBulk: z.boolean().default(false),
+    allowPoints: z.boolean().default(true),
+    conditions: z
+      .object({
+        minSpendMinor: MONEY,
+        maxSpendMinor: MONEY,
+        minItems: COUNT,
+        maxItems: COUNT,
+        regions: z.array(str().trim().min(1).max(64)).max(40).default([]),
+        days: z.array(z.number().int().min(0).max(6)).max(7).default([]),
+        fromHour: HOUR,
+        toHour: HOUR,
+        signedInOnly: z.boolean().default(false),
+        firstOrderOnly: z.boolean().default(false),
+        audienceId: str().trim().min(1).max(64).nullable().default(null),
+        perCustomerLimit: COUNT,
+        budgetMinor: MONEY,
+      })
+      .strict(),
+  })
+  .strict()
+  .refine((r) => r.delivery !== null || r.parts.length > 0, { message: 'parts', path: ['parts'] })
+  .refine(
+    ({ conditions: c }) => c.minSpendMinor === null || c.maxSpendMinor === null || c.minSpendMinor <= c.maxSpendMinor,
+    { message: 'maxSpendMinor', path: ['conditions', 'maxSpendMinor'] },
+  )
+  .refine(({ conditions: c }) => c.minItems === null || c.maxItems === null || c.minItems <= c.maxItems, {
+    message: 'maxItems',
+    path: ['conditions', 'maxItems'],
+  })
+  .refine(
+    ({ conditions: c }) =>
+      (c.fromHour === null) === (c.toHour === null) && (c.fromHour === null || c.fromHour !== c.toHour),
+    { message: 'toHour', path: ['conditions', 'toHour'] },
+  );
+
 const CreateDiscountBody = z.discriminatedUnion('kind', [
   z
     .object({
@@ -202,6 +275,15 @@ const CreateDiscountBody = z.discriminatedUnion('kind', [
       shippingCapMinor: SHIPPING_CAP_MINOR.optional(),
       /** Required with a cap; `port.ts` judges the pairing against the cart. */
       currency: CURRENCY.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      ...CommonFields,
+      kind: z.literal('combo'),
+      currency: CURRENCY,
+      applyMode: z.enum(['code', 'auto', 'choice']),
+      combo: ComboBody,
     })
     .strict(),
   /* No branch's `.strict()` can express a cross-field pair, so this is a refinement. */

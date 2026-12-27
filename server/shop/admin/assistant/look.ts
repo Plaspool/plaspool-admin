@@ -73,7 +73,7 @@ export const LISTS = {
   },
   discount_codes: {
     title: 'Discount codes', domain: 'marketing', path: '/marketing/discounts', key: 'discounts',
-    row: (d) => ({ Code: d.code, Gives: d.kind === 'percent' ? `${share(d.percentBps)} off` : d.kind === 'fixed_amount' ? `${cash(d.amountMinor, d.currency)} off` : 'Free delivery', Status: say(d.status), Used: String(d.redeemedCount), Ends: day(d.endsAt) }),
+    row: (d) => ({ Code: d.code, Gives: d.kind === 'percent' ? `${share(d.percentBps)} off` : d.kind === 'fixed_amount' ? `${cash(d.amountMinor, d.currency)} off` : d.combo ? `Combined: ${[d.combo.delivery ? 'free delivery' : '', ...d.combo.parts.map((p: Json) => `${p.kind === 'percent' ? share(p.percentBps) : cash(p.amountMinor, d.currency)} off${p.categories.length ? ` ${p.categories.join(', ')}` : ''}`)].filter(Boolean).join(', ')}` : 'Free delivery', Name: d.combo?.label, Status: say(d.status), Used: String(d.redeemedCount), Ends: day(d.endsAt) }),
   },
   promotions: {
     title: 'Promotions', domain: 'marketing', path: '/marketing/promotions', key: 'promotions',

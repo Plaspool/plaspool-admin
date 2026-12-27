@@ -1,5 +1,7 @@
 import { add, money, multiply, scale, sum, zero } from '../../../../shared/commerce/money';
 import type { Money, RoundingMode } from '../../../../shared/commerce/money';
+import { readCombo } from '../../../../shared/commerce/combo';
+import type { ComboRule } from '../../../../shared/commerce/combo';
 import { pickTier } from '../../../../shared/commerce/ports';
 import type {
   Adjustment,
@@ -239,6 +241,84 @@ export type TotalsResult =
 
 const CURRENCY = /^[A-Z]{3}$/;
 
+interface ComboInput {
+  currency: string;
+  rate: number;
+  lines: ReadonlyArray<{ goods: number; taxable: boolean; onBulk: boolean; source: TotalsInputLine }>;
+  shippingMinor: number;
+  shippingTaxable: boolean;
+  addOnMinor: number;
+}
+
+/** The largest whole number up to `max` that `fits`, given that 0 does. */
+function largest(max: number, fits: (n: number) => boolean): number {
+  if (fits(max)) return max;
+  let lo = 0;
+  let hi = max;
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (fits(mid)) lo = mid;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/**
+ * What a combined discount takes off each line, and off delivery.
+ *
+ * THE CEILING IS MEASURED ON THE WHOLE ORDER. Money off a taxed item also removes its
+ * VAT, so a limit "including VAT" can only be checked by pricing the order both ways.
+ * Delivery is kept first and the goods give way, because free delivery is the half a
+ * shopper was promised by name.
+ */
+function comboAmounts(rule: ComboRule, a: ComboInput): { off: number[]; waiver: number } {
+  const perPart = rule.parts.map((part) => {
+    const goods = a.lines.map((line) =>
+      (rule.skipBulk && line.onBulk) || !lineInScope({ categories: part.categories, tags: part.tags }, line.source)
+        ? 0
+        : line.goods,
+    );
+    const total = goods.reduce((x, y) => x + y, 0);
+    if (part.kind === 'fixed_amount') {
+      return allocate(Math.min(part.amountMinor ?? 0, part.capMinor ?? Infinity, total), goods);
+    }
+    const off = goods.map((g) => scale(money(g, a.currency), part.percentBps ?? 0, BPS, TOTALS_ROUNDING).amount);
+    const sumOff = off.reduce((x, y) => x + y, 0);
+    return part.capMinor !== null && sumOff > part.capMinor ? allocate(part.capMinor, off) : off;
+  });
+  const offered = a.lines.map((line, i) => {
+    const each = perPart.map((part) => part[i]);
+    const off = rule.overlap === 'stack' ? each.reduce((x, y) => x + y, 0) : Math.max(0, ...each);
+    return Math.min(off, line.goods);
+  });
+  const waiverOffered = rule.delivery ? Math.min(rule.delivery.capMinor ?? Infinity, a.shippingMinor) : 0;
+
+  const vat = (base: number) => scale(money(base, a.currency), a.rate, BPS, TOTALS_ROUNDING).amount;
+  const pays = (off: readonly number[], waiver: number, withVat: boolean) => {
+    const goods = a.lines.reduce(
+      (n, line, i) => n + line.goods - off[i] + (withVat && line.taxable ? vat(line.goods - off[i]) : 0),
+      0,
+    );
+    const shipping = a.shippingMinor - waiver;
+    return goods + shipping + (withVat && a.shippingTaxable ? vat(shipping) : 0);
+  };
+  const none = a.lines.map(() => 0);
+  const full = pays(none, 0, true);
+  const fullBare = pays(none, 0, false);
+  const fits = (off: readonly number[], waiver: number) => {
+    const paid = pays(off, waiver, true);
+    if (rule.minPayMinor !== null && paid < full && paid + a.addOnMinor < rule.minPayMinor) return false;
+    if (rule.maxOffMinor === null) return true;
+    const taken = rule.maxCountsVat ? full - paid : fullBare - pays(off, waiver, false);
+    return taken <= rule.maxOffMinor;
+  };
+
+  const waiver = largest(waiverOffered, (w) => fits(none, w));
+  const totalOffered = offered.reduce((x, y) => x + y, 0);
+  const kept = largest(totalOffered, (n) => fits(allocate(n, offered), waiver));
+  return { off: allocate(kept, offered), waiver };
+}
+
 /**
  * Compute the totals, or say precisely why not.
  *
@@ -305,6 +385,9 @@ export function computeTotals(input: TotalsInput): TotalsResult {
       where: `discount:${input.discount.code}`,
       currency: input.discount.amount.currency,
     });
+  }
+  if (input.discount?.kind === 'combo' && input.discount.currency !== currency) {
+    found.push({ where: `discount:${input.discount.code}`, currency: input.discount.currency });
   }
   if (
     input.discount?.kind === 'free_shipping' &&
@@ -417,11 +500,31 @@ export function computeTotals(input: TotalsInput): TotalsResult {
    * engine's total identity is untouched either way, because `discountTotal` is
    * whatever the parts sum to, not what the code promised.
    */
-  const scope = discount && discount.kind !== 'free_shipping' ? discount.scope ?? null : null;
+  const scope =
+    discount && (discount.kind === 'percent' || discount.kind === 'fixed_amount') ? discount.scope ?? null : null;
   const eligible = input.lines.map((line) => lineInScope(scope, line));
   const eligibleGoods = goods.map((amount, i) => (eligible[i] ? amount : 0));
   const eligibleTotal = eligibleGoods.reduce((a, b) => a + b, 0);
-  const codeDiscounts: number[] = !discount
+  const quotedShipping = input.shipping ? input.shipping.amount.amount : 0;
+  const combo =
+    discount?.kind === 'combo'
+      ? comboAmounts(discount.combo, {
+          currency,
+          rate,
+          lines: priced.map((line, i) => ({
+            goods: goods[i],
+            taxable: line.taxable,
+            onBulk: line.bulkPercentBps > 0,
+            source: input.lines[i],
+          })),
+          shippingMinor: quotedShipping,
+          shippingTaxable: input.shipping?.taxable === true,
+          addOnMinor: (input.addOns ?? []).reduce((n, addOn) => n + addOn.amount.amount, 0),
+        })
+      : null;
+  const codeDiscounts: number[] = combo
+    ? combo.off
+    : !discount
     ? priced.map(() => 0)
     : discount.kind === 'percent'
       ? priced.map(
@@ -471,8 +574,9 @@ export function computeTotals(input: TotalsInput): TotalsResult {
   const shippingQuote = input.shipping ? input.shipping.amount : zero(currency);
   /* `cap: null` means "waive the whole quote", and it is only read when the kind
    * IS a waiver — no code must not imply a free delivery. */
-  const waiverMinor =
-    discount?.kind !== 'free_shipping'
+  const waiverMinor = combo
+    ? combo.waiver
+    : discount?.kind !== 'free_shipping'
       ? 0
       : discount.cap === null
         ? shippingQuote.amount
@@ -579,6 +683,8 @@ function rebuildDiscount(value: unknown, m: (v: unknown) => Money): CodeDiscount
     ? { code, label, kind: 'fixed_amount', amount: m(raw.amount), ...(scope ? { scope } : {}) }
     : raw.kind === 'free_shipping'
       ? { code, label, kind: 'free_shipping', cap: raw.cap == null ? null : m(raw.cap) }
+      : raw.kind === 'combo'
+      ? { code, label, kind: 'combo', currency: String(raw.currency), combo: comboOrThrow(raw.combo) }
       : { code, label, kind: 'percent', percentBps: Number(raw.percentBps), ...(scope ? { scope } : {}) };
 }
 
@@ -591,6 +697,12 @@ function rebuildDiscount(value: unknown, m: (v: unknown) => Money): CodeDiscount
  * for an order the shop already honoured. Two empty lists collapse to null so the
  * common case costs no key in the jsonb at all.
  */
+function comboOrThrow(value: unknown): ComboRule {
+  const rule = readCombo(value);
+  if (!rule) throw new Error('combo');
+  return rule;
+}
+
 function rebuildScope(value: unknown): DiscountScope | null {
   if (value === null || typeof value !== 'object') return null;
   const raw = value as Record<string, unknown>;

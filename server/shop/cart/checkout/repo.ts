@@ -28,6 +28,7 @@ import {
   isCourierOptionId,
 } from './courier-rates';
 import { money } from '../../../../shared/commerce/money';
+import { comboFitsCart } from '../../../../shared/commerce/combo';
 import type { Reservation, Shortfall } from '../reservations/repo';
 import type { TotalsInputLine } from '../totals/compute';
 import type {
@@ -1186,6 +1187,8 @@ async function priceCart(
       code: cart.discountCode,
       currency: cart.currency,
       now,
+      email: cart.email,
+      customerId: cart.customerId,
     });
     if (!judged.ok) {
       return { ok: false, reason: 'discount_rejected', discountReason: judged.reason };
@@ -1272,6 +1275,16 @@ async function priceCart(
    * the UNDISCOUNTED total, so the promotion must not have been folded into `base`
    * — it only feeds the real pass below, exactly as a typed code does.
    */
+  const comboFacts = {
+    subtotalMinor: undiscounted.ok ? undiscounted.totals.subtotal.amount : 0,
+    itemCount: lines.reduce((n, line) => n + line.qty, 0),
+    region: address?.region ?? null,
+    now,
+  };
+  if (discount?.kind === 'combo' && !comboFitsCart(discount.combo, comboFacts)) {
+    return { ok: false, reason: 'discount_rejected', discountReason: 'conditions_not_met' };
+  }
+
   let promotion: FrozenPromotion | null = null;
   const promotions: PromotionOffer[] = [];
   if (discount === null && config.promotions && base.ok) {
@@ -1285,6 +1298,7 @@ async function priceCart(
       const whole = base.totals.grandTotal.amount;
       const priced: { candidate: PromotionCandidate; grandTotal: number }[] = [];
       for (const candidate of judged.candidates) {
+        if (candidate.discount.kind === 'combo' && !comboFitsCart(candidate.discount.combo, comboFacts)) continue;
         const computed = computeTotals({
           currency: cart.currency,
           lines: totalsLines,
@@ -1296,6 +1310,7 @@ async function priceCart(
         });
         if (!computed.ok) continue;
         const grandTotal = computed.totals.grandTotal.amount;
+        if (candidate.discount.kind === 'combo' && grandTotal >= whole) continue;
         priced.push({ candidate, grandTotal });
         promotions.push({
           id: candidate.promotionId,
@@ -1304,6 +1319,7 @@ async function priceCart(
           label: candidate.discount.label,
           purpose: candidate.purpose,
           savingMinor: whole - grandTotal,
+          ...(candidate.optional ? { optional: true } : {}),
         });
       }
       /* Best-effort ordering for a list a person reads: what saves most first. The
@@ -1313,6 +1329,7 @@ async function priceCart(
 
       let best: { candidate: PromotionCandidate; grandTotal: number } | null = null;
       for (const p of priced) {
+        if (p.candidate.optional) continue;
         if (best === null || p.grandTotal < best.grandTotal) best = p;
       }
 
@@ -1348,7 +1365,8 @@ async function priceCart(
     }
   }
 
-  const redemption = base.ok
+  const pointsAllowed = discount?.kind !== 'combo' || discount.combo.allowPoints;
+  const redemption = base.ok && pointsAllowed
     ? await quoteRedemption(db, config, cart, base.totals.grandTotal.amount, redeemPoints)
     : null;
 
@@ -1608,6 +1626,7 @@ export type ApplyDiscountOutcome =
  */
 export async function applyDiscount(
   db: Db,
+  catalog: CatalogPort,
   config: CheckoutConfig,
   a: { cartId: string; code: string; baseRevision?: number; now: number },
 ): Promise<ApplyDiscountOutcome> {
@@ -1629,8 +1648,14 @@ export async function applyDiscount(
     code: a.code,
     currency: cart.currency,
     now: a.now,
+    email: cart.email,
+    customerId: cart.customerId,
   });
   if (!judged.ok) return { ok: false, reason: judged.reason };
+  if (judged.discount.kind === 'combo') {
+    const priced = await priceCart(db, catalog, config, { ...cart, discountCode: judged.discount.code }, undefined, a.now);
+    if (!priced.ok && priced.reason === 'discount_rejected') return { ok: false, reason: priced.discountReason };
+  }
 
   await writeDiscountCode(
     db,

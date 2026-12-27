@@ -33,7 +33,7 @@ import { ATTRIBUTE_LABELS, BASIS_LABELS, MODE_LABELS, NUMBER_OPS, SET_OPS, kindO
 /** The three outcomes a rule can decide, in the admin's words. */
 const MODE_HINTS: Record<AddOnMode, string> = {
   ask: 'They are offered it at checkout and pay only if they take it',
-  include: 'It goes in with the order, at the price, without asking',
+  include: 'Added automatically. The customer can’t remove it',
   opt_out: 'It is already in the price and they may remove it',
 };
 const BASIS_HINTS: Record<AddOnBasis, string> = {
@@ -443,7 +443,7 @@ export function AddOnRules({
 }) {
   const update = (i: number, next: EditableRule) => onChange(rules.map((r, j) => (j === i ? next : r)));
   return (
-    <Card title="When to offer it">
+    <Card title={rules.length > 0 && rules.every((r) => r.then === 'include') ? 'When it is added' : 'When to offer it'}>
       <p className="muted">Rules are read top to bottom. The first one that fits decides.</p>
       {rules.map((rule, i) => (
         <section key={rule.uid} className="rule" data-testid={`rule-${i}`} aria-label={`Rule ${i + 1}`}>

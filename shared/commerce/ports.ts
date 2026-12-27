@@ -140,6 +140,7 @@ export interface PaymentPort<Db> {
 // CART — owned by the Cart + Checkout subsystem (`02-cart-checkout.md`).
 // ============================================================================
 
+import type { ComboRule } from './combo';
 import type { Money, RoundingMode } from './money';
 import type { AddOnBasis } from './add-ons';
 
@@ -236,7 +237,8 @@ export type CodeDiscount =
   | { code: string; label: string; kind: 'percent'; percentBps: number; scope?: DiscountScope | null }
   | { code: string; label: string; kind: 'fixed_amount'; amount: Money; scope?: DiscountScope | null }
   /** `cap` null waives the whole delivery quote, else it is the most taken off. */
-  | { code: string; label: string; kind: 'free_shipping'; cap: Money | null };
+  | { code: string; label: string; kind: 'free_shipping'; cap: Money | null }
+  | { code: string; label: string; kind: 'combo'; currency: string; combo: ComboRule };
 
 /**
  * The names a code is willing to reduce money on (migration 1480).

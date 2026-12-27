@@ -71,6 +71,7 @@ import AnalyticsProduct from './routes/AnalyticsProduct';
 import AnalyticsDiscounts from './routes/AnalyticsDiscounts';
 import AnalyticsHeardFrom from './routes/AnalyticsHeardFrom';
 import Discounts from './routes/Discounts';
+import DiscountCombined from './routes/DiscountCombined';
 import DiscountNew from './routes/DiscountNew';
 import Promotions from './routes/Promotions';
 import PromotionNew from './routes/PromotionNew';
@@ -258,6 +259,7 @@ const router = createHashRouter([
          router's own ranking, and it is listed first anyway. */
       { path: '/promotions/discounts', element: <Discounts /> },
       { path: '/promotions/discounts/new', element: <DiscountNew /> },
+      { path: '/promotions/discounts/combined', element: <DiscountCombined /> },
       { path: '/promotions/audiences', element: <Audiences /> },
       { path: '/promotions/banners', element: <Banners /> },
       { path: '/promotions/banners/new', element: <BannerPage /> },
