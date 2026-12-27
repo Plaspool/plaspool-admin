@@ -225,6 +225,7 @@ export default function Reviews() {
           placeholder: 'Filter the reviews on this page',
           onChange: setSearch,
         }}
+        failed={Boolean(error)}
         empty={
           search ? (
             <EmptyState

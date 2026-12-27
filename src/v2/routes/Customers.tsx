@@ -125,6 +125,7 @@ export default function Customers() {
           placeholder: 'Filter the customers on this page',
           onChange: setSearch,
         }}
+        failed={Boolean(error)}
         empty={
           (
             <EmptyState

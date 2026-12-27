@@ -255,6 +255,7 @@ export default function SettingsShipping() {
         rowKey={(z) => z.id}
         onRowClick={(z) => setOptionsFor(z)}
         loading={zones === null && !loadError}
+        failed={Boolean(loadError)}
         empty={
           <EmptyState
             icon={<Globe />}

@@ -170,6 +170,7 @@ export default function AnalyticsHeardFrom() {
             rows={data.latest}
             rowKey={(r) => `${r.answeredAt}-${r.email ?? r.answer}`}
             loading={loading}
+            failed={Boolean(error)}
             empty={
               <EmptyState
                 icon={<MessageCircleQuestion />}

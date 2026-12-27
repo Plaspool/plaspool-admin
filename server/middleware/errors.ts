@@ -11,6 +11,7 @@ import {
   StaleWriteError,
 } from '../repo/errors';
 import { DuplicateEmailError, UserInputError } from '../repo/users';
+import { isDatabaseDown } from '../db/client';
 import { MailNotConfiguredError } from '../mail/port';
 import { RefundFailedError } from '../shop/payments/refund-failure';
 
@@ -31,6 +32,7 @@ import { RefundFailedError } from '../shop/payments/refund-failure';
  * | Lifecycle op refused, no race   | 409    | `{ error: 'precondition_failed', operation, post }` |
  * | Rate limited                    | 429    | `{ error: 'rate_limited', retryAfter }`         |
  * | Gateway did not refund          | 422    | `{ error: 'refund_failed', provider, outcome, code }` |
+ * | Database not answering          | 503    | `{ error: 'unavailable', retryAfter }`          |
  * | Unhandled                       | 500    | `{ error: 'internal', requestId }`              |
  *
  * TWO RULES DECIDE EVERY LINE BELOW.
@@ -304,11 +306,11 @@ export function toResponse(err: unknown, requestId: string): Response {
     console.error('[api]', JSON.stringify(logLine(err, requestId)));
   }
 
-  const { status, body, headers } = mapped ?? {
-    status: 500,
-    body: { error: 'internal' },
-    headers: undefined,
-  };
+  const { status, body, headers } =
+    mapped ??
+    (isDatabaseDown(err)
+      ? { status: 503, body: { error: 'unavailable', retryAfter: 30 }, headers: { 'Retry-After': '30' } }
+      : { status: 500, body: { error: 'internal' }, headers: undefined });
 
   return new Response(JSON.stringify({ ...body, requestId }), {
     status,

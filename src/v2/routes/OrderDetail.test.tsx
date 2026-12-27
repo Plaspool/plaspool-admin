@@ -327,7 +327,7 @@ describe('the order detail screen', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Refund' }));
 
     // The failure surfaced under the amount box and the modal stayed up.
-    await within(dialog).findByText('bad_gateway');
+    await within(dialog).findByText(/slow to answer/);
     await user.click(within(dialog).getByRole('button', { name: 'Refund' }));
 
     await waitFor(() => expect(refundBodies()).toHaveLength(2));

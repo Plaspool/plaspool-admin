@@ -99,6 +99,7 @@ export function Prints() {
               return { value: q, label: count > 0 && q !== 'all' ? `${label} (${count})` : label };
             }),
           }}
+          failed={Boolean(error)}
           empty={
             <EmptyState
               icon={<Box />}

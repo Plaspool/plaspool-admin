@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { QUESTIONS_PER_CHAT, type AssistantChat, type AssistantMessage, type AssistantUsage } from '../../../shared/assistant';
 import { assistantApi, type AssistantAsk } from '../../data/api-assistant';
-import { ApiError, OfflineError } from '../../data/errors';
+import { ApiError, calmWords } from '../../data/errors';
 
 const problem = (cause: unknown): string => {
-  if (cause instanceof OfflineError) return 'You seem to be offline. Check your connection and try again.';
   if (cause instanceof ApiError) {
     if (cause.code === 'assistant_limit') return 'Today’s questions are used up. They start again at 1 am.';
     if (cause.code === 'chat_full') return 'This chat is full. Start a new one to keep going.';
@@ -12,6 +11,7 @@ const problem = (cause: unknown): string => {
     if (cause.status === 429) return 'That was a lot of questions at once. Wait a minute and try again.';
     if (cause.status === 403) return 'Sign in as a teammate to use Loopy.';
     if (cause.status === 404) return 'That chat is no longer there.';
+    return calmWords(cause.status) ?? 'Something went wrong. Please try again.';
   }
   return 'Something went wrong. Please try again.';
 };

@@ -259,6 +259,7 @@ export default function EmailBroadcasts() {
         rows={broadcasts ?? []}
         rowKey={(b) => b.id}
         loading={broadcasts === null && !loadError}
+        failed={Boolean(loadError)}
         empty={
           <EmptyState
             icon={<Send />}

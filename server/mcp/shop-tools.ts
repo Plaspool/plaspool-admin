@@ -15,6 +15,7 @@ import { moneyText, openPayment } from './internal';
 import type { Call, Json } from './internal';
 import type { PromotionOffer } from '../../shared/marketing/promotions';
 import type { ShippingQuote } from '../../shared/commerce/ports';
+import { PRODUCT_CARD, photosOf, productCards, registerProductCard } from './product-card';
 import { READ, WRITE, tool } from './tool';
 
 const max = ADDRESS_MAX_LENGTHS;
@@ -39,6 +40,7 @@ function product(p: Json) {
     slug: p.slug,
     category: p.category,
     overview: p.overview,
+    photos: photosOf(p),
     url: `${storefrontOrigin()}/store/products/${p.slug}`,
     bulkDiscounts: p.bulkTiers,
     variants: (p.variants as Json[])
@@ -95,6 +97,7 @@ export function registerShopTools(
   a: { db: Db; call: Call; customer: Customer; apiOrigin: string },
 ): void {
   const { db, call, customer } = a;
+  registerProductCard(server);
   const findCart = async () => (await openCartFor(db, customer.id, true))?.id ?? null;
   /* An unpaid checkout locks the basket, so editing it means cancelling that checkout first. */
   const editableCart = async () => {
@@ -115,7 +118,7 @@ export function registerShopTools(
     ((await call('GET', '/shop/orders/addresses')).addresses as Json[])[0]?.address as Record<string, unknown> | undefined;
 
   tool(server, 'search_products', {
-    description: 'Find things to buy in the PlaSpool shop (3D printing filament and accessories). Leave query out to browse.',
+    description: 'Find things to buy in the PlaSpool shop (3D printing filament and accessories). Leave query out to browse. Shows each one with its real photo.',
     input: { query: z.string().max(100).optional(), category: z.string().max(100).optional(), cursor: z.string().max(2000).optional() },
     hints: READ,
     run: async ({ query, category, cursor }) => {
@@ -128,8 +131,9 @@ export function registerShopTools(
         const hay = `${p.title} ${p.category} ${(p.tags ?? []).join(' ')} ${JSON.stringify((p.variants as Json[]).map((v) => v.optionValues))}`.toLowerCase();
         return words.every((w) => hay.includes(w));
       });
-      return { products: items.map(product), nextCursor: page.nextCursor };
+      return { answer: { products: items.map(product), nextCursor: page.nextCursor }, draw: productCards(items) };
     },
+    ui: PRODUCT_CARD,
   });
 
   tool(server, 'get_product', {
@@ -138,8 +142,12 @@ export function registerShopTools(
     hints: READ,
     run: async ({ slug }) => {
       const { product: p } = await call('GET', `/shop/products/${encodeURIComponent(slug)}`);
-      return { ...product(p), description: String(p.descriptionText ?? '').slice(0, 4000) };
+      return {
+        answer: { ...product(p), description: String(p.descriptionText ?? '').slice(0, 4000) },
+        draw: productCards([p]),
+      };
     },
+    ui: PRODUCT_CARD,
   });
 
   tool(server, 'see_offers', {

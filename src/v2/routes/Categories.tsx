@@ -279,6 +279,7 @@ export default function Categories() {
         rowKey={(c) => c.id ?? `unmanaged:${c.name}`}
         loading={loading}
         search={{ value: search, placeholder: 'Filter categories', onChange: setSearch }}
+        failed={Boolean(error)}
         empty={
           (
             <EmptyState

@@ -427,6 +427,7 @@ export default function Products() {
             setSort(next as typeof sort);
           },
         }}
+        failed={Boolean(error)}
         empty={
           category && !search ? (
             <EmptyState

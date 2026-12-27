@@ -326,6 +326,7 @@ export default function NotBought() {
           placeholder: 'Search names and email addresses',
           onChange: onSearch,
         }}
+        failed={Boolean(error)}
         empty={
           search.trim() ? (
             <EmptyState
