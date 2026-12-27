@@ -7,7 +7,7 @@ export interface AssistantAsk {
   chatId: string | null;
   question: string;
   quote: string | null;
-  page: { days?: number; category?: string; source?: string; discount?: string; path?: string; screen?: string };
+  page: { days?: number; category?: string; source?: string; discount?: string; path?: string; screen?: string; text?: string };
 }
 
 export const assistantApi = {
