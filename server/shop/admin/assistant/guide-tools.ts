@@ -6,7 +6,9 @@ import type { Db } from '../../../db/client';
 import { HOW_TO, HOW_TO_IDS, type HowToId } from '../../../mcp/how-to';
 import type { Json } from '../../../mcp/internal';
 import { costSteps, plan, type Plan, type Task } from '../../../mcp/plans';
+import { DEFAULT_ITEM_GRAMS } from '../../cart/checkout/courier-rates';
 import { eraScope } from '../../era';
+import { deliveryPrice, type Basket } from './delivery';
 import { LISTS, LIST_NAMES, LIST_STATUSES, readList, readOrder, readProduct } from './look';
 import { define, type AssistantTool, type ToolResult, type ToolScope } from './tools';
 
@@ -332,6 +334,29 @@ export const ADMIN_TOOLS: Record<string, AssistantTool> = {
       need(scope, about ? about.domain : HOW_TO[task as HowToId].domain);
       const made = await plan(scope.call, about ? await about.task(scope, a) : { task: 'how_to', what: task as HowToId, note: a.details });
       return { data: { ...ready, guide: made.title, steps: made.steps.map((s) => s.title) }, block: guideBlock(made) };
+    },
+  }),
+
+  delivery_price: define({
+    description: 'What a customer pays for delivery to a place in Nigeria right now, and how it is worked out: which courier is switched on, the weight, the rounding, and the fixed price behind it. Use it for every question about delivery or shipping cost. look_up delivery_prices only has the fixed prices.',
+    domain: null,
+    status: 'Pricing the delivery',
+    properties: {
+      place: { type: 'string', description: 'State or area, such as Abuja, Lagos or Maitama' },
+      product: { type: 'string', description: 'Only if they named one' },
+      quantity: { type: 'integer', description: 'How many items, default 1' },
+      kg: { type: 'number', description: 'Weight of each item, only if they said it' },
+    },
+    input: { place: z.string().trim().min(2).max(80), product: Words, quantity: Amount, kg: Amount },
+    run: async (scope, { place, product, quantity, kg }) => {
+      const basket: Basket = { title: 'item', qty: Math.min(500, Math.max(1, Math.round(quantity ?? 1))), grams: kg ? Math.round(kg * 1000) : DEFAULT_ITEM_GRAMS };
+      if (product) {
+        const version = await pickVersion(scope, product);
+        const { rows } = await scope.db.execute(sql`SELECT COALESCE(shipping_weight_grams, weight_grams) AS grams FROM shop_variants WHERE id = ${version.id}`);
+        basket.title = version.name;
+        if (!kg) basket.grams = rows[0]?.grams == null ? null : Number(rows[0].grams);
+      }
+      return deliveryPrice(scope.db, place, basket);
     },
   }),
 

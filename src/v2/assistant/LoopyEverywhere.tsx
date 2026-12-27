@@ -7,6 +7,7 @@ import { startGuide } from '../shell/Spotlight';
 import { AskAbout } from './AskAbout';
 import { StartGuide } from './blocks';
 import { Floater } from './Floater';
+import { onTouch } from './keyboard';
 import { Loopy } from './Loopy';
 import { morph } from './morph';
 import { Panel, type Draft } from './Panel';
@@ -37,7 +38,9 @@ export function LoopyEverywhere() {
   const [settled, setSettled] = useState(false);
   const [draft, setDraft] = useState<Draft>({ text: '', quote: null });
   const input = useRef<HTMLTextAreaElement>(null);
-  const focus = () => input.current?.focus({ preventScroll: true });
+  const focus = () => {
+    if (!onTouch()) input.current?.focus({ preventScroll: true });
+  };
 
   /* A link inside an answer leads to a page the panel may be covering. */
   useEffect(() => {
@@ -69,6 +72,8 @@ export function LoopyEverywhere() {
     if (blocked) setDraft({ text, quote });
     else {
       setDraft({ text: '', quote: null });
+      /* Puts the keyboard away, so the answer gets the whole screen. */
+      if (onTouch()) input.current?.blur();
       void assistant.ask(text, quote);
     }
     show();

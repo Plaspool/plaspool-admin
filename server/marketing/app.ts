@@ -329,6 +329,16 @@ export function marketingApp(deps: MarketingAppDeps = {}): Hono<AppEnv> {
     createCustomerPromotionRoutes({ customer: deps.customer, cors: deps.cors, mailer: deps.mailer }),
   );
 
+  /* Every shopper route is called from another origin, and without an answer here the
+     browser never sends the write. Each router above still decides which origins may. */
+  marketing.options('/me/*', (c) =>
+    c.body(null, 204, {
+      'access-control-allow-methods': 'GET, POST',
+      'access-control-allow-headers': 'content-type',
+      'access-control-max-age': '86400',
+    }),
+  );
+
   /*
    * SUMMARY — contract #28. The Overview's single aggregate read, over four of
    * the tables above.
