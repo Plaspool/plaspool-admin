@@ -216,6 +216,7 @@ export default function AddOnDetail({ create = false }: { create?: boolean }) {
   const dirty = JSON.stringify(plain(draft)) !== JSON.stringify(plain(saved));
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((d) => ({ ...d, [key]: value }));
   const archived = draft.status === 'archived';
+  const compulsory = draft.rules.length > 0 && draft.rules.every((r) => r.then === 'include');
 
   const body = () => {
     const p = plain(draft);
@@ -397,6 +398,23 @@ export default function AddOnDetail({ create = false }: { create?: boolean }) {
                 </p>
               </>
             )}
+          </Card>
+          <Card title="Compulsory">
+            <Toggle
+              label="Customers must have it"
+              checked={compulsory}
+              onChange={(on) =>
+                set(
+                  'rules',
+                  draft.rules.map((r) => ({ ...r, then: on ? 'include' : 'ask' })),
+                )
+              }
+            />
+            <p className="muted" style={{ fontSize: 'var(--t-sm)', lineHeight: 1.5, marginTop: 'var(--s2)' }}>
+              {compulsory
+                ? 'Added to every order that meets the conditions. Customers see the price and why, and can’t remove it.'
+                : 'Turn on to add it automatically, with no choice, when the conditions are met.'}
+            </p>
           </Card>
         </aside>
       </div>

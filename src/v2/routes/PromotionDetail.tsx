@@ -135,7 +135,7 @@ function fromRow(row: Promotion, code: Discount | null): Draft {
     notifyEmail: row.notifyEmail,
     letterNote: row.letterNote ?? '',
     evidence: row.evidenceFields,
-    offerKind: code?.kind ?? 'percent',
+    offerKind: code && code.kind !== 'combo' ? code.kind : 'percent',
     offerPercent: bps === null ? '' : String(Math.round((bps / 100) * 100) / 100),
     offerAmount: code?.amountMinor ? plainMajor(code.amountMinor, currency) : '',
     offerCurrency: currency,

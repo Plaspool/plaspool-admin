@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { revalidateStockSince } from '../catalog/revalidate';
 import { shopCors } from '../cart/cors';
 import {
   UnauthenticatedError,
@@ -146,6 +147,13 @@ export function createOrdersRoutes(construction: OrdersDeps = {}): Hono<AppEnv> 
    */
   const deps = () => resolveDeps(construction);
   const auth = requireAuth();
+
+  /* An order change can move stock without naming a product, and the shop shows stock. */
+  routes.use('/admin/orders/*', async (c, next) => {
+    const started = Date.now();
+    await next();
+    if (c.req.method !== 'GET' && c.res.ok) revalidateStockSince(currentDb(c), started - 2_000);
+  });
 
   registerCustomerRoutes(routes, deps);
   registerAdminRoutes(routes, deps, auth);

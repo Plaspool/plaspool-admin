@@ -1692,6 +1692,14 @@ a.idcell__title:hover {
   }
 }
 
+.combo-part {
+  margin: 0;
+  padding: var(--s4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  min-width: 0;
+}
+
 /* The summary's bullet list. Real bullets, because these are facts about one
    thing rather than a set of choices — the marker is what stops six short
    lines reading as six labels with the values missing. */

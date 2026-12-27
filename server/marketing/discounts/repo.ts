@@ -1,9 +1,11 @@
 import { sql } from 'drizzle-orm';
 import { toEpochMs, toEpochMsOrNull, uniqueViolation } from '../../db/client';
+import { readCombo } from '../../../shared/commerce/combo';
 import { BadRequestError, NotFoundError } from '../../repo/errors';
 import { DuplicateCodeError, StaleMarketingWriteError } from '../errors';
 import { ID, newId } from '../ids';
 import type { SQL } from 'drizzle-orm';
+import type { ComboRule } from '../../../shared/commerce/combo';
 import type { Db } from '../../db/client';
 
 /**
@@ -33,7 +35,9 @@ import type { Db } from '../../db/client';
  * ═══════════════════════════════════════════════════════════════════════════
  */
 
-export type DiscountKind = 'percent' | 'fixed_amount' | 'free_shipping';
+export type DiscountKind = 'percent' | 'fixed_amount' | 'free_shipping' | 'combo';
+/** `code` is typed, `auto` is applied for the shopper, `choice` waits in their list of offers. */
+export type DiscountApplyMode = 'code' | 'auto' | 'choice';
 export type DiscountStatus = 'active' | 'disabled';
 
 /** Contract §Types `Discount`, and the frozen wire shape of #24-26. */
@@ -63,6 +67,8 @@ export interface Discount {
    */
   scopeCategories: string[];
   scopeTags: string[];
+  applyMode: DiscountApplyMode;
+  combo: ComboRule | null;
   status: DiscountStatus;
   /** Epoch ms. Null means "from the moment it is active". */
   startsAt: number | null;
@@ -104,6 +110,7 @@ export type DiscountDraft = {
   | { kind: 'percent'; percentBps: number }
   | { kind: 'fixed_amount'; amountMinor: number; currency: string }
   | { kind: 'free_shipping'; shippingCapMinor?: number; currency?: string }
+  | { kind: 'combo'; currency: string; applyMode: DiscountApplyMode; combo: ComboRule }
 );
 
 /**
@@ -142,7 +149,7 @@ const CODE_UQ = 'marketing_discount_codes_code_uq';
 /** Bare names, so one list serves a `SELECT` and a `RETURNING`. */
 const DISCOUNT_COLUMNS = sql.raw(
   `id, code, kind, percent_bps, amount_minor, currency, shipping_cap_minor,
-   scope_categories, scope_tags, status,
+   scope_categories, scope_tags, apply_mode, combo, status,
    starts_at, ends_at, max_redemptions, redeemed_count, note,
    revision, created_at, updated_at`,
 );
@@ -242,6 +249,8 @@ function rowToDiscount(row: Record<string, unknown>): Discount {
     shippingCapMinor: row.shipping_cap_minor == null ? null : Number(row.shipping_cap_minor),
     scopeCategories: textList(row.scope_categories),
     scopeTags: textList(row.scope_tags),
+    applyMode: row.apply_mode as DiscountApplyMode,
+    combo: readCombo(row.combo ?? null),
     status: row.status as DiscountStatus,
     // `toEpochMsOrNull` and not `Number`: these are `bigint` columns, which the
     // Neon driver hands back as STRINGS and PGlite is configured to imitate. A
@@ -374,7 +383,9 @@ export async function createDiscount(
     draft.kind === 'free_shipping' && shippingCapMinor !== null
       ? (draft.currency ?? null)
       : null;
-  const currency = draft.kind === 'fixed_amount' ? draft.currency : capCurrency;
+  const currency = draft.kind === 'fixed_amount' || draft.kind === 'combo' ? draft.currency : capCurrency;
+  const combo = draft.kind === 'combo' ? JSON.stringify(draft.combo) : null;
+  const applyMode = draft.kind === 'combo' ? draft.applyMode : 'code';
   /*
    * The scope lists (migration 1480), through `scopeParam` — the one place the
    * array-bind rule lives, because `promotions/repo.ts` writes the same two columns
@@ -391,12 +402,12 @@ export async function createDiscount(
     const res = await db.execute(sql`
       INSERT INTO marketing_discount_codes
         (id, code, kind, percent_bps, amount_minor, currency, shipping_cap_minor,
-         scope_categories, scope_tags,
+         scope_categories, scope_tags, apply_mode, combo,
          starts_at, ends_at, max_redemptions, note,
          created_at, updated_at, created_by)
       VALUES (${id}, ${draft.code}, ${draft.kind}, ${percentBps}, ${amountMinor},
               ${currency}, ${shippingCapMinor},
-              ${scopeCategories}, ${scopeTags},
+              ${scopeCategories}, ${scopeTags}, ${applyMode}, ${combo}::jsonb,
               ${startsAt}, ${endsAt},
               ${draft.maxRedemptions ?? null},
               ${draft.note ?? null}, ${opts.now}, ${opts.now}, ${opts.actorId}::uuid)

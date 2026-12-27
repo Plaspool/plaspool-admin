@@ -32,7 +32,7 @@ export const ATTRIBUTE_LABELS: Record<AddOnAttribute, string> = {
  */
 export const MODE_LABELS: Record<AddOnMode, string> = {
   ask: 'Ask the customer',
-  include: 'Add it automatically',
+  include: 'Compulsory',
   opt_out: 'In the price — they can take it out',
 };
 
@@ -101,9 +101,9 @@ function ruleHead(rule: AddOnRule, priceMinor: number, currency: string): string
     return unit === 0 ? 'In the price' : `In the price, save ${money}${each}`;
   }
   if (rule.then === 'ask') return perItem ? `Ask, ${money}${each}` : 'Ask';
-  if (unit === 0) return 'Included free';
-  if (rule.amountMinor != null && rule.amountMinor !== priceMinor) return `Included at ${money}${each}`;
-  return perItem ? `Included at ${money}${each}` : 'Included';
+  if (unit === 0) return 'Compulsory, free';
+  if (rule.amountMinor != null && rule.amountMinor !== priceMinor) return `Compulsory at ${money}${each}`;
+  return perItem ? `Compulsory at ${money}${each}` : 'Compulsory';
 }
 
 /** One rule as a sentence: "Ask when Items in cart is between 1 and 4". */

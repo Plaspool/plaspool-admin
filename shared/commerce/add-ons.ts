@@ -154,6 +154,12 @@ export interface AddOnOffer {
    * because it is already in the price — and only `'declined'` takes it out.
    */
   choice: AddOnChoice | null;
+  /** Compulsory: it is on the order while its conditions hold and cannot be taken off. */
+  required?: boolean;
+  /** Why it is compulsory, in the shopper's words ("For 5 or more items"). Null when no short words fit. */
+  requiredWhy?: string | null;
+  /** The conditions that put it there, all of which hold right now. Empty means every order. */
+  conditions?: AddOnCondition[];
 }
 
 export interface AddOnFacts {
@@ -204,6 +210,38 @@ export interface AddOnCartInput {
 export interface AddOnPort<Db> {
   /** Offers for this cart, evaluated now. Never throws for a business outcome. */
   offers(db: Db, input: AddOnCartInput): Promise<AddOnOffer[]>;
+}
+
+function moneyWords(minor: number, currency: string): string {
+  const major = (minor / 100).toLocaleString('en-NG', { maximumFractionDigits: 2 });
+  return currency === 'NGN' ? `₦${major}` : `${currency} ${major}`;
+}
+
+function conditionPhrase(c: AddOnCondition, currency: string): string | null {
+  if (c.attribute === 'item_count') {
+    const items = (n: number) => (n === 1 ? 'item' : 'items');
+    if (c.op === 'gte') return c.value <= 1 ? null : `${c.value} or more items`;
+    if (c.op === 'lte') return `up to ${c.value} ${items(c.value)}`;
+    if (c.op === 'eq') return `${c.value} ${items(c.value)}`;
+    if (c.op === 'between') return `${c.min} to ${c.max} items`;
+  }
+  if (c.attribute === 'subtotal_minor') {
+    if (c.op === 'gte') return `orders of ${moneyWords(c.value, currency)} or more`;
+    if (c.op === 'lte') return `orders up to ${moneyWords(c.value, currency)}`;
+    if (c.op === 'between') return `orders of ${moneyWords(c.min, currency)} to ${moneyWords(c.max, currency)}`;
+  }
+  if (c.op === 'any_in' && (c.attribute === 'category' || c.attribute === 'region')) {
+    const names = c.values.slice(0, 2).join(' or ');
+    return c.attribute === 'region' ? `delivery to ${names}` : names;
+  }
+  return null;
+}
+
+/** The met conditions as one short line for a shopper. */
+export function whyWords(when: readonly AddOnCondition[], currency: string): string | null {
+  if (when.length === 0) return 'On every order';
+  const words = when.map((c) => conditionPhrase(c, currency)).filter((w): w is string => w !== null);
+  return words.length === 0 ? null : `For ${words.slice(0, 2).join(', ')}`;
 }
 
 /** What ONE unit costs under this rule, unsigned. The rule may override the price. */
@@ -398,6 +436,9 @@ export function evaluateAddOns(
       amount: money(amount, addOn.currency),
       mode,
       choice,
+      required: mode === 'include',
+      requiredWhy: mode === 'include' ? whyWords(rule.when, addOn.currency) : null,
+      conditions: rule.when,
     });
   }
   return offers;

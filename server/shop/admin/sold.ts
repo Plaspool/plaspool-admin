@@ -54,6 +54,14 @@ export function soldCte(from: number, to: number, f: SalesFilter, clock: 'paid' 
                                    OR lower(COALESCE(l.category_name, p.category, '')) IN (SELECT lower(s) FROM unnest(dc.scope_categories) s))
                               AND (COALESCE(cardinality(dc.scope_tags), 0) = 0
                                    OR EXISTS (SELECT 1 FROM unnest(dc.scope_tags) s JOIN unnest(p.tags) t ON lower(s) = lower(t)))
+                              AND (dc.combo IS NULL OR EXISTS (
+                                   SELECT 1 FROM jsonb_array_elements(dc.combo->'parts') part
+                                    WHERE (jsonb_array_length(part->'categories') = 0
+                                           OR lower(COALESCE(l.category_name, p.category, '')) IN (
+                                              SELECT lower(s) FROM jsonb_array_elements_text(part->'categories') s))
+                                      AND (jsonb_array_length(part->'tags') = 0
+                                           OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(part->'tags') s
+                                                        JOIN unnest(p.tags) t ON lower(s) = lower(t)))))
                              THEN l.line_total ELSE 0 END)::numeric AS elig_total
                   FROM shop_order_lines l
                   JOIN shop_orders o ON o.id = l.order_id

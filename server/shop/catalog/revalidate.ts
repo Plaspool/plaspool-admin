@@ -21,18 +21,9 @@ export type RevalidateScope = 'catalog' | 'reviews' | 'marketing' | 'add-ons' | 
  * the product page does. So one request per product is the whole job; there is
  * never a second one "to also refresh the listings".
  *
- * THERE IS NO AUTHENTICATION ON IT, deliberately, and it is known debt on the
- * storefront side. Do not invent a bearer token, a shared secret or a signature
- * here: nothing checks it, and a header that looks like auth but is not is worse
- * than none — the next person reads it and stops asking. When the secret lands
- * on the storefront, it gets wired here at the same time.
- *
- * `tag` IS NOT A FIELD. The endpoint accepts `slug` and nothing else, so a
- * caller cannot purge arbitrary cache tags. Do not add one.
- *
- * NOT FOR marketing banners, the rewards programme, or reviews. Those are on
- * their own time windows on the storefront and carry no cache tag; a purge here
- * would do nothing for them.
+ * SEVERAL WRITES IN ONE SAVE SEND ONE REQUEST, under `changes`. A failed request is
+ * tried again three times, and `revalidateChangedSince` sweeps up behind all of it
+ * every five minutes, so the worst case is minutes rather than an expired timer.
  * ═══════════════════════════════════════════════════════════════════════════
  *
  * EVERY FAILURE IS SWALLOWED, AND THAT IS THE DESIGN, NOT LAZINESS. The
@@ -65,8 +56,14 @@ const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,79}$/;
  */
 const TIMEOUT_MS = 3_000;
 
-/** Between the one attempt and the one retry. */
-const RETRY_DELAY_MS = 250;
+/** The waits between attempts. */
+const RETRY_DELAYS_MS = [250, 1_500, 5_000];
+
+/** Writes this close together become one request. */
+const COALESCE_MS = 25;
+
+const WARM_TIMEOUT_MS = 10_000;
+const WARM_LIMIT = 4;
 
 /**
  * Above this many distinct slugs, one `{}` is sent instead of one request each.
@@ -291,7 +288,7 @@ function payloadsFor(
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 type Attempt =
-  | { ok: true; status: number }
+  | { ok: true; status: number; warm: unknown }
   | { ok: false; retryable: boolean; detail: Record<string, unknown> };
 
 function requestHeaders(): Record<string, string> {
@@ -314,54 +311,83 @@ async function attempt(url: string, body: string): Promise<Attempt> {
     const name = err instanceof Error ? err.name : typeof err;
     return { ok: false, retryable: true, detail: { error: name } };
   }
-  if (res.ok) return { ok: true, status: res.status };
+  if (res.ok) {
+    const answer = (await res.json().catch(() => null)) as { warm?: unknown } | null;
+    return { ok: true, status: res.status, warm: answer?.warm };
+  }
   return { ok: false, retryable: res.status >= 500, detail: { status: res.status } };
 }
 
-async function send(url: string, payload: PurgePayload, mode: BackgroundMode): Promise<void> {
+/** Loads the pages the purge emptied, so the next shopper finds them ready. */
+async function warm(paths: unknown): Promise<void> {
+  if (!Array.isArray(paths)) return;
+  const origin = new URL(storefrontRevalidateUrl() ?? '').origin;
+  const wanted = paths
+    .filter((p): p is string => typeof p === 'string' && /^\/[a-z0-9/-]*$/.test(p) && !p.startsWith('//'))
+    .slice(0, WARM_LIMIT);
+  await Promise.all(
+    wanted.map(async (path) => {
+      try {
+        const res = await (transport ?? fetch)(`${origin}${path}`, { signal: AbortSignal.timeout(WARM_TIMEOUT_MS) });
+        await res.body?.cancel();
+      } catch {
+        /* the next visitor renders it instead */
+      }
+    }),
+  );
+}
+
+/** One purge is sent the way it always was. Several travel together under `changes`. */
+function bodyOf(payloads: readonly PurgePayload[]): string {
+  if (payloads.length === 1) return payloads[0].body;
+  return JSON.stringify({ changes: payloads.map(({ scope, slug }) => (slug ? { scope, slug } : { scope })) });
+}
+
+async function send(url: string, payloads: readonly PurgePayload[], mode: BackgroundMode): Promise<void> {
   const startedAt = Date.now();
-  const base = {
-    mode,
-    target: url,
-    scope: payload.scope,
-    slug: payload.slug,
-  };
-  const first = await attempt(url, payload.body);
-  if (first.ok) {
-    info('purge_ok', {
-      ...base,
-      status: first.status,
-      attempts: 1,
-      durationMs: Date.now() - startedAt,
-    });
-    return;
+  const base =
+    payloads.length === 1
+      ? { mode, target: url, scope: payloads[0].scope, slug: payloads[0].slug }
+      : { mode, target: url, changes: payloads.map((p) => (p.slug ? `${p.scope}:${p.slug}` : p.scope)) };
+  const body = bodyOf(payloads);
+  for (let attempts = 1; ; attempts += 1) {
+    const result = await attempt(url, body);
+    const durationMs = Date.now() - startedAt;
+    if (result.ok) {
+      info('purge_ok', { ...base, status: result.status, attempts, durationMs });
+      await warm(result.warm);
+      return;
+    }
+    if (!result.retryable) {
+      warn('purge_rejected', { ...base, ...result.detail, attempts, durationMs });
+      return;
+    }
+    const wait = retryDelays[attempts - 1];
+    if (wait === undefined) {
+      warn('purge_failed', { ...base, ...result.detail, attempts, durationMs });
+      return;
+    }
+    await delay(wait);
   }
-  if (!first.retryable) {
-    warn('purge_rejected', {
-      ...base,
-      ...first.detail,
-      attempts: 1,
-      durationMs: Date.now() - startedAt,
-    });
-    return;
-  }
-  await delay(RETRY_DELAY_MS);
-  const second = await attempt(url, payload.body);
-  if (second.ok) {
-    info('purge_ok', {
-      ...base,
-      status: second.status,
-      attempts: 2,
-      durationMs: Date.now() - startedAt,
-    });
-    return;
-  }
-  warn('purge_failed', {
-    ...base,
-    ...second.detail,
-    attempts: 2,
-    durationMs: Date.now() - startedAt,
-  });
+}
+
+let retryDelays: readonly number[] = RETRY_DELAYS_MS;
+
+/** Test seam: the real waits add up to seconds. `null` puts them back. */
+export function setRevalidateRetryDelays(delays: readonly number[] | null): void {
+  retryDelays = delays ?? RETRY_DELAYS_MS;
+}
+
+/* Keyed by the request's own `waitUntil`, because workerd will not let one request
+   wait on work another one started. */
+const pending = new Map<WaitUntil | null, { payloads: Map<string, PurgePayload>; sent: Promise<void> }>();
+
+/** A purge of a whole scope already covers every slug in it. */
+function trimmed(payloads: Iterable<PurgePayload>): PurgePayload[] {
+  const all = [...payloads];
+  if (all.some((p) => p.scope === 'all')) return [makePayload('all', null)];
+  const whole = new Set(all.filter((p) => p.slug === null).map((p) => p.scope));
+  return all.filter((p) => p.slug === null || p.scope === 'catalog' || !whole.has(p.scope));
 }
 
 async function purge(
@@ -371,7 +397,21 @@ async function purge(
 ): Promise<void> {
   const url = endpoint();
   if (!url) return;
-  for (const payload of payloadsFor(scope, slugs)) await send(url, payload, mode);
+  const key = platformWaitUntil();
+  let batch = pending.get(key);
+  if (!batch) {
+    const payloads = new Map<string, PurgePayload>();
+    batch = {
+      payloads,
+      sent: delay(COALESCE_MS).then(() => {
+        pending.delete(key);
+        return send(url, trimmed(payloads.values()), mode);
+      }),
+    };
+    pending.set(key, batch);
+  }
+  for (const payload of payloadsFor(scope, slugs)) batch.payloads.set(`${payload.scope}:${payload.slug ?? ''}`, payload);
+  await batch.sent;
 }
 
 export function revalidateScope(
@@ -450,4 +490,49 @@ async function slugOfVariantProduct(db: Db, variantId: string): Promise<string |
     });
     return null;
   }
+}
+
+/** Products whose stock moved since `since`, for writes that never name a product. */
+export function revalidateStockSince(db: Db, since: number): void {
+  background(async (mode) => {
+    const slugs = await slugsWithStockMoved(db, since);
+    if (slugs.length > 0) await purge('catalog', slugs, mode);
+  });
+}
+
+async function slugsWithStockMoved(db: Db, since: number): Promise<string[]> {
+  try {
+    const res = await db.execute(sql`
+      SELECT DISTINCT p.slug
+        FROM shop_inventory i
+        JOIN shop_variants v ON v.id = i.variant_id
+        JOIN shop_products p ON p.id = v.product_id
+       WHERE i.updated_at >= ${since}`);
+    return res.rows.map((r) => String(r.slug));
+  } catch (err: unknown) {
+    warn('could not read which stock moved', { error: err instanceof Error ? err.name : typeof err });
+    return [];
+  }
+}
+
+/**
+ * The safety net, run by the five minute cron: purge whatever changed in the window,
+ * including a banner whose start or end time passed with nobody pressing anything.
+ */
+export async function revalidateChangedSince(db: Db, since: number, now: number): Promise<void> {
+  const res = await db.execute(sql`
+    SELECT EXISTS (SELECT 1 FROM shop_products WHERE updated_at >= ${since})
+        OR EXISTS (SELECT 1 FROM shop_variants WHERE updated_at >= ${since})
+        OR EXISTS (SELECT 1 FROM shop_bulk_tiers WHERE updated_at >= ${since})
+        OR EXISTS (SELECT 1 FROM shop_prices WHERE effective_from BETWEEN ${since} AND ${now}) AS catalog,
+           EXISTS (SELECT 1 FROM shop_add_ons WHERE updated_at >= ${since}) AS add_ons,
+           EXISTS (SELECT 1 FROM marketing_banners
+                    WHERE updated_at >= ${since}
+                       OR starts_at BETWEEN ${since} AND ${now}
+                       OR ends_at BETWEEN ${since} AND ${now}) AS marketing`);
+  const row = res.rows[0] ?? {};
+  revalidateStockSince(db, since);
+  if (row.catalog) revalidateCatalog();
+  if (row.add_ons) revalidateAddOns();
+  if (row.marketing) revalidateMarketing();
 }

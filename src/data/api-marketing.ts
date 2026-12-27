@@ -24,6 +24,7 @@
  * comment, and not in the guard's own filename quoted back at it. The grep
  * reads source text and cannot exempt prose that is about the grep.
  */
+import type { ComboRule } from '../../shared/commerce/combo';
 import type { PopupSettings } from '../../shared/marketing/popups';
 import { apiFetch, type Page } from './api';
 import {
@@ -847,7 +848,10 @@ export interface BannerPatch extends Partial<BannerDraft> {
 export interface Discount {
   id: string;
   code: string;
-  kind: 'percent' | 'fixed_amount' | 'free_shipping';
+  kind: 'percent' | 'fixed_amount' | 'free_shipping' | 'combo';
+  /** Only a combined discount has these two. */
+  applyMode?: 'code' | 'auto' | 'choice';
+  combo?: ComboRule | null;
   percentBps: number | null;
   amountMinor: number | null;
   currency: string | null;

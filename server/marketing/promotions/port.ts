@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { MAX_PROMOTION_CANDIDATES } from '../../../shared/marketing/promotions';
+import { comboCandidates } from '../discounts/combo';
 import { codeTextList, discountRule } from '../discounts/port';
 import { audienceMatch } from '../audiences/membership';
 import type { Db } from '../../db/client';
@@ -64,7 +65,10 @@ export function promotionPort(db: Db): PromotionPort {
          covered both halves; `signed_in` is judged from the account, and refusing it
          because the cart predates the contact step would be the support burden this
          file's header already rules out. */
-      if (address === null && customerId === null) return { ok: false, reason: 'no_identity' };
+      const combos = await comboCandidates(db, { viewer: { customerId, email: address }, currency, now });
+      if (address === null && customerId === null) {
+        return combos.length > 0 ? { ok: true, candidates: combos } : { ok: false, reason: 'no_identity' };
+      }
 
       const viewer: AudienceViewer = { customerId, email: address };
       /* A missing address matches no grant, and `= ''` says so without leaning on
@@ -90,6 +94,7 @@ export function promotionPort(db: Db): PromotionPort {
                  OR ${audienceMatch(sql`p.audience_id`, viewer)}
                )
            AND d.apply_mode = 'auto'
+           AND d.kind <> 'combo'
            AND d.status = 'active'
            AND (d.starts_at IS NULL OR d.starts_at <= ${now})
            AND (d.ends_at IS NULL OR d.ends_at > ${now})
@@ -99,6 +104,7 @@ export function promotionPort(db: Db): PromotionPort {
          LIMIT ${MAX_PROMOTION_CANDIDATES}`);
 
       if (res.rows.length === 0) {
+        if (combos.length > 0) return { ok: true, candidates: combos };
         /* Two different truths, and the operator debugging "why didn't she get the
            educator rate" needs them told apart: nothing covers this person at all, or
            something does but carries no priceable automatic code (a credit-only
@@ -158,7 +164,7 @@ export function promotionPort(db: Db): PromotionPort {
         };
       });
 
-      return { ok: true, candidates };
+      return { ok: true, candidates: [...candidates, ...combos] };
     },
   };
 }

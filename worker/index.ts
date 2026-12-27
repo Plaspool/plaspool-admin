@@ -1,7 +1,7 @@
 import { createApp } from '../server/index';
 import { createDb } from '../server/db/client';
 import { registerCsvMailer } from '../server/shop/catalog/csv';
-import { runWithWaitUntil } from '../server/shop/catalog/revalidate';
+import { revalidateChangedSince, runWithWaitUntil } from '../server/shop/catalog/revalidate';
 import {
   handleEmailQueueBatch,
   queuedMailer,
@@ -39,6 +39,9 @@ const CRON_PATHS: readonly string[] = [
   '/api/admin/email/drain',
   '/api/marketing/sweep',
 ];
+
+/** A little over the cron's five minutes, so nothing falls between two runs. */
+const CHANGED_WINDOW_MS = 330_000;
 
 function prepareEnv(env: WorkerEnv): void {
   /* workerd populates `process.env` from text bindings only on some runtimes, and
@@ -107,6 +110,10 @@ export default {
           }),
         );
       }
+      const db = createDb(env.HYPERDRIVE.connectionString);
+      await revalidateChangedSince(db, event.scheduledTime - CHANGED_WINDOW_MS, Date.now()).catch((err: unknown) =>
+        console.warn(JSON.stringify({ cron: 'revalidate', error: err instanceof Error ? err.name : typeof err })),
+      );
     };
     if (ctx) {
       await runWithWaitUntil((promise) => ctx.waitUntil(promise), dispatch);

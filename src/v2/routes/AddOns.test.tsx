@@ -66,7 +66,7 @@ describe('Add-ons', () => {
     expect(screen.queryByText('Ask when Items in cart is between 1 and 4')).toBeNull();
     await user.hover(tip);
     expect(await screen.findByText('Ask when Items in cart is between 1 and 4')).toBeTruthy();
-    expect(screen.getByText('Included free when Items in cart is at least 5')).toBeTruthy();
+    expect(screen.getByText('Compulsory, free when Items in cart is at least 5')).toBeTruthy();
     await user.unhover(tip);
     await waitFor(() => expect(screen.queryByText('Ask when Items in cart is between 1 and 4')).toBeNull());
   });

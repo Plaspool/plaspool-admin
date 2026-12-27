@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   revalidateCatalog,
   revalidateProducts,
+  setRevalidateRetryDelays,
   setRevalidateTransport,
   settleRevalidations,
 } from './revalidate';
@@ -74,11 +75,13 @@ beforeEach(() => {
   replies = [];
   infoLog = captureInfo();
   setRevalidateTransport(record());
+  setRevalidateRetryDelays([1]);
 });
 
 afterEach(async () => {
   await settleRevalidations();
   setRevalidateTransport(null);
+  setRevalidateRetryDelays(null);
   vi.restoreAllMocks();
 });
 
@@ -140,9 +143,10 @@ describe('the request it sends', () => {
 
     expect(infoLog).toHaveBeenCalledOnce();
     const [prefix, payload] = infoLog.mock.calls[0] as [string, string];
-    expect(prefix).toBe('[shop/catalog/revalidate] purged');
-    expect(JSON.parse(payload)).toEqual({
-      body: '{"slug":"pla-filament"}',
+    expect(prefix).toBe('[cache:admin]');
+    expect(JSON.parse(payload)).toMatchObject({
+      event: 'purge_ok',
+      slug: 'pla-filament',
       // No Vercel request context in a test process, so the honest answer.
       mode: 'floating',
     });
@@ -177,11 +181,13 @@ describe('which slugs become requests', () => {
     expect(bodies()).toEqual([{ slug: 'pla-filament' }]);
   });
 
-  it('sends two requests for a slug change — the old page is cached too', async () => {
+  it('sends both names of a slug change together, because the old page is cached too', async () => {
     revalidateProducts('old-name', 'new-name');
     await settleRevalidations();
 
-    expect(bodies()).toEqual([{ slug: 'old-name' }, { slug: 'new-name' }]);
+    expect(bodies()).toEqual([
+      { changes: [{ scope: 'catalog', slug: 'old-name' }, { scope: 'catalog', slug: 'new-name' }] },
+    ]);
   });
 
   it('falls back to {} for a product that has no slug', async () => {

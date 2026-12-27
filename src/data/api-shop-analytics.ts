@@ -132,7 +132,7 @@ export interface DiscountRow extends DiscountSide {
   key: string;
   name: string;
   code: string | null;
-  kind: 'percent' | 'fixed_amount' | 'free_shipping' | null;
+  kind: 'percent' | 'fixed_amount' | 'free_shipping' | 'combo' | null;
   percentBps: number | null;
   customers: number;
   given: number;
