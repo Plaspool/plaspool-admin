@@ -33,13 +33,7 @@ export const Task = z.discriminatedUnion('task', [
   z.object({ task: z.literal('change_stock'), productId: Id, variantId: Id, newStock: z.number().int().min(0).max(1_000_000) }),
   z.object({ task: z.literal('edit_product'), productId: Id, what: What }),
   z.object({ task: z.literal('send_order'), orderNumber: Id }),
-  z.object({ task: z.literal('change_order_item'), orderNumber: Id, item: What.describe('The item to swap, by its name on the order'), changeTo: What }),
-  z.object({ task: z.literal('book_courier'), orderNumber: Id }),
-  z.object({ task: z.literal('change_manual_sale'), orderNumber: Id, change: z.enum(['edit', 'void']), what: What.optional() }),
-  z.object({ task: z.literal('decide_application'), promotionId: Id, email: z.string().min(3).max(320), decision: z.enum(['approve', 'decline', 'remove', 'add_back', 'add']) }),
   z.object({ task: z.literal('email_promotion'), promotionId: Id }),
-  z.object({ task: z.literal('spool_return'), returnId: Id, step: z.enum(['inspect', 'costs', 'reject', 'cancel']), what: What.optional().describe('What to enter, such as how many were accepted') }),
-  z.object({ task: z.literal('give_points'), email: z.string().min(3).max(320), points: z.number().int(), reason: z.string().max(300).optional() }),
   z.object({ task: z.literal('how_to'), what: z.enum(HOW_TO_IDS), note: z.string().max(300).optional().describe('The values to enter, in plain words') }),
   z.object({
     task: z.literal('custom'),
@@ -288,80 +282,6 @@ export async function plan(call: Call, t: Task): Promise<Plan> {
         ],
       };
     }
-    case 'change_order_item': {
-      const { order, lines } = await call('GET', `/shop/admin/orders/by-number/${encodeURIComponent(t.orderNumber)}`);
-      if (order.source === 'manual') throw new Error('This sale was recorded by hand. Use change_manual_sale.');
-      const wanted = t.item.toLowerCase();
-      const found = (lines as Json[]).filter((l) => l.title.toLowerCase().includes(wanted));
-      if (found.length !== 1) throw new Error(`Pick one item: ${(lines as Json[]).map((l) => l.title).join('; ')}.`);
-      return {
-        title: `Change an item on ${order.orderNumber}`,
-        path: `/orders/${order.id}`,
-        steps: [
-          { ...step('button', 'click', 'Press Change', 'Only items that are not packed yet can change.'), target: `Change ${found[0].title}` },
-          step('screen', 'manual', 'Choose the new item', `${t.changeTo} You can email the customer from the same window.`),
-        ],
-      };
-    }
-    case 'book_courier': {
-      const { order, fulfillments } = await call('GET', `/shop/admin/orders/by-number/${encodeURIComponent(t.orderNumber)}`);
-      if (!fulfillments?.length) throw new Error('Nothing is packed yet. Use send_order first.');
-      return {
-        title: `Book a courier for ${order.orderNumber}`,
-        path: `/orders/${order.id}`,
-        steps: [{ ...step('section', 'manual', 'Press Book on the parcel', 'You see the courier’s price before anything is booked.'), target: 'Parcels' }],
-      };
-    }
-    case 'change_manual_sale': {
-      const { order } = await call('GET', `/shop/admin/orders/by-number/${encodeURIComponent(t.orderNumber)}`);
-      if (order.source !== 'manual') throw new Error('Only a sale recorded by hand can be edited or voided. For an online order use change_order_item, refund_order or cancel_order.');
-      return t.change === 'edit'
-        ? {
-            title: `Edit ${order.orderNumber}`,
-            path: `/orders/${order.id}/edit`,
-            steps: [
-              step('manual-order', 'manual', 'Change the sale', t.what ?? 'Customer, items or amounts.'),
-              step('manual-order-save', 'click', 'Save', 'Check the total first.'),
-            ],
-          }
-        : {
-            title: `Void ${order.orderNumber}`,
-            path: `/orders/${order.id}`,
-            steps: [step('screen', 'manual', 'Open More actions and choose Void order', 'It comes out of your sales. A window asks you to confirm.')],
-          };
-    }
-    case 'decide_application': {
-      const id = encodeURIComponent(t.promotionId);
-      const [{ promotion }, { grants }] = await Promise.all([
-        call('GET', `/marketing/promotions/${id}`),
-        call('GET', `/marketing/promotions/${id}/grants`),
-      ]);
-      const email = t.email.trim().toLowerCase();
-      const grant = (grants as Json[]).find((g) => g.customerEmail === email);
-      if (t.decision === 'add') {
-        if (grant) throw new Error(`They already have an application: ${grant.status}.`);
-        return {
-          title: `Add ${email} to ${promotion.name}`,
-          path: `/promotions/${promotion.id}/members`,
-          steps: [
-            { ...step('button', 'click', 'Press Add a member', ''), target: 'Add a member' },
-            { ...step('field', 'input', 'Enter their email', 'They get this promotion straight away.', email), target: 'Email address' },
-            step('screen', 'manual', 'Save it', 'Then press Done here.'),
-          ],
-        };
-      }
-      if (!grant) throw new Error('That person has not applied.');
-      const button = { approve: 'Approve', decline: 'Decline', remove: 'Remove', add_back: 'Add back' }[t.decision];
-      const allowed: Record<string, string[]> = { pending: ['approve', 'decline'], approved: ['remove'], rejected: ['approve'], suspended: ['add_back'] };
-      if (!allowed[grant.status]?.includes(t.decision)) throw new Error(`Their application is ${grant.status}, so ${button} is not offered.`);
-      return {
-        title: `${button} ${email}`,
-        path: `/promotions/${promotion.id}/members`,
-        steps: [
-          { ...step('row', 'manual', 'Read what they sent', `Then press ${button} on their card.`), target: email },
-        ],
-      };
-    }
     case 'email_promotion': {
       const { promotion } = await call('GET', `/marketing/promotions/${encodeURIComponent(t.promotionId)}`);
       if (promotion.status !== 'active') throw new Error('Turn the promotion on first.');
@@ -369,42 +289,6 @@ export async function plan(call: Call, t: Task): Promise<Plan> {
         title: `Email people about ${promotion.name}`,
         path: `/promotions/${promotion.id}`,
         steps: [{ ...step('button', 'click', 'Press Send emails', 'Nobody gets the same email twice.'), target: 'Send emails' }],
-      };
-    }
-    case 'spool_return': {
-      const { request } = await call('GET', `/marketing/returns/${encodeURIComponent(t.returnId)}`);
-      const button = { inspect: 'Inspect…', costs: 'What it cost…', reject: 'Reject…', cancel: 'Cancel…' }[t.step];
-      if (t.step !== 'costs' && !request.allowedActions.includes(t.step)) {
-        throw new Error(`That pickup is ${request.status}. What it allows now: ${request.allowedActions.join(', ') || 'nothing'}.`);
-      }
-      const body = {
-        inspect: 'Enter how many you accept. Saving gives the customer their points.',
-        costs: 'Enter what this pickup cost you.',
-        reject: 'The customer gets no points.',
-        cancel: 'The pickup will not happen.',
-      }[t.step];
-      return {
-        title: `${button.replace('…', '')}: ${request.customerEmail}`,
-        path: '/spools',
-        steps: [
-          { ...step('row', 'click', 'Open this pickup', `${request.qtyDeclared} declared.`), target: request.customerEmail },
-          { ...step('button', 'click', `Press ${button}`, ''), target: button },
-          step('screen', 'manual', 'Finish in the window', t.what ? `${t.what} ${body}` : body),
-        ],
-      };
-    }
-    case 'give_points': {
-      if (t.points === 0) throw new Error('Pass how many points, or a minus number to take some away.');
-      return {
-        title: `${t.points > 0 ? 'Give' : 'Take'} ${Math.abs(t.points)} points`,
-        path: '/promotions/points',
-        steps: [
-          { ...step('button', 'click', 'Press Add points', 'Only the owner can do this.'), target: 'Add points' },
-          { ...step('field', 'input', 'Enter their email', '', t.email), target: 'Customer email' },
-          { ...step('field', 'input', 'Enter the points', 'A minus number takes points away.', String(t.points)), target: 'Points' },
-          ...(t.reason ? [{ ...step('field', 'input', 'Add the reason', '', t.reason), target: 'Reason (optional)' }] : []),
-          step('screen', 'manual', 'Check it, then save', 'The customer gets an email when you add points.'),
-        ],
       };
     }
     case 'how_to': {

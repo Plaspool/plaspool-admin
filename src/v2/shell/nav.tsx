@@ -53,14 +53,13 @@ export const NAV: NavEntry[] = [
   },
   { to: '/prints', label: '3D prints', icon: <Box /> },
   /* Returned items are their own section, not a corner of Orders: the queue is
-     the root, and the three children are the analytics, the money, and the map
-     of where a driver collects. Beside Orders because that is who works it. */
+     the root, and the children are the money and the map of where a driver
+     collects. What it all cost sits under Analytics. Beside Orders because that is who works it. */
   {
     to: '/spools',
     label: 'Spools',
     icon: <Recycle />,
     children: [
-      { to: '/spools/analytics', label: 'Analytics' },
       { to: '/spools/rates', label: 'Points and costs' },
       { to: '/spools/areas', label: 'Where we collect' },
     ],
@@ -121,9 +120,21 @@ export const NAV: NavEntry[] = [
       { to: '/analytics/products', label: 'Best sellers' },
       { to: '/analytics/discounts', label: 'Discounts' },
       { to: '/analytics/heard-from', label: 'How they found you' },
+      { to: '/analytics/spools', label: 'Spool returns' },
     ],
   },
 ];
+
+const POINTS_PAGES = ['/spools', '/promotions/points'];
+
+/** The rail while spool points are paused: the same, without the pages nobody needs. */
+export function navWithoutPoints(entries: NavEntry[]): NavEntry[] {
+  return entries
+    .filter((entry) => !POINTS_PAGES.includes(entry.to))
+    .map((entry) =>
+      entry.children ? { ...entry, children: entry.children.filter((child) => !POINTS_PAGES.includes(child.to)) } : entry,
+    );
+}
 
 export const NAV_FOOT: NavEntry[] = [
   {

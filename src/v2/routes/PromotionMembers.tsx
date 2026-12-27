@@ -101,10 +101,10 @@ const SECONDARY: Record<PromotionGrantStatus, { decision: GrantDecision; label: 
 };
 
 const DONE: Record<GrantDecision, string> = {
-  approve: 'approved',
-  reject: 'declined',
+  approve: 'approved. We emailed them',
+  reject: 'declined. We emailed them',
   revoke: 'removed',
-  reinstate: 'added back',
+  reinstate: 'added back. We emailed them',
 };
 
 const STATUS_LABEL: Record<PromotionGrantStatus, string> = {
@@ -118,7 +118,7 @@ const DECISION_COPY: Record<GrantDecision, { title: string; body: string; confir
   approve: { title: 'Approve this person?', body: '', confirm: 'Approve' },
   reject: {
     title: 'Decline this request?',
-    body: 'They won’t get the discount. Write why, so your team knows.',
+    body: 'We email them a kind no. Only your team sees the reason you write here.',
     confirm: 'Decline',
   },
   revoke: {
@@ -231,7 +231,7 @@ export default function PromotionMembers() {
         evidence: answers,
         note: member.note.trim() === '' ? undefined : member.note.trim(),
       });
-      toast.show(`${email} added as a member`);
+      toast.show(`${email} added. We emailed them`);
       setAdding(false);
       setMember({ email: '', note: '', answers: {} });
       setTab('approved');

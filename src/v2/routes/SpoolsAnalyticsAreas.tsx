@@ -16,7 +16,7 @@ import { DataTable, IdCell, type Column } from '../ui/DataTable';
 import { Segmented } from '../ui/Field';
 
 /**
- * WHAT ITEMS COST US, BY DISTRICT — `/spools/analytics/areas`
+ * WHAT ITEMS COST US, BY DISTRICT — `/analytics/spools/areas`
  * (`/orders/returns/analytics/areas` until 2026-09-06, which redirects here).
  *
  * The table half of the split the shop's analytics already set: the charts
@@ -61,8 +61,8 @@ export default function SpoolsAnalyticsAreas() {
         <PageHeader
           icon={<Lock />}
           title="By district"
-          backTo="/spools/analytics"
-          backLabel="What items cost us"
+          backTo="/analytics/spools"
+          backLabel="Spool returns"
         />
         <div className="card">
           <EmptyState
@@ -165,8 +165,8 @@ export default function SpoolsAnalyticsAreas() {
     <div className="page">
       <PageHeader
         icon={<BarChart3 />}
-        backTo="/spools/analytics"
-        backLabel="What items cost us"
+        backTo="/analytics/spools"
+        backLabel="Spool returns"
         title="By district"
         subtitle="Everything we spent getting items in, district by district, dearest first."
         actions={

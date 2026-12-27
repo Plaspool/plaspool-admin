@@ -17,8 +17,7 @@ import { Segmented } from '../ui/Field';
 import { EChart } from '../ui/EChart';
 
 /**
- * WHAT ITEMS COST US — `/spools/analytics` (the Spools section's Analytics
- * child; `/orders/returns/analytics` until 2026-09-06, which redirects here).
+ * WHAT ITEMS COST US — `/analytics/spools` (a child of Analytics; `/orders/returns/analytics` until 2026-09-06, which redirects here).
  *
  * The one question this screen exists to answer, in the owner's own words: the
  * headline rate says a hundred naira an item, but a van has to fetch them, so
@@ -230,9 +229,9 @@ export default function SpoolsAnalytics() {
       <div className="page">
         <PageHeader
           icon={<Lock />}
-          title="What items cost us"
-          backTo="/spools"
-          backLabel="Spools"
+          title="Spool returns"
+          backTo="/analytics"
+          backLabel="Analytics"
         />
         <div className="card">
           <EmptyState
@@ -292,10 +291,10 @@ export default function SpoolsAnalytics() {
     <div className="page">
       <PageHeader
         icon={<BarChart3 />}
-        title="What items cost us"
-        backTo="/spools"
-        backLabel="Spools"
-        subtitle="What we pay customers, plus what it costs to get their items to the workshop, over the items we actually kept."
+        title="Spool returns"
+        backTo="/analytics"
+        backLabel="Analytics"
+        subtitle="What each spool we got back really cost."
         actions={
           <Segmented
             collapse
@@ -406,7 +405,7 @@ export default function SpoolsAnalytics() {
 
             <Card
               title="The dearest pickups"
-              action={<ButtonLink to="/spools/analytics/areas">By district</ButtonLink>}
+              action={<ButtonLink to="/analytics/spools/areas">By district</ButtonLink>}
             >
               {showSkeletons ? (
                 <span
