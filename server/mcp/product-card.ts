@@ -5,7 +5,7 @@ import type { Json } from './internal';
 import { moneyText } from './internal';
 
 /** Hosts keep a copy by address, so a change to the page needs a new number here. */
-const PRODUCT_CARD_URI = 'ui://plaspool/products-1.html';
+const PRODUCT_CARD_URI = 'ui://plaspool/products-2.html';
 const MIME = 'text/html;profile=mcp-app';
 const MOST = 12;
 
@@ -76,22 +76,23 @@ const PAGE = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
-:root { color-scheme: light dark; --ink: #14162b; --soft: #5f6376; --card: #fff; --line: #e4e5ee; --shelf: #f4f4f9; }
-:root[data-theme="dark"] { --ink: #f5f5fa; --soft: #b0b3c6; --card: #1d1f2e; --line: #34374b; --shelf: #272a3c; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme]) { --ink: #f5f5fa; --soft: #b0b3c6; --card: #1d1f2e; --line: #34374b; --shelf: #272a3c; } }
+:root { color-scheme: light dark; --ink: #0a0a0a; --soft: #5c5c66; --card: #fff; --line: #bfb8da; --shelf: #e9e7f3; --price: #b9400c; --brand: #231c50; --edge: #0a0a0a; }
+:root[data-theme="dark"] { --ink: #f5f5f5; --soft: #b3b0c4; --card: #17151f; --line: #3f3a5c; --shelf: #252136; --price: #fdba74; --brand: #3b3180; --edge: #f5f5f5; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme]) { --ink: #f5f5f5; --soft: #b3b0c4; --card: #17151f; --line: #3f3a5c; --shelf: #252136; --price: #fdba74; --brand: #3b3180; --edge: #f5f5f5; } }
 * { box-sizing: border-box; }
-body { margin: 0; padding: 2px; font: 14px/1.4 system-ui, sans-serif; color: var(--ink); background: transparent; }
+body { margin: 0; padding: 2px; font: 14px/1.45 "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace; color: var(--ink); background: transparent; }
 #list { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
 #list.one { grid-template-columns: minmax(0, 320px); }
-.card { display: flex; flex-direction: column; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
-.photo { position: relative; aspect-ratio: 1; display: grid; place-items: center; background: var(--shelf); color: var(--soft); font-size: 12px; }
+.card { display: flex; flex-direction: column; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+.photo { position: relative; aspect-ratio: 1; display: grid; place-items: center; background: var(--shelf); color: var(--soft); font-size: 12px; text-align: center; }
 .photo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #fff; }
 .photo svg { display: block; width: 30px; height: 30px; margin: 0 auto 6px; }
-.words { display: flex; flex: 1; flex-direction: column; gap: 4px; padding: 12px; }
-.name { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-weight: 600; overflow-wrap: anywhere; }
-.price { margin-bottom: 8px; color: var(--soft); }
-button { width: 100%; margin-top: auto; min-height: 40px; border: 0; border-radius: 10px; background: #ffd21f; color: #14162b; font: inherit; font-weight: 600; cursor: pointer; }
-button:focus-visible { outline: 3px solid #6d5df6; outline-offset: 2px; }
+.words { display: flex; flex: 1; flex-direction: column; gap: 4px; padding: 12px 16px 16px 12px; }
+.name { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; font-weight: 600; overflow-wrap: anywhere; }
+.price { margin-bottom: 10px; color: var(--price); font-weight: 700; }
+button { width: 100%; margin-top: auto; min-height: 44px; padding: 8px 4px; border: 2px solid var(--edge); border-radius: 6px; background: var(--brand); color: #fff; box-shadow: 4px 4px 0 0 var(--edge); font: inherit; font-weight: 500; cursor: pointer; transition: transform 0.1s, box-shadow 0.1s; }
+button:active { transform: translate(4px, 4px); box-shadow: none; }
+button:focus-visible { outline: 3px solid var(--line); outline-offset: 4px; }
 #note { margin: 0; color: var(--soft); }
 #note:not(:empty) { padding: 10px 2px; }
 </style>
