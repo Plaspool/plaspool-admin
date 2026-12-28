@@ -374,6 +374,10 @@ interface Preflight {
  * screen depends on: which courier, is it wired here, does the parcel exist,
  * is it free to be booked.
  */
+/** With every delivery switch off, the shop's own courier books everything. */
+export const followsOrder = (s: LogisticsSettings): boolean =>
+  s.courierChoice || s.combineShipping || s.autoBookFrom !== null;
+
 async function preflight(
   db: Db,
   deps: ResolvedLogisticsDeps,
@@ -386,7 +390,7 @@ async function preflight(
   const ctx = await load(db, fulfillmentId);
   if (!ctx) return null;
   /* The courier the customer's price came from, unless staff pick another. */
-  const priced = PROVIDER_IDS.find((id) => id === ctx.order.order.courierProvider);
+  const priced = followsOrder(settings) ? PROVIDER_IDS.find((id) => id === ctx.order.order.courierProvider) : undefined;
   const providerId = wanted ?? (priced && deps.providerFor(priced) ? priced : settings.provider);
   if (providerId === 'manual') return { refused: 'provider_manual' };
   const provider = deps.providerFor(providerId);

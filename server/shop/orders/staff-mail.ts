@@ -234,6 +234,7 @@ export async function queueStaffOrderEmail(
 export async function queueShipByHandEmail(
   db: Db,
   orderId: string,
+  why: string,
   reason: string,
   now: number,
   templates: TemplateSet = BUILT_IN,
@@ -250,7 +251,7 @@ export async function queueShipByHandEmail(
       const mail = renderShipByHand(staffView(read), to, reason, adminUrl, templates);
       return sql`(${newId(ID.emailIntent)}, ${orderId}, 'staff_ship_by_hand', ${to},
                   ${mail.subject}, ${mail.body}, ${mail.html ?? null}::text,
-                  ${now}, ${`ship_by_hand:${orderId}:${foldAddress(to)}`})`;
+                  ${now}, ${`ship_by_hand:${orderId}:${why}:${foldAddress(to)}`})`;
     });
     await db.execute(sql`
       INSERT INTO shop_order_email_intents

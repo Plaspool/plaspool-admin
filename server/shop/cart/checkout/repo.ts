@@ -1148,7 +1148,7 @@ async function priceCart(
     lines.map((line) => catalog.quote(db, line.variantId).then((q) => ({ line, quote: q }))),
   );
 
-  if (together && !(await stillTogether(db, together, address, lines))) {
+  if (together && !(await stillTogether(db, cart.id, together, address, lines))) {
     return { ok: false, reason: 'shipping_changed' };
   }
 

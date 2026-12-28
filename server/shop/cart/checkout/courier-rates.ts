@@ -301,14 +301,13 @@ export async function askCourier(
       }),
     ]).finally(() => clearTimeout(deadline));
 
+    /* The cheapest is picked on the courier's own price, before rounding. */
     const best = new Map<string, CourierPrice>();
-    for (const o of result.options) {
-      const known = best.get(o.carrier);
-      const amountMinor = roundUp(o.amountMinor);
-      if (known && known.amountMinor <= amountMinor) continue;
-      best.set(o.carrier, { carrier: o.carrier, amountMinor, ...(o.eta ? { eta: o.eta } : {}) });
+    for (const o of [...result.options].sort((x, y) => x.amountMinor - y.amountMinor)) {
+      if (best.has(o.carrier)) continue;
+      best.set(o.carrier, { carrier: o.carrier, amountMinor: roundUp(o.amountMinor), ...(o.eta ? { eta: o.eta } : {}) });
     }
-    const prices = [...best.values()].sort((x, y) => x.amountMinor - y.amountMinor);
+    const prices = [...best.values()];
     if (prices.length === 0) return null;
     cache.set(key, { prices, at: now });
     return prices;

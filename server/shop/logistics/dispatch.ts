@@ -9,20 +9,22 @@ import { listShipmentGroupMembers } from '../orders/repo/shipment-groups';
 import { queueShipByHandEmail } from '../orders/staff-mail';
 import { joinEarlierOrder, travelsTogether, unbooked } from '../orders/waiting';
 import type { ResolvedLogisticsDeps } from './deps';
+import { carrierKey } from './option-id';
 import { LogisticsError, PROVIDER_IDS, PROVIDER_LABEL } from './port';
 import type { ProviderId } from './port';
 import { getLogisticsSettings } from './repo';
 import type { LogisticsSettings } from './repo';
-import { bookParcel, naira, quoteParcel, type Refusal } from './service';
+import { bookParcel, followsOrder, naira, quoteParcel, type Refusal } from './service';
 
 /** Longer than any courier takes to answer. After this the booking is not coming back. */
 const LOST_AFTER_MS = 15 * 60_000;
 /** How long a shopper has to pay after seeing a price that shares an earlier parcel. */
 const HOLD_FOR_CHECKOUT_MS = 30 * 60_000;
 const BOX_WAIT_MS = 48 * 60 * 60_000;
+const REFUND_WAIT_MS = 3 * 24 * 60 * 60_000;
 const MAX_TRIES = 3;
 const BOOKINGS_PER_RUN = 5;
-const RUN_BUDGET_MS = 60_000;
+const RUN_BUDGET_MS = 20_000;
 
 export interface DispatchSummary {
   joined: number;
@@ -46,7 +48,35 @@ export async function askStaffToShip(
     ON CONFLICT (order_id) DO UPDATE
       SET state = 'failed', reason = EXCLUDED.reason, message = EXCLUDED.message, updated_at = EXCLUDED.updated_at`);
   const templates = await loadTemplates(db);
-  await queueShipByHandEmail(db, orderIds[0]!, message, now, templates);
+  /* One email for the parcel, named after an order that still has to go. */
+  const live = await db.execute(sql`
+    SELECT id FROM shop_orders WHERE id IN ${idList(orderIds)} AND status IN ('paid', 'partially_refunded', 'fulfilled')
+     ORDER BY paid_at ASC, id ASC LIMIT 1`);
+  if (live.rows[0]) await queueShipByHandEmail(db, String(live.rows[0].id), reason, message, now, templates);
+}
+
+/** Bookings happening right now. Nothing else may change these orders until the courier answers. */
+export async function bookingNow(db: Db, orderIds: readonly string[], now: number): Promise<boolean> {
+  const res = await db.execute(sql`
+    SELECT 1 FROM shop_order_dispatches
+     WHERE order_id IN ${idList(orderIds)} AND state = 'booking' AND updated_at > ${now - LOST_AFTER_MS} LIMIT 1`);
+  return res.rows.length > 0;
+}
+
+/** Orders that were promised an automatic booking go to the team when it is switched off. */
+export async function handOverWaiting(db: Db, from: number, now: number): Promise<void> {
+  await db.execute(sql`
+    INSERT INTO shop_order_dispatches (order_id, state, reason, message, updated_at)
+    SELECT o.id, 'failed', 'switched_off', 'Automatic booking was turned off before this order was booked.', ${now}
+      FROM shop_orders o
+     WHERE o.source = 'online' AND o.status IN ('paid', 'partially_refunded') AND o.paid_at >= ${from}
+       AND NOT EXISTS (SELECT 1 FROM shop_fulfillments f
+                        WHERE f.order_id = o.id AND f.status <> 'cancelled'
+                          AND (f.status <> 'pending' OR f.tracking_number IS NOT NULL OR f.carrier IS NOT NULL
+                               OR (f.provider_ref IS NOT NULL AND f.courier_state <> 'draft')))
+    ON CONFLICT (order_id) DO UPDATE
+      SET state = 'failed', reason = EXCLUDED.reason, message = EXCLUDED.message, updated_at = EXCLUDED.updated_at
+      WHERE shop_order_dispatches.state = 'retry'`);
 }
 
 async function setState(db: Db, orderIds: readonly string[], state: 'booked' | 'retry', now: number): Promise<void> {
@@ -116,28 +146,49 @@ export async function takeOver(
   };
 }
 
+/** Staff tried to book and it did not work. The parcel must not be lost, or booked again by the job. */
+export async function afterFailedAttempt(
+  db: Db,
+  fulfillmentId: string,
+  taken: { release: () => Promise<void> },
+  clearNo: boolean,
+  now: number,
+): Promise<void> {
+  await taken.release();
+  if (clearNo) return;
+  const settings = await getLogisticsSettings(db).catch(() => null);
+  if (settings?.autoBookFrom == null) return;
+  const ids = await ordersInParcel(db, fulfillmentId);
+  await askStaffToShip(db, ids, 'unknown', mayBeBooked('the courier'), now);
+}
+
 /** Whether the courier clearly said no, so nothing was booked. */
 export const saidNo = (err: unknown): boolean =>
   err instanceof LogisticsError
   && ['provider_rejected', 'address_incomplete', 'not_supported', 'not_configured'].includes(err.code)
   && !/may already be booked/i.test(err.message);
 
-/** Staff will send this one themselves. */
+/** Staff will send this one themselves, and everything that shares its parcel. */
 export async function leaveToStaff(db: Db, orderId: string, now: number): Promise<boolean> {
+  const active = (await listFulfillments(db, orderId)).find((f) => f.status !== 'cancelled');
+  const ids = active ? await ordersInParcel(db, active.id) : [orderId];
   const res = await db.execute(sql`
     INSERT INTO shop_order_dispatches (order_id, state, updated_at)
-    SELECT id, 'handled', ${now} FROM shop_orders WHERE id = ${orderId}
+    SELECT x, 'handled', ${now} FROM ${idList(ids)} AS t(x)
+     WHERE NOT EXISTS (SELECT 1 FROM shop_order_dispatches d WHERE d.order_id IN ${idList(ids)} AND d.state = 'booking')
+     ORDER BY x
     ON CONFLICT (order_id) DO UPDATE SET state = 'handled', updated_at = EXCLUDED.updated_at
       WHERE shop_order_dispatches.state <> 'booking'
     RETURNING order_id`);
-  return res.rows.length > 0;
+  return res.rows.length === ids.length;
 }
 
-const NEEDS_SHIPPING = sql`d.state = 'failed' AND o.status IN ('paid', 'partially_refunded')
+const NEEDS_SHIPPING = sql`d.state = 'failed' AND o.status IN ('paid', 'partially_refunded', 'fulfilled')
   AND NOT EXISTS (
     SELECT 1 FROM shop_fulfillments f
      WHERE f.order_id = o.id
-       AND (f.status IN ('shipped', 'delivered')
+       AND (f.status = 'delivered'
+            OR (f.status = 'shipped' AND COALESCE(f.courier_state, '') NOT IN ('cancelled', 'failed', 'returned'))
             OR (f.status = 'pending' AND f.provider_ref IS NOT NULL
                 AND f.courier_state NOT IN ('draft', 'cancelled', 'failed', 'returned'))))`;
 
@@ -188,7 +239,9 @@ export async function orderDelivery(db: Db, read: OrderRead): Promise<OrderDeliv
        WHERE o.id = ${order.id}`),
   ]);
   const row = res.rows[0];
-  const provider = PROVIDER_IDS.find((id) => id === order.courierProvider) ?? null;
+  const provider = settings && followsOrder(settings)
+    ? PROVIDER_IDS.find((id) => id === order.courierProvider) ?? null
+    : null;
   const open = row?.state == null || row.state === 'retry';
   const active = open ? (await listFulfillments(db, order.id)).filter((f) => f.status !== 'cancelled') : [];
   const due = settings?.autoBookFrom != null && order.source === 'online' && order.status === 'paid'
@@ -196,7 +249,7 @@ export async function orderDelivery(db: Db, read: OrderRead): Promise<OrderDeliv
     && open && active.length <= 1 && active.every(unbooked);
   return {
     provider,
-    label: order.courierCarrier ?? (provider ? PROVIDER_LABEL[provider] : null),
+    label: (provider && order.courierCarrier) ?? (provider ? PROVIDER_LABEL[provider] : null),
     quoteMinor: order.courierQuoteMinor,
     combineWith: order.combineWithOrderId && row?.partner != null
       ? { orderId: order.combineWithOrderId, orderNumber: String(row.partner) }
@@ -214,6 +267,7 @@ export async function runDispatch(db: Db, deps: ResolvedLogisticsDeps, now: numb
   if (!settings) return summary;
   await joinLeftovers(db, now, summary);
   await reportLostBookings(db, now, summary);
+  await reportEndedBookings(db, now, summary);
   if (settings.autoBookFrom !== null) await bookDue(db, deps, settings, now, summary);
   return summary;
 }
@@ -248,6 +302,25 @@ async function reportLostBookings(db: Db, now: number, summary: DispatchSummary)
   for (const row of res.rows) {
     summary.failed += 1;
     await askStaffToShip(db, [String(row.order_id)], 'unknown', 'The booking stopped halfway. Check your courier account first, because this parcel may already be booked.', now);
+  }
+}
+
+/** The courier called off or returned a parcel that nobody here has touched. */
+async function reportEndedBookings(db: Db, now: number, summary: DispatchSummary): Promise<void> {
+  const res = await db.execute(sql`
+    SELECT d.order_id, f.id AS fulfillment_id, f.courier_state
+      FROM shop_order_dispatches d
+      JOIN shop_orders o ON o.id = d.order_id AND o.status IN ('paid', 'partially_refunded', 'fulfilled')
+      JOIN shop_fulfillments f ON f.order_id = d.order_id AND f.status IN ('pending', 'shipped')
+     WHERE d.state = 'booked' AND f.courier_state IN ('cancelled', 'failed', 'returned') LIMIT 20`);
+  const seen = new Set<string>();
+  for (const row of res.rows) {
+    if (seen.has(String(row.order_id))) continue;
+    const ids = await ordersInParcel(db, String(row.fulfillment_id));
+    ids.forEach((id) => seen.add(id));
+    summary.failed += 1;
+    const what = row.courier_state === 'cancelled' ? 'cancelled the booking' : row.courier_state === 'returned' ? 'is returning the parcel' : 'could not deliver the parcel';
+    await askStaffToShip(db, ids, `courier_${row.courier_state}`, `The courier ${what}. It has to be sent again.`, now);
   }
 }
 
@@ -323,15 +396,34 @@ async function bookOne(
   }
 
   const ids = active[0] ? await ordersInParcel(db, active[0].id) : [orderId];
-  const reads = (await Promise.all(ids.map((id) => readOrder(db, id)))).filter((r): r is OrderRead => r !== null);
-  if (reads.some((r) => (r.order.paidAt ?? now) > now - settings.autoBookWaitMinutes * 60_000)) return 'skipped';
+  const members = (await Promise.all(ids.map((id) => readOrder(db, id)))).filter((r): r is OrderRead => r !== null);
+  if (members.some((r) => (r.order.paidAt ?? now) > now - settings.autoBookWaitMinutes * 60_000)) return 'skipped';
   if (await beingJoined(db, ids, now)) return 'skipped';
+
+  const others = await db.execute(sql`
+    SELECT state FROM shop_order_dispatches WHERE order_id IN ${idList(ids)} AND state <> 'retry'`);
+  if (others.rows.some((row) => row.state === 'booking')) return 'skipped';
 
   const stop = async (reason: string, message: string): Promise<Outcome> => {
     await askStaffToShip(db, ids, reason, message, now);
     return 'failed';
   };
 
+  if (others.rows.length > 0) {
+    return stop('shared', 'This order shares a parcel with one you are already shipping yourself.');
+  }
+  if (!(await claim(db, ids, now))) return 'skipped';
+
+  /* Read again now that the parcel is ours, in case something changed a moment ago. */
+  const reads = (await Promise.all(ids.map((id) => readOrder(db, id)))).filter((r): r is OrderRead => r !== null);
+  const refund = await refundInProgress(db, ids, now);
+  if (refund === 'recent') {
+    await db.execute(sql`DELETE FROM shop_order_dispatches WHERE order_id IN ${idList(ids)} AND state = 'booking'`);
+    return 'skipped';
+  }
+  if (refund === 'stuck') {
+    return stop('refund', 'A refund on this parcel has not been confirmed for days. Check it before sending anything.');
+  }
   if (reads.some((r) => r.order.status !== 'paid')) {
     return stop('changed', 'Part of this parcel was refunded or cancelled, so check what still has to go.');
   }
@@ -344,18 +436,16 @@ async function bookOne(
   if (reads.some((r) => String(r.order.shippingAddress.countryCode ?? 'NG').toUpperCase() !== 'NG')) {
     return stop('abroad', 'This parcel is going outside Nigeria, which is not booked automatically.');
   }
-  const named = [...new Set(reads.map((r) => r.order.courierProvider).filter((p) => p !== null))];
-  const provider = PROVIDER_IDS.find((id) => id === named[0]);
-  if (named.length > 1) return stop('couriers_differ', 'The orders in this parcel were priced with different couriers.');
+  const priced = reads.filter((r) => r.order.courierProvider !== null);
+  const named = new Set(priced.map((r) => `${r.order.courierProvider}:${r.order.courierCarrier ?? ''}`));
+  const provider = PROVIDER_IDS.find((id) => id === priced[0]?.order.courierProvider);
+  if (named.size > 1) return stop('couriers_differ', 'The orders in this parcel were priced with different couriers.');
   if (!provider) return stop('no_courier', 'The delivery price did not come from a courier, so there is nothing to book.');
   const label = PROVIDER_LABEL[provider];
   if (!deps.providerFor(provider)) return stop('courier_off', `${label} is not connected any more.`);
 
-  if (!(await claim(db, ids, now))) return 'skipped';
-
   let booking = false;
   try {
-    /* Read again now that the order is ours, in case it changed a moment ago. */
     const current = (await listFulfillments(db, orderId)).filter((f) => f.status !== 'cancelled');
     if (current.length !== active.length || current[0]?.revision !== active[0]?.revision) {
       await db.execute(sql`DELETE FROM shop_order_dispatches WHERE order_id IN ${idList(ids)} AND state = 'booking'`);
@@ -380,7 +470,7 @@ async function bookOne(
     if ('refused' in quote) return await stop(quote.refused, refusalWords(quote, label));
     const carrier = reads.find((r) => r.order.courierCarrier !== null)?.order.courierCarrier ?? null;
     const option = quote.options
-      .filter((o) => carrier === null || o.carrier === carrier)
+      .filter((o) => carrier === null || carrierKey(o.carrier) === carrier)
       .sort((a, b) => a.amountMinor - b.amountMinor)[0];
     if (!option) {
       return await stop('carrier_gone', carrier ? `The customer picked ${carrier}, which is not offering this delivery now.` : `${label} gave no price for this parcel.`);
@@ -417,8 +507,20 @@ async function bookOne(
   }
 }
 
+/** Money on its way back that the order does not show yet. Booking waits until it settles. */
+async function refundInProgress(db: Db, orderIds: readonly string[], now: number): Promise<'recent' | 'stuck' | null> {
+  const res = await db.execute(sql`
+    SELECT max(r.created_at) AS at FROM shop_refunds r
+      JOIN shop_payment_intents i ON i.id = r.intent_id
+      JOIN shop_orders o ON o.checkout_id = i.checkout_id
+     WHERE o.id IN ${idList(orderIds)} AND r.status <> 'failed' AND o.status = 'paid'`);
+  const at = res.rows[0]?.at;
+  if (at == null) return null;
+  return Number(at) > now - REFUND_WAIT_MS ? 'recent' : 'stuck';
+}
+
 const mayBeBooked = (label: string): string =>
-  `${label} did not give a clear answer. Check your ${label} account first, because this parcel may already be booked.`;
+  `${label[0]!.toUpperCase()}${label.slice(1)} did not give a clear answer. Check your courier account first, because this parcel may already be booked.`;
 
 function refusalWords(r: Refusal, label: string): string {
   if (r.refused === 'weights_missing') return `No weight is saved for ${r.lines.map((l) => l.title).join(', ')}.`;

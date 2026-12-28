@@ -16,6 +16,8 @@ const TOO_OLD_MS = 14 * 24 * 60 * 60 * 1000;
 
 export interface WaitingParcel {
   orderId: string;
+  /** Every order already in the parcel. */
+  orderIds: string[];
   groupId: string | null;
   /** The parcel already made for it, when there is one. */
   fulfillmentId: string | null;
@@ -37,6 +39,7 @@ async function parcelOf(db: Db, read: OrderRead): Promise<WaitingParcel | null> 
   const left = read.lines.filter((line) => line.qty > line.fulfilledQty);
   const base = {
     orderId: read.order.id,
+    orderIds: [read.order.id],
     provider: read.order.courierProvider,
     carrier: read.order.courierCarrier,
     address: read.order.shippingAddress,
@@ -64,6 +67,7 @@ async function parcelOf(db: Db, read: OrderRead): Promise<WaitingParcel | null> 
   return {
     ...base,
     groupId: only.shipmentGroupId,
+    orderIds: members.map((member) => member.orderId),
     fulfillmentId: only.id,
     lines: members.flatMap((member, i) => linesIn(member.fulfillment, reads[i]!)),
   };

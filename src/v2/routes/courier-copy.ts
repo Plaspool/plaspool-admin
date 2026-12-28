@@ -351,7 +351,7 @@ export const COURIER_COPY = {
     book: 'Book couriers automatically',
     bookHint: 'Paid orders are booked with the courier the customer picked, and your courier wallet is charged. Applies to orders paid from the moment you turn it on. If a booking fails, you get an alert and an email to ship it yourself.',
     wait: 'How long to wait before booking',
-    waitHint: 'Leaves time for changes, or for a second order to join the parcel.',
+    waitHint: 'Leaves time for a second order to join the parcel.',
   },
   dialog: {
     title: (label: string, index: number) => `Book Parcel ${index} with ${label}`,

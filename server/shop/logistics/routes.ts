@@ -12,7 +12,7 @@ import { ADDRESS_MAX_LENGTHS } from '../settings/config';
 import { companyShipFrom, shipFromMissing } from './address';
 import { FEZ_LIVE_URL, GIGL_LIVE_URL, TERMINAL_LIVE_URL, environmentOf, logisticsEnv } from './config';
 import { resolveLogisticsDeps } from './deps';
-import { saidNo, takeOver } from './dispatch';
+import { afterFailedAttempt, handOverWaiting, saidNo, takeOver } from './dispatch';
 import { canQuote, checkoutCouriers } from '../cart/checkout/courier-rates';
 import { DiagnosticsBody, acceptedNames, runDiagnostic } from './diagnostics';
 import { refreshExports } from './exports';
@@ -348,6 +348,9 @@ logisticsRoutes.patch('/admin/logistics/settings', requireAdmin(), async (c) => 
     actorId: currentUser(c).id,
     now: deps.now(),
   });
+  if (current.autoBookFrom !== null && saved.autoBookFrom === null) {
+    await handOverWaiting(db, current.autoBookFrom, deps.now());
+  }
   return c.json(await settingsView(c, saved));
 });
 
@@ -740,12 +743,12 @@ logisticsRoutes.post('/admin/fulfillments/:id/courier/book', auth, async (c) => 
     });
     if (out === null) throw new NotFoundError(id);
     if ('refused' in out) {
-      if (out.refused !== 'already_booked') await taken.release();
+      if (out.refused !== 'already_booked') await afterFailedAttempt(db, id, taken, true, deps.now());
       return refusal(c, out);
     }
     return c.json({ fulfillment: out });
   } catch (err) {
-    if (saidNo(err)) await taken.release();
+    await afterFailedAttempt(db, id, taken, saidNo(err), deps.now());
     return providerFailure(c, err);
   }
 });

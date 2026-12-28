@@ -70,7 +70,7 @@ import {
 import { MAX_SEARCH_LENGTH, readOrderByNumber, searchOrders } from '../admin/orders';
 import { changeOrderItem } from './repo/change-item';
 import { readRestock, restockCancelledOrder } from './repo/restock';
-import { leaveToStaff, orderDelivery } from '../logistics/dispatch';
+import { bookingNow, leaveToStaff, orderDelivery } from '../logistics/dispatch';
 import { boxLinesFor, boxShortAt, listBoxFills, revealedBoxes, saveBoxFill } from '../boxes/fills';
 import { processMysteryBoxes } from '../boxes/auto';
 import { returnBoxItemsToStock } from '../boxes/restock';
@@ -80,6 +80,7 @@ import {
   cancelShipmentGroupMember,
   combineShipping,
   deliverShipmentGroup,
+  listShipmentGroupMembers,
   shipmentGroupSummary,
   shipShipmentGroup,
   unbookedGroupIdForOrder,
@@ -597,6 +598,8 @@ function registerAdminRoutes(
   /** Detach an unbooked group, keeping each member as a standalone pending parcel. */
   routes.delete('/admin/shipment-groups/:groupId', auth, async (c) => {
     const db = currentDb(c);
+    const members = await listShipmentGroupMembers(db, pathParam(c, 'groupId'));
+    if (await bookingNow(db, members.map((m) => m.orderId), deps().now())) return c.json({ error: 'booking_now' }, 409);
     await ungroupShipping(db, pathParam(c, 'groupId'), currentUser(c).id, deps().now());
     return c.json({ ok: true });
   });
@@ -642,6 +645,7 @@ function registerAdminRoutes(
     const db = currentDb(c);
     const body = await readJson(c, ChangeItemBody);
     const read = await requireOrder(db, pathParam(c, 'id'));
+    if (await bookingNow(db, [read.order.id], deps().now())) return c.json({ error: 'booking_now' }, 409);
     const after = await changeOrderItem(
       db,
       read.order.id,
@@ -720,6 +724,7 @@ function registerAdminRoutes(
     const db = currentDb(c);
     const body = await readJson(c, FulfillmentBody);
     const read = await requireOrder(db, pathParam(c, 'id'));
+    if (await bookingNow(db, [read.order.id], deps().now())) return c.json({ error: 'booking_now' }, 409);
     const fulfillment = await createFulfillment(
       db,
       read.order.id,
@@ -754,6 +759,7 @@ function registerAdminRoutes(
     const id = pathParam(c, 'id');
     const existing = await readFulfillment(db, id);
     if (!existing) throw new NotFoundError(id);
+    if (await bookingNow(db, [existing.fulfillment.orderId], deps().now())) return c.json({ error: 'booking_now' }, 409);
 
     const actorId = currentUser(c).id;
     const now = deps().now();
@@ -1030,6 +1036,7 @@ function registerAdminRoutes(
     const db = currentDb(c);
     const body = await readJsonOrEmpty(c, CancelBody);
     const read = await requireOrder(db, pathParam(c, 'id'));
+    if (await bookingNow(db, [read.order.id], deps().now())) return c.json({ error: 'booking_now' }, 409);
 
     /*
      * AN UNPAID ORDER MUST NEVER REACH A REFUND PATH (task-d3, verbatim).

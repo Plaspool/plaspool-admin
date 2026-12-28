@@ -28,8 +28,11 @@ export interface CombinedOption {
   orderId: string;
 }
 
+/** A carrier's name as an option id keeps it. Compare names through this. */
+export const carrierKey = (name: string): string => name.replace(/:/g, ' ').trim().slice(0, 60);
+
 export function courierOptionId(o: CourierOption): string {
-  const carrier = o.carrier?.replace(/:/g, ' ').trim().slice(0, 60);
+  const carrier = o.carrier === null ? '' : carrierKey(o.carrier);
   return `${o.provider}:${o.amountMinor}${carrier ? `:${carrier}` : ''}`;
 }
 

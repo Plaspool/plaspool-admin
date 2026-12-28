@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { courierShippingOptions, DEFAULT_ITEM_GRAMS, ROUND_UP_TO_MINOR } from '../../cart/checkout/courier-rates';
+import { checkoutCouriers, courierShippingOptions, DEFAULT_ITEM_GRAMS, ROUND_UP_TO_MINOR } from '../../cart/checkout/courier-rates';
 import { DEFAULT_SHIPPING_ZONES, zoneFor } from '../../cart/checkout/shipping';
 import { loadShippingZonesForCheckout } from '../../cart/checkout/shipping-zones-repo';
 import type { CatalogPort } from '../../cart/catalog-port';
@@ -41,7 +41,10 @@ export async function deliveryPrice(db: Db, place: string, basket: Basket): Prom
   const area = CAPITAL.test(place) ? null : await areaNamed(db, place);
   const state = (area?.region ?? place).replace(/\s+state$/i, '');
   const region = CAPITAL.test(state) ? 'FCT' : state;
-  const [stored, courier, settings, rules] = await Promise.all([loadShippingZonesForCheckout(db), activeCourier(db), getLogisticsSettings(db).catch(() => null), loadDeliveryRules(db)]);
+  const [stored, main, settings, rules] = await Promise.all([loadShippingZonesForCheckout(db), activeCourier(db), getLogisticsSettings(db).catch(() => null), loadDeliveryRules(db)]);
+  const choices = settings?.courierChoice ? checkoutCouriers(settings) : [];
+  const choosing = choices.length > 0;
+  const courier = choosing ? choices[0]! : settings?.courierChoice ? 'manual' : main;
   const zone = zoneFor(stored.length ? stored : DEFAULT_SHIPPING_ZONES, 'NG', region);
   const where = `${area ? `${area.name}, ` : ''}${region === 'FCT' ? 'Abuja (FCT)' : state}`;
   const byArea = rules.addressMode === 'district';
@@ -54,8 +57,8 @@ export async function deliveryPrice(db: Db, place: string, basket: Basket): Prom
   const fixed = zone.options.map((o) => ({ label: o.label, amount: naira(byArea && area?.rateMinor != null ? area.rateMinor : o.amountMinor) }));
   const fixedWords = fixed.length === 1 ? fixed[0]!.amount : fixed.map((o) => `${o.label} ${o.amount}`).join(', ') || 'Not set';
 
-  const name = PROVIDER_LABEL[courier];
-  const charges = courier !== 'manual' && QUOTE_IS_CHARGED[courier];
+  const name = choosing ? 'your couriers' : PROVIDER_LABEL[courier];
+  const charges = choosing ? choices.some((id) => QUOTE_IS_CHARGED[id]) : courier !== 'manual' && QUOTE_IS_CHARGED[courier];
   const asked = refused || courier === 'manual' || charges
     ? null
     : await courierShippingOptions(db, {
@@ -67,30 +70,34 @@ export async function deliveryPrice(db: Db, place: string, basket: Basket): Prom
           quote: async () => ({ title: basket.title, sku: 'loopy', price: { amount: 100_000, currency: SHOP_CURRENCY }, shippingWeightGrams: basket.grams }),
         } as unknown as CatalogPort,
       });
-  const live = asked?.kind === 'quoted' ? naira(asked.options[0]!.amount.amount) : null;
+  const live = asked?.kind === 'quoted' ? asked.options.map((o) => (choosing ? `${o.label} ${naira(o.amount.amount)}` : naira(o.amount.amount))).join(', ') : null;
   const pays = refused ? 'Not delivered here' : asked?.kind === 'refused' ? 'The courier will not take it' : courier === 'manual' ? fixedWords : (live ?? (charges ? 'Not checked' : fixedWords));
 
   const how = [
     refused && 'The shop is set not to deliver here, so checkout refuses the address.',
     courier === 'manual'
       ? `No courier is switched on, so checkout charges the fixed price for the ${zone.label} zone, whatever the order weighs.`
+      : choosing
+      ? `Customers choose their courier at checkout. Each of ${choices.map((id) => PROVIDER_LABEL[id]).join(', ')} is asked for a price by where it goes and the weight, rounded up to the next ${naira(ROUND_UP_TO_MINOR)}.`
       : `${name} is switched on, so checkout asks ${name} for the price by the state it goes to and the weight, then rounds it up to the next ${naira(ROUND_UP_TO_MINOR)}.`,
     courier !== 'manual' && `The weight is all the items added up${packagingKg ? ` plus ${kilos(packagingKg * 1000)} of packaging` : ', without the packaging'}. An item with no weight saved counts as ${kilos(DEFAULT_ITEM_GRAMS)}.`,
-    courier !== 'manual' && `If ${name} gives no price in time, checkout charges the fixed price instead.`,
-    charges && `${name} charges the shop for every price check, so it was not asked just now. Unless checkout prices were switched on for it, customers pay the fixed price.`,
-    courier !== 'manual' && !charges && !refused && asked === null && `${name} gave no price just now, so a customer checking out now would pay the fixed price.`,
+    courier !== 'manual' && `If ${name} ${choosing ? 'give' : 'gives'} no price in time, checkout charges the fixed price instead.`,
+    charges && `${choosing ? 'One of your couriers' : name} charges the shop for every price check, so it was not asked just now. Unless checkout prices were switched on for it, customers pay the fixed price.`,
+    courier !== 'manual' && !charges && !refused && asked === null && `${choosing ? 'Your couriers' : name} gave no price just now, so a customer checking out now would pay the fixed price.`,
     byArea
       ? area?.rateMinor != null && `${area.name} has its own fixed price, which is used in place of the zone's.`
       : 'Checkout asks for the state and not the area, so every part of a state costs the same and prices set under Delivery areas are not used.',
     zone.taxRateBps > 0 && `${zone.taxLabel} of ${zone.taxRateBps / 100}% is added to the items${zone.shippingTaxable ? ' and to delivery' : ', not to delivery'}.`,
+    settings?.combineShipping && 'If the customer has an earlier paid order to the same address that has not left yet, this can go in the same parcel and they pay only what the bigger parcel costs extra.',
+    settings?.autoBookFrom != null && 'Paid orders are booked with the courier automatically.',
   ].filter((line): line is string => Boolean(line));
 
   const what = `${basket.qty} x ${basket.title}${basket.grams === null ? ' (no weight saved)' : `, ${kilos(basket.grams)} each`}`;
   const rows = [
     { label: 'A customer pays now', value: pays, total: true },
-    { label: 'Priced by', value: courier === 'manual' ? 'Your fixed prices' : name },
+    { label: 'Priced by', value: courier === 'manual' ? 'Your fixed prices' : choosing ? 'The courier the customer picks' : name },
     { label: 'Order used', value: what },
-    ...(courier === 'manual' ? [] : [{ label: 'Weight sent to the courier', value: billed }, { label: `If ${name} gives no price`, value: fixedWords }]),
+    ...(courier === 'manual' ? [] : [{ label: 'Weight sent to the courier', value: billed }, { label: `If ${name} ${choosing ? 'give' : 'gives'} no price`, value: fixedWords }]),
   ];
   return {
     data: { deliveryTo: where, zone: zone.label, figures: rows, howItIsWorkedOut: how },
