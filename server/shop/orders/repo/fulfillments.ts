@@ -61,7 +61,7 @@ export type FulfillmentStatus = 'pending' | 'shipped' | 'delivered' | 'cancelled
  * `logistics/service.ts` asserts `SameUnion<CourierProvider, ProviderId>`, so
  * adding a courier on one side and not the other stops the build.
  */
-export type CourierProvider = 'fez' | 'terminal' | 'travella';
+export type CourierProvider = 'fez' | 'terminal' | 'travella' | 'gigl';
 
 /** Our normalised reading of the courier's last raw status (migration 0980). */
 export type CourierState =

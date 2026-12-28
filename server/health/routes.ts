@@ -127,6 +127,7 @@ const OPTIONAL = new Set([
 
      Moving it out of here is the go-live decision, not a detail. */
   'travella',
+  'gigl',
 ]);
 
 interface Ctx {
@@ -635,6 +636,7 @@ const SECRET_NAMES: Record<string, readonly string[]> = {
   fez: ['FEZ_USER_ID', 'FEZ_PASSWORD', 'FEZ_SECRET_KEY'],
   terminal: ['TERMINAL_SECRET_KEY'],
   travella: ['TRAVELLA_API_KEY', 'TRAVELLA_WEBHOOK_SECRET'],
+  gigl: ['GIGL_EMAIL', 'GIGL_PASSWORD'],
   mail: ['RESEND_API_KEY', 'MAIL_FROM'],
   clerk: ['CLERK_SECRET_KEY'],
   r2: ['R2_ACCOUNT_ID', 'R2_BUCKET', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'],
@@ -676,6 +678,7 @@ async function build(c: Ctx, deps: HealthDeps): Promise<ServiceReport[]> {
        any other way — its base URL is the same in both modes and the key carries no
        prefix. */
     ['travella', () => checkCourier('travella', 'Travella', 'GET /wallet', 'TRAVELLA_API_KEY is not set', deps.providers)],
+    ['gigl', () => checkCourier('gigl', 'GIG Logistics', 'GET /companyDetails/get', 'GIGL_EMAIL and GIGL_PASSWORD are not both set', deps.providers)],
     ['mail', checkMail],
     ['clerk', checkClerk],
     ['r2', (x) => checkR2(x, deps)],

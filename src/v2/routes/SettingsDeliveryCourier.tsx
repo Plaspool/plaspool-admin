@@ -68,7 +68,7 @@ const D = C.diagnostics;
  * two-name assumption — the `Record` type on `providers` is what makes a missing
  * courier a compile error instead of a card that never appears.
  */
-const PROVIDERS: CourierProviderId[] = ['manual', 'fez', 'terminal', 'travella'];
+const PROVIDERS: CourierProviderId[] = ['manual', 'fez', 'terminal', 'travella', 'gigl'];
 
 /** The same list minus the choice that involves no courier — every card that has
  *  a status, a webhook row, and a set of environment variables. */
