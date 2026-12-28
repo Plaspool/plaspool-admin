@@ -9,6 +9,7 @@ import { runCartMaintenance } from '../events/consumer';
 import { computeTotals } from '../totals/compute';
 import { unknownZoneTaxRate } from '../checkout/shipping';
 import { getAddress, makeEditable } from '../checkout/repo';
+import { heldReservations } from '../reservations/repo';
 import { evaluateCartAddOns } from '../checkout/add-ons';
 import { cartCookie, clearCartCookie, setCartCookie } from '../identity/cookies';
 import { currentCustomer, shopClientIp, shopDb, shopLimit } from '../shop-env';
@@ -100,6 +101,7 @@ export function cartRoutes(deps: ShopCartDeps): Hono<ShopEnv> {
     const prior =
       (await listLines(db, cart.id)).find((line) => line.variantId === body.variantId)?.qty ?? 0;
     const cap = await capWrite(db, deps, {
+      cartId: cart.id,
       variantId: body.variantId,
       requested: prior + body.qty,
       floor: prior,
@@ -130,7 +132,12 @@ export function cartRoutes(deps: ShopCartDeps): Hono<ShopEnv> {
     const target = (await listLines(db, cart.id)).find((line) => line.id === lineId);
     /* An unknown line id is `setLineQty`'s answer to give, not this route's. */
     const cap = target
-      ? await capWrite(db, deps, { variantId: target.variantId, requested: body.qty, floor: 1 })
+      ? await capWrite(db, deps, {
+          cartId: cart.id,
+          variantId: target.variantId,
+          requested: body.qty,
+          floor: 1,
+        })
       : { applied: body.qty, change: null };
     const changes = cap.change ? [cap.change] : [];
     if (target && cap.applied === target.qty) {
@@ -187,6 +194,16 @@ async function limitWrites(c: Context<ShopEnv>, cartId: string): Promise<void> {
   await shopLimit(c, `shop-cart-write:${cartId}`, CART_WRITE_LIMIT, CART_WRITE_WINDOW_MS);
 }
 
+/** Stock this cart's own checkout is holding. The catalogue counts it as gone,
+ * but it is this shopper's to buy. */
+async function ownHolds(db: Db, cartId: string): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  for (const held of await heldReservations(db, cartId)) {
+    out.set(held.variantId, (out.get(held.variantId) ?? 0) + held.qty);
+  }
+  return out;
+}
+
 /**
  * The largest quantity of a variant this basket may hold, and the report that
  * says it is fewer than the shopper asked for.
@@ -211,7 +228,7 @@ async function limitWrites(c: Context<ShopEnv>, cartId: string): Promise<void> {
 async function capWrite(
   db: Db,
   deps: ShopCartDeps,
-  a: { variantId: string; requested: number; floor: number },
+  a: { cartId: string; variantId: string; requested: number; floor: number },
 ): Promise<{ applied: number; change: MergeChange | null }> {
   const quote = await deps.catalog.quote(db, a.variantId);
   // A variant that cannot be quoted is rendered "no longer available" rather
@@ -219,7 +236,8 @@ async function capWrite(
   // take the quantity the shopper asked for.
   if (!quote || quote.backorderable) return { applied: a.requested, change: null };
 
-  const available = Math.max(0, quote.available);
+  const own = await ownHolds(db, a.cartId);
+  const available = Math.max(0, quote.available + (own.get(a.variantId) ?? 0));
   const applied = Math.max(a.floor, Math.min(a.requested, available));
   if (applied >= a.requested) return { applied: a.requested, change: null };
   return {
@@ -450,7 +468,10 @@ async function view(
     }
   }
 
-  const lines = await listLines(db, current.id);
+  const [lines, own] = await Promise.all([
+    listLines(db, current.id),
+    ownHolds(db, current.id),
+  ]);
   const quoted = await Promise.all(
     lines.map(async (line) => ({ line, quote: await deps.catalog.quote(db, line.variantId) })),
   );
@@ -528,7 +549,8 @@ async function view(
       title: quote?.title ?? null,
       optionValues: quote?.optionValues ?? null,
       unit: quote?.price ?? null,
-      inStock: quote ? quote.available : 0,
+      inStock: quote ? quote.available + (own.get(line.variantId) ?? 0) : 0,
+      backorderable: quote?.backorderable ?? false,
     })),
     /*
      * `null` rather than a partial total whenever ANY line cannot be priced. A

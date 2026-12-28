@@ -8,6 +8,7 @@ import type {
 } from '../../../shared/commerce/catalog-port';
 import { commitHold, releaseHold, reserve } from './inventory';
 import { resolveTiersFor } from './bulk-tiers';
+import { boxAvailable, boxCapacitySql } from '../boxes/capacity';
 
 /**
  * The real `CatalogPort` (contract §5). Consumed by Cart, and by Payments for
@@ -51,7 +52,8 @@ async function quote(db: Db, variantId: string): Promise<VariantQuote | null> {
            coalesce(p.tags, '{}'::text[]) AS tags,
            pr.amount, pr.currency,
            i.on_hand - i.reserved AS available,
-           i.backorderable
+           i.backorderable,
+           ${boxCapacitySql(sql`v.id`)} AS can_fill
       FROM shop_variants v
       JOIN shop_products p ON p.id = v.product_id
       JOIN shop_prices pr ON pr.variant_id = v.id AND pr.effective_to IS NULL
@@ -63,6 +65,9 @@ async function quote(db: Db, variantId: string): Promise<VariantQuote | null> {
 
   const row = res.rows[0];
   if (!row) return null;
+
+  const backorderable = row.backorderable === true;
+  const canFill = row.can_fill == null ? null : Number(row.can_fill);
 
   return {
     variantId: String(row.id),
@@ -98,8 +103,9 @@ async function quote(db: Db, variantId: string): Promise<VariantQuote | null> {
      * be taken, which is why `reserve` re-checks in its own predicate rather
      * than trusting whatever this returned.
      */
-    available: Number(row.available),
-    backorderable: row.backorderable === true,
+    available: boxAvailable(Number(row.available), backorderable, canFill) ?? 0,
+    // `reserve` always holds a mystery box to what can be filled.
+    backorderable: backorderable && canFill === null,
     /*
      * The ladder rides the quote so Cart never imports Catalog (contract §5).
      * A SECOND QUERY AND NOT A JOIN: joining the tiers onto the row above would
