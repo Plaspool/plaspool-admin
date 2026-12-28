@@ -109,7 +109,7 @@ export async function combinedDelivery(
 
     const both = [...waiting.lines, ...a.lines];
     const [before, after, alone] = await Promise.all(
-      [waiting.lines, both, a.lines].map((lines) => askCourier(db, settings, provider, { ...a, lines })),
+      [waiting.lines, both, a.lines].map((lines) => askCourier(db, settings, provider, { ...a, lines }, true)),
     );
     const priceOf = (answer: typeof before): CourierPrice | null =>
       !Array.isArray(answer)

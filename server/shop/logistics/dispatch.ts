@@ -22,6 +22,7 @@ const LOST_AFTER_MS = 15 * 60_000;
 const HOLD_FOR_CHECKOUT_MS = 30 * 60_000;
 const BOX_WAIT_MS = 48 * 60 * 60_000;
 const REFUND_WAIT_MS = 3 * 24 * 60 * 60_000;
+const SWITCHED_OFF = 'Automatic booking was turned off before this order was booked.';
 const MAX_TRIES = 3;
 const BOOKINGS_PER_RUN = 5;
 const RUN_BUDGET_MS = 20_000;
@@ -67,7 +68,7 @@ export async function bookingNow(db: Db, orderIds: readonly string[], now: numbe
 export async function handOverWaiting(db: Db, from: number, now: number): Promise<void> {
   await db.execute(sql`
     INSERT INTO shop_order_dispatches (order_id, state, reason, message, updated_at)
-    SELECT o.id, 'failed', 'switched_off', 'Automatic booking was turned off before this order was booked.', ${now}
+    SELECT o.id, 'failed', 'switched_off', ${SWITCHED_OFF}, ${now}
       FROM shop_orders o
      WHERE o.source = 'online' AND o.status IN ('paid', 'partially_refunded') AND o.paid_at >= ${from}
        AND NOT EXISTS (SELECT 1 FROM shop_fulfillments f
@@ -102,6 +103,20 @@ async function claim(db: Db, orderIds: readonly string[], now: number): Promise<
   return res.rows.length === orderIds.length;
 }
 
+/** Gives a claimed parcel back to the queue, or to the team if automatic booking was switched off meanwhile. */
+async function putBack(db: Db, orderIds: readonly string[], tried: boolean, now: number): Promise<void> {
+  const settings = await getLogisticsSettings(db).catch(() => null);
+  if (settings && settings.autoBookFrom === null) {
+    await askStaffToShip(db, orderIds, 'switched_off', SWITCHED_OFF, now);
+  } else if (tried) {
+    await setState(db, orderIds, 'retry', now);
+  } else {
+    await db.execute(sql`
+      UPDATE shop_order_dispatches SET state = 'retry', updated_at = ${now}
+       WHERE order_id IN ${idList(orderIds)} AND state = 'booking'`);
+  }
+}
+
 async function ordersInParcel(db: Db, fulfillmentId: string): Promise<string[]> {
   const read = await readFulfillment(db, fulfillmentId);
   if (!read) return [];
@@ -111,37 +126,56 @@ async function ordersInParcel(db: Db, fulfillmentId: string): Promise<string[]> 
 }
 
 /**
- * Staff are booking this parcel themselves. `null` means the automatic booking
- * is on it right now. `release` puts things back when the courier says no.
+ * Staff are booking this parcel themselves. It is locked the same way the job
+ * locks it, so nobody else can book it meanwhile. `null` means it is locked
+ * already. `release` puts back exactly what was there.
  */
 export async function takeOver(
   db: Db,
   fulfillmentId: string,
   now: number,
-): Promise<{ release: () => Promise<void> } | null> {
+): Promise<{ release: () => Promise<void>; done: () => Promise<void> } | null> {
   const ids = await ordersInParcel(db, fulfillmentId);
-  if (ids.length === 0) return { release: async () => {} };
-  const before = await db.execute(sql`
-    SELECT order_id, state FROM shop_order_dispatches WHERE order_id IN ${idList(ids)}`);
+  if (ids.length === 0) return { release: async () => {}, done: async () => {} };
+  const locked = sql`d.state = 'booking' AND d.updated_at >= ${now - LOST_AFTER_MS}`;
   const res = await db.execute(sql`
-    INSERT INTO shop_order_dispatches (order_id, state, updated_at)
-    SELECT x, 'handled', ${now} FROM ${idList(ids)} AS t(x) ORDER BY x
-    ON CONFLICT (order_id) DO UPDATE SET state = 'handled', updated_at = EXCLUDED.updated_at
-      WHERE shop_order_dispatches.state <> 'booking' OR shop_order_dispatches.updated_at < ${now - LOST_AFTER_MS}
-    RETURNING order_id`);
-  if (res.rows.length < ids.length) return null;
+    WITH before AS (
+      SELECT d.order_id, d.state, d.reason, d.message, d.updated_at FROM shop_order_dispatches d WHERE d.order_id IN ${idList(ids)}
+    ), taken AS (
+      INSERT INTO shop_order_dispatches (order_id, state, updated_at)
+      SELECT x, 'booking', ${now} FROM ${idList(ids)} AS t(x)
+       WHERE NOT EXISTS (SELECT 1 FROM shop_order_dispatches d WHERE d.order_id IN ${idList(ids)} AND ${locked})
+       ORDER BY x
+      ON CONFLICT (order_id) DO UPDATE SET state = 'booking', updated_at = EXCLUDED.updated_at
+        WHERE shop_order_dispatches.state <> 'booking' OR shop_order_dispatches.updated_at < ${now - LOST_AFTER_MS}
+      RETURNING order_id
+    )
+    SELECT taken.order_id, before.state, before.reason, before.message, before.updated_at
+      FROM taken LEFT JOIN before ON before.order_id = taken.order_id`);
+  const release = async () => {
+    for (const row of res.rows) {
+      const mine = sql`order_id = ${String(row.order_id)} AND state = 'booking' AND updated_at = ${now}`;
+      await db.execute(row.state == null
+        ? sql`DELETE FROM shop_order_dispatches WHERE ${mine}`
+        : row.state === 'booking'
+          ? sql`UPDATE shop_order_dispatches SET updated_at = ${toEpochMs(row.updated_at)} WHERE ${mine}`
+          : sql`
+              UPDATE shop_order_dispatches
+                 SET state = ${String(row.state)}, reason = ${row.reason ?? null}::text,
+                     message = ${row.message ?? null}::text, updated_at = ${toEpochMs(row.updated_at)}
+               WHERE ${mine}`);
+    }
+  };
+  if (res.rows.length < ids.length) {
+    await release();
+    return null;
+  }
   return {
-    release: async () => {
-      const was = new Map(before.rows.map((row) => [String(row.order_id), String(row.state)]));
-      const fresh = ids.filter((id) => !was.has(id));
-      const back = ids.filter((id) => ['failed', 'retry'].includes(was.get(id) ?? ''));
+    release,
+    done: async () => {
       await db.execute(sql`
-        DELETE FROM shop_order_dispatches WHERE order_id IN ${idList(fresh)} AND state = 'handled' AND updated_at = ${now}`);
-      for (const id of back) {
-        await db.execute(sql`
-          UPDATE shop_order_dispatches SET state = ${was.get(id)!}
-           WHERE order_id = ${id} AND state = 'handled' AND updated_at = ${now}`);
-      }
+        UPDATE shop_order_dispatches SET state = 'handled', reason = NULL, message = NULL
+         WHERE order_id IN ${idList(ids)} AND state = 'booking' AND updated_at = ${now}`);
     },
   };
 }
@@ -319,6 +353,15 @@ async function reportEndedBookings(db: Db, now: number, summary: DispatchSummary
       JOIN shop_orders o ON o.id = d.order_id AND o.status IN ('paid', 'partially_refunded', 'fulfilled')
       JOIN shop_fulfillments f ON f.order_id = d.order_id AND f.status IN ('pending', 'shipped')
      WHERE d.state = 'booked' AND f.courier_state IN ('cancelled', 'failed', 'returned') LIMIT 20`);
+  const gone = await db.execute(sql`
+    SELECT d.order_id FROM shop_order_dispatches d
+      JOIN shop_orders o ON o.id = d.order_id AND o.status IN ('paid', 'partially_refunded')
+     WHERE d.state = 'booked'
+       AND NOT EXISTS (SELECT 1 FROM shop_fulfillments f WHERE f.order_id = d.order_id AND f.status <> 'cancelled') LIMIT 20`);
+  for (const row of gone.rows) {
+    summary.failed += 1;
+    await askStaffToShip(db, [String(row.order_id)], 'parcel_cancelled', 'The parcel for this order was cancelled after it was booked.', now);
+  }
   const seen = new Set<string>();
   for (const row of res.rows) {
     if (seen.has(String(row.order_id))) continue;
@@ -407,7 +450,7 @@ async function bookOne(
   if (await beingJoined(db, ids, now)) return 'skipped';
 
   const others = await db.execute(sql`
-    SELECT state FROM shop_order_dispatches WHERE order_id IN ${idList(ids)} AND state <> 'retry'`);
+    SELECT order_id, state, reason, message FROM shop_order_dispatches WHERE order_id IN ${idList(ids)} AND state <> 'retry'`);
   if (others.rows.some((row) => row.state === 'booking')) return 'skipped';
 
   const stop = async (reason: string, message: string): Promise<Outcome> => {
@@ -416,7 +459,17 @@ async function bookOne(
   };
 
   if (others.rows.length > 0) {
-    return stop('shared', 'This order shares a parcel with one you are already shipping yourself.');
+    /* The others keep what they already say. A warning that the parcel may be booked covers this order too. */
+    const warned = others.rows.find((row) => row.state === 'failed' && row.reason === 'unknown');
+    const settled = new Set(others.rows.map((row) => String(row.order_id)));
+    await askStaffToShip(
+      db,
+      ids.filter((id) => !settled.has(id)),
+      warned ? 'unknown' : 'shared',
+      warned ? String(warned.message) : 'This order shares a parcel that is not booked automatically. Ship them together.',
+      now,
+    );
+    return 'failed';
   }
   if (!(await claim(db, ids, now))) return 'skipped';
 
@@ -424,7 +477,7 @@ async function bookOne(
   const reads = (await Promise.all(ids.map((id) => readOrder(db, id)))).filter((r): r is OrderRead => r !== null);
   const refund = await refundInProgress(db, ids, now);
   if (refund === 'recent') {
-    await db.execute(sql`DELETE FROM shop_order_dispatches WHERE order_id IN ${idList(ids)} AND state = 'booking'`);
+    await putBack(db, ids, false, now);
     return 'skipped';
   }
   if (refund === 'stuck') {
@@ -454,7 +507,7 @@ async function bookOne(
   try {
     const current = (await listFulfillments(db, orderId)).filter((f) => f.status !== 'cancelled');
     if (current.length !== active.length || current[0]?.revision !== active[0]?.revision) {
-      await db.execute(sql`DELETE FROM shop_order_dispatches WHERE order_id IN ${idList(ids)} AND state = 'booking'`);
+      await putBack(db, ids, false, now);
       return 'skipped';
     }
     const parcel = current[0] ?? (await createFulfillment(
@@ -508,7 +561,7 @@ async function bookOne(
     console.error('[dispatch] could not prepare a booking', err instanceof Error ? err.message : err);
     const tries = await db.execute(sql`SELECT max(attempts) AS n FROM shop_order_dispatches WHERE order_id IN ${idList(ids)}`);
     if (Number(tries.rows[0]?.n ?? 0) + 1 >= MAX_TRIES) return stop('unreachable', `${label} did not answer after ${MAX_TRIES} tries.`);
-    await setState(db, ids, 'retry', now);
+    await putBack(db, ids, true, now);
     return 'retry';
   }
 }

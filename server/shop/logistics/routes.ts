@@ -743,9 +743,10 @@ logisticsRoutes.post('/admin/fulfillments/:id/courier/book', auth, async (c) => 
     });
     if (out === null) throw new NotFoundError(id);
     if ('refused' in out) {
-      if (out.refused !== 'already_booked') await afterFailedAttempt(db, id, taken, true, deps.now());
+      await taken.release();
       return refusal(c, out);
     }
+    await taken.done();
     return c.json({ fulfillment: out });
   } catch (err) {
     await afterFailedAttempt(db, id, taken, saidNo(err), deps.now());

@@ -237,6 +237,7 @@ export async function askCourier(
   settings: LogisticsSettings,
   provider: ProviderId,
   a: RateRequest,
+  fresh = false,
 ): Promise<Answer> {
   const adapter = resolveLogisticsDeps().providerFor(provider);
   if (!adapter) return null;
@@ -257,7 +258,7 @@ export async function askCourier(
     const key = `${provider}:${region.toLowerCase()}${street}:${kg}`;
     const now = Date.now();
     const hit = cache.get(key);
-    if (hit && now - hit.at < CACHE_TTL_MS) return hit.prices;
+    if (!fresh && hit && now - hit.at < CACHE_TTL_MS) return hit.prices;
 
     /* A LINE THE CATALOGUE CANNOT WEIGH IS SENT AS 1 KG, not dropped and not
        zero: a parcel priced light is a parcel the shop pays the difference on. */
