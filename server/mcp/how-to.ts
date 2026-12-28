@@ -110,7 +110,7 @@ export const HOW_TO = {
     path: '/settings/prints',
     domain: 'orders',
     steps: [
-      look('Show or hide the page', 'Hidden puts a contact form in its place. Paused stops new requests.', 'section', '3D printing page'),
+      look('Show or hide the page', 'Hidden takes it off the shop completely. Paused stops new requests.', 'section', '3D printing page'),
       look('Choose your materials', 'Switch off what you do not have.', 'section', 'Materials'),
       look('Choose your colours', 'Switch off what you do not have.', 'section', 'Colours'),
       save,

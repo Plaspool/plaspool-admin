@@ -47,9 +47,11 @@ function later(c: Context<AppEnv>, work: Promise<unknown>): void {
 
 async function publicSettings(c: Context<AppEnv>) {
   const s = await getPrintSettings(currentDb(c));
+  /* The upload limits stay, because customers with a request already sent can still add their file. */
+  if (s.page === 'hidden') return { launched: false, enabled: false, maxFileMb: s.maxFileMb, fileTypes: PRINT_FILE_TYPES };
   const materials = s.materials.filter((m) => m.on);
   return {
-    launched: s.page !== 'hidden',
+    launched: true,
     enabled: s.page === 'open',
     materials: materials.map((m) => m.name),
     notSure: s.notSure,
@@ -198,7 +200,9 @@ export function createPrintCustomerRoutes(mailer: Mailer): Hono<AppEnv> {
 
   routes.get(path, async (c) => {
     const db = currentDb(c);
-    const prints = await listPrints(db, { customerId: await customerId(c) });
+    const id = await customerId(c);
+    if ((await getPrintSettings(db)).page === 'hidden') return c.json({ prints: [] });
+    const prints = await listPrints(db, { customerId: id });
     await claimLinks(db, prints);
     return c.json({ prints: prints.map((p) => ({ ...customerPrint(p), link: p.link })) });
   });
