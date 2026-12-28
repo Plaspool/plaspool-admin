@@ -16,7 +16,7 @@ type Colour = PrintSettings['colours'][number];
 type Draft = Omit<PrintSettings, 'maxFileMb' | 'maxSize' | 'revision'> & { maxFileMb: string; maxSize: string[] };
 
 const PAGE_HINT: Record<PrintSettings['page'], string> = {
-  hidden: 'Not launched. Customers see a contact form instead.',
+  hidden: 'Off the shop completely: no page and no links. Jobs in the queue carry on.',
   open: 'Customers can see the page and ask for a print.',
   paused: 'Customers can see the page, but can’t send new requests. Jobs in the queue carry on.',
 };

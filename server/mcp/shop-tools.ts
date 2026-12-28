@@ -94,7 +94,7 @@ function discountsView(totals: Json, promotions: PromotionOffer[] | undefined) {
 
 export function registerShopTools(
   server: McpServer,
-  a: { db: Db; call: Call; customer: Customer; apiOrigin: string },
+  a: { db: Db; call: Call; customer: Customer; apiOrigin: string; prints: boolean },
 ): void {
   const { db, call, customer } = a;
   registerProductCard(server);
@@ -316,6 +316,8 @@ export function registerShopTools(
       return { ...detail, ...timeline, url: `${storefrontOrigin()}/account/orders/${encodeURIComponent(orderNumber)}` };
     },
   });
+
+  if (!a.prints) return;
 
   const uploadHelp = async (link: string) => ({
     uploadPage: printLink(link),

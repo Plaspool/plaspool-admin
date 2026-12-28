@@ -186,7 +186,7 @@ export const NOT_SURE = 'Not sure';
 const Size = z.number().min(10).max(3000);
 export const PrintOptions = z
   .object({
-    /** Hidden shows a contact form in the page's place. Paused shows the page but takes no new requests. */
+    /** Hidden takes every trace of 3D printing off the shop. Paused shows the page but takes no new requests. */
     page: z.enum(['hidden', 'open', 'paused']),
     materials: z
       .array(

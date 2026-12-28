@@ -529,7 +529,8 @@ export async function revalidateChangedSince(db: Db, since: number, now: number)
            EXISTS (SELECT 1 FROM marketing_banners
                     WHERE updated_at >= ${since}
                        OR starts_at BETWEEN ${since} AND ${now}
-                       OR ends_at BETWEEN ${since} AND ${now}) AS marketing`);
+                       OR ends_at BETWEEN ${since} AND ${now})
+        OR EXISTS (SELECT 1 FROM shop_print_settings WHERE updated_at >= ${since}) AS marketing`);
   const row = res.rows[0] ?? {};
   revalidateStockSince(db, since);
   if (row.catalog) revalidateCatalog();
