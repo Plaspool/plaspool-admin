@@ -20,8 +20,8 @@ const routes = new Set(
 const tools = new Set<string>();
 const recorder = { registerTool: (name: string) => tools.add(name), registerResource: () => undefined } as unknown as McpServer;
 registerAdminTools(recorder, { user: {} } as Parameters<typeof registerAdminTools>[1]);
-registerAccountTools(recorder, { customer: {} } as Parameters<typeof registerAccountTools>[1]);
-registerShopTools(recorder, { customer: {} } as Parameters<typeof registerShopTools>[1]);
+registerAccountTools(recorder, { customer: {}, prints: true } as Parameters<typeof registerAccountTools>[1]);
+registerShopTools(recorder, { customer: {}, prints: true } as Parameters<typeof registerShopTools>[1]);
 const known = new Set([
   ...tools,
   ...Object.keys(RESOURCES).map((name) => `read_store:${name}`),
