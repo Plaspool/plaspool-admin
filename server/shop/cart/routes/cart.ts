@@ -9,7 +9,7 @@ import { runCartMaintenance } from '../events/consumer';
 import { computeTotals } from '../totals/compute';
 import { unknownZoneTaxRate } from '../checkout/shipping';
 import { getAddress, makeEditable } from '../checkout/repo';
-import { heldReservations } from '../reservations/repo';
+import { heldReservations, releaseReservation } from '../reservations/repo';
 import { evaluateCartAddOns } from '../checkout/add-ons';
 import { cartCookie, clearCartCookie, setCartCookie } from '../identity/cookies';
 import { currentCustomer, shopClientIp, shopDb, shopLimit } from '../shop-env';
@@ -179,6 +179,8 @@ export function cartRoutes(deps: ShopCartDeps): Hono<ShopEnv> {
       lineId,
       baseRevision: base,
     });
+    // An unreleased hold still expires by itself, so it never fails the removal.
+    await freeRemovedItems(db, deps, cart.id).catch(() => undefined);
     return c.json(await view(c, db, deps, after));
   });
 
@@ -192,6 +194,16 @@ async function limitWrites(c: Context<ShopEnv>, cartId: string): Promise<void> {
   // shoppers, and a per-IP limit would make the shop look broken at exactly the
   // moment it is busiest.
   await shopLimit(c, `shop-cart-write:${cartId}`, CART_WRITE_LIMIT, CART_WRITE_WINDOW_MS);
+}
+
+/** Give back stock held for items that are no longer in the cart. */
+async function freeRemovedItems(db: Db, deps: ShopCartDeps, cartId: string): Promise<void> {
+  const held = await heldReservations(db, cartId);
+  if (held.length === 0) return;
+  const kept = new Set((await listLines(db, cartId)).map((line) => line.variantId));
+  for (const hold of held) {
+    if (!kept.has(hold.variantId)) await releaseReservation(db, deps.catalog, hold.id);
+  }
 }
 
 /** Stock this cart's own checkout is holding. The catalogue counts it as gone,
