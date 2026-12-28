@@ -236,6 +236,7 @@ export const COVERED: Record<string, string[]> = {
   courier: [
     'POST /shop/admin/fulfillments/:id/courier/book',
     'POST /shop/admin/fulfillments/:id/courier/cancel',
+    'POST /shop/admin/orders/:id/ship-by-hand',
     'POST /shop/admin/fulfillments/:id/courier/quote',
     'POST /shop/admin/fulfillments/:id/courier/refresh',
   ],

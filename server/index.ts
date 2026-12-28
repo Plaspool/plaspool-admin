@@ -35,6 +35,7 @@ import { createReviewPublicRoutes } from './shop/reviews/public';
 import { createDeliveryConfigRoutes } from './shop/settings/public';
 import { createPaymentRoutes, createWebhookRoutes } from './shop/payments/routes';
 import { createLogisticsWebhookRoutes } from './shop/logistics/webhooks';
+import { runDispatch } from './shop/logistics/dispatch';
 import { syncCourierStatuses } from './shop/logistics/sync';
 import { refreshFeedRates } from './shop/currency/feed';
 import { resolveLogisticsDeps } from './shop/logistics/deps';
@@ -409,6 +410,7 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
      * only when a switched-on currency's daily rate is twelve hours old.
      */
     refreshRates: (db, now) => refreshFeedRates(db, { now }),
+    dispatchParcels: (db, now) => runDispatch(db, resolveLogisticsDeps(), now),
   });
 
   /*

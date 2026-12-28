@@ -1,3 +1,4 @@
+import { parseCombinedOption, parseCourierOption } from '../../logistics/option-id';
 import { sql, type SQL } from 'drizzle-orm';
 import { toEpochMs, toEpochMsOrNull, uniqueViolation } from '../../../db/client';
 import type { Db } from '../../../db/client';
@@ -133,6 +134,14 @@ export interface Order {
    * order's and `breakdown` null.
    */
   charge: OrderCharge | null;
+  /** The courier the delivery price came from, and the company it carries through when there is one. */
+  courierProvider: string | null;
+  courierCarrier: string | null;
+  /** What that courier wanted for the whole parcel at checkout. */
+  courierQuoteMinor: number | null;
+  /** The earlier order this one was priced to travel with. */
+  combineWithOrderId: string | null;
+  combineSavedMinor: number;
 }
 
 /** `Order.charge`. `amount` is in minor units OF `currency`, per its exponent. */
@@ -233,6 +242,11 @@ const ORDER_COLUMNS = [
   'charge_currency',
   'charge_amount_minor',
   'charge',
+  'courier_provider',
+  'courier_carrier',
+  'courier_quote_minor',
+  'combine_with_order_id',
+  'combine_saved_minor',
 ];
 
 const orderColumns = (alias: string) =>
@@ -267,6 +281,11 @@ function rowToOrder(row: Record<string, unknown>): Order {
     paymentIntentId: row.payment_intent_id == null ? null : String(row.payment_intent_id),
     source: row.source === 'manual' ? 'manual' : 'online',
     charge: rowToCharge(row),
+    courierProvider: row.courier_provider == null ? null : String(row.courier_provider),
+    courierCarrier: row.courier_carrier == null ? null : String(row.courier_carrier),
+    courierQuoteMinor: row.courier_quote_minor == null ? null : Number(row.courier_quote_minor),
+    combineWithOrderId: row.combine_with_order_id == null ? null : String(row.combine_with_order_id),
+    combineSavedMinor: Number(row.combine_saved_minor ?? 0),
   };
 }
 
@@ -768,6 +787,8 @@ export async function createOrderFromCheckout(
   templates: TemplateSet = BUILT_IN,
 ): Promise<CreateOutcome> {
   const year = new Date(now).getUTCFullYear();
+  const together = input.shippingOptionId ? parseCombinedOption(input.shippingOptionId) : null;
+  const courier = input.shippingOptionId ? parseCourierOption(input.shippingOptionId) : null;
 
   for (let attempt = 0; attempt < NUMBER_ATTEMPTS; attempt += 1) {
     const orderId = newId(ID.order);
@@ -867,7 +888,8 @@ export async function createOrderFromCheckout(
             status, shipping_address, billing_address, placed_at,
             revision, source_event_id, checkout_id,
             redemption_points, redemption_email,
-            discount_code, discount_amount_minor, shipping_waived)
+            discount_code, discount_amount_minor, shipping_waived,
+            courier_provider, courier_carrier, courier_quote_minor, combine_with_order_id, combine_saved_minor)
           VALUES (
             ${orderId}, ${orderNumber}, ${input.customerId}, ${input.email}, ${input.currency},
             ${input.subtotal}, ${input.shippingTotal}, ${input.taxTotal}, ${input.grandTotal}, ${input.addOnTotal},
@@ -884,7 +906,16 @@ export async function createOrderFromCheckout(
                and the error would name neither SQL nor the backtick.) */
             ${input.discount?.code ?? null}::text,
             ${input.discount?.amountMinor ?? null}::integer,
-            ${Math.max(0, input.discount?.shippingWaivedMinor ?? 0)}::integer)
+            ${Math.max(0, input.discount?.shippingWaivedMinor ?? 0)}::integer,
+            ${(together ?? courier)?.provider ?? null}::text,
+            ${together
+              ? sql`(SELECT courier_carrier FROM shop_orders WHERE id = ${together.orderId})`
+              : sql`${courier?.carrier ?? null}::text`},
+            ${together?.parcelMinor ?? courier?.amountMinor ?? null}::integer,
+            ${together
+              ? sql`(SELECT id FROM shop_orders WHERE id = ${together.orderId})`
+              : sql`NULL::text`},
+            ${together?.savedMinor ?? 0}::integer)
           RETURNING ${sql.raw(ORDER_COLUMNS.join(', '))}
         ), ins_lines AS (
           INSERT INTO shop_order_lines (id, order_id, line_no, variant_id, sku, title,

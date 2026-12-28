@@ -78,6 +78,7 @@ export const SYSTEM_KEYS = [
      label is what tells an operator who reads it, and it is prefixed
      `Staff — ` for that reason. */
   'order.staff_alert',
+  'order.ship_by_hand',
   'account.welcome',
   'account.invite',
   /*
@@ -648,6 +649,37 @@ const ORDER_STAFF_ALERT: SystemTemplate = {
     staffFooterText(),
 };
 
+const ORDER_SHIP_BY_HAND: SystemTemplate = {
+  key: 'order.ship_by_hand',
+  name: 'Ship this order by hand',
+  description: 'Sent to the shop when a paid order could not be booked or combined automatically.',
+  variables: [
+    '{{order_number}}',
+    '{{customer}}',
+    '{{reason}}',
+    '{{admin_url}}',
+    '{{support_email}}',
+  ],
+  subject: 'Please ship order {{order_number}} yourself',
+  html: shell({
+    title: 'Please ship order {{order_number}}',
+    preheader: '{{reason}}',
+    body:
+      badge('Needs you') +
+      h1('Please ship order {{order_number}}') +
+      p('Automatic shipping did not go through for <strong>{{customer}}</strong>.') +
+      p('{{reason}}') +
+      button('Open the order', '{{admin_url}}'),
+    footer: staffFooter(),
+  }),
+  text:
+    `Please ship order {{order_number}}.\n\n` +
+    `Automatic shipping did not go through for {{customer}}.\n` +
+    `{{reason}}\n\n` +
+    `Open the order: {{admin_url}}\n` +
+    staffFooterText(),
+};
+
 /* ------------------------------------------------------------------ account */
 
 const ACCOUNT_WELCOME: SystemTemplate = {
@@ -1141,6 +1173,7 @@ export const DEFAULT_TEMPLATES: Record<SystemKey, SystemTemplate> = {
   'order.refund': ORDER_REFUND,
   'order.refund_failed': ORDER_REFUND_FAILED,
   'order.staff_alert': ORDER_STAFF_ALERT,
+  'order.ship_by_hand': ORDER_SHIP_BY_HAND,
   'account.welcome': ACCOUNT_WELCOME,
   'account.invite': ACCOUNT_INVITE,
   'return.awarded': RETURN_AWARDED,

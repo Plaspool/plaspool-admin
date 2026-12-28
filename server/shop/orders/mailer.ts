@@ -83,6 +83,7 @@ export type EmailKind =
      message in this file is addressed to the person who spent the money; this
      one tells the people who pack the parcel that money arrived. */
   | 'staff_new_order'
+  | 'staff_ship_by_hand'
   /** Staff swapped an item before packing (migration 1620). */
   | 'item_changed';
 
@@ -417,6 +418,7 @@ function stepsFor(kind: EmailKind): Step[] {
        are being shown a customer's view — what the reader needs from it is
        "nothing has shipped yet", and that is what it says. */
     case 'staff_new_order':
+    case 'staff_ship_by_hand':
     case 'item_changed':
       return path(1);
     case 'shipment':
@@ -791,6 +793,20 @@ export function renderStaffNewOrder(
   values.scalars.item_count = String(view.itemCount);
   values.scalars.admin_url = adminUrl;
   return renderTo('order.staff_alert', to, values, templates);
+}
+
+export function renderShipByHand(
+  view: StaffOrderMailView,
+  to: string,
+  reason: string,
+  adminUrl: string,
+  templates: TemplateSet = BUILT_IN,
+): RenderedEmail {
+  const values = baseValues(view, null, 'staff_ship_by_hand');
+  values.scalars.customer = view.customer;
+  values.scalars.reason = reason;
+  values.scalars.admin_url = adminUrl;
+  return renderTo('order.ship_by_hand', to, values, templates);
 }
 
 // -------------------------------------------------------------- the adapter

@@ -12,6 +12,8 @@ import { ADDRESS_MAX_LENGTHS } from '../settings/config';
 import { companyShipFrom, shipFromMissing } from './address';
 import { FEZ_LIVE_URL, GIGL_LIVE_URL, TERMINAL_LIVE_URL, environmentOf, logisticsEnv } from './config';
 import { resolveLogisticsDeps } from './deps';
+import { afterFailedAttempt, bookingNow, handOverWaiting, ordersInParcel, saidNo, takeOver } from './dispatch';
+import { canQuote, checkoutCouriers } from '../cart/checkout/courier-rates';
 import { DiagnosticsBody, acceptedNames, runDiagnostic } from './diagnostics';
 import { refreshExports } from './exports';
 import { packingSlip, parcelLabel } from './label';
@@ -92,6 +94,11 @@ const SettingsBody = z
     /** Absent leaves the address alone; an explicit `null` clears it. */
     shipFrom: ShipFromBody.nullable().optional(),
     packaging: PackagingBody.optional(),
+    courierChoice: z.boolean().optional(),
+    choiceCouriers: z.array(z.enum(PROVIDER_IDS)).min(1).max(PROVIDER_IDS.length).nullable().optional(),
+    combineShipping: z.boolean().optional(),
+    autoBook: z.boolean().optional(),
+    autoBookWaitMinutes: z.number().int().min(0).max(4320).optional(),
   })
   .strict();
 
@@ -213,6 +220,13 @@ async function settingsView(
     provider: settings.provider,
     shipFrom: companyShipFrom(settings.shipFrom, supportEmail()),
     packaging: settings.packaging,
+    courierChoice: settings.courierChoice,
+    choiceCouriers: settings.choiceCouriers,
+    combineShipping: settings.combineShipping,
+    autoBook: settings.autoBookFrom !== null,
+    autoBookWaitMinutes: settings.autoBookWaitMinutes,
+    /** Couriers whose prices can be shown at checkout right now. */
+    canPriceCheckout: PROVIDER_IDS.filter((id) => canQuote(settings, id)),
     revision: settings.revision,
     updatedAt: settings.updatedAt,
     providers: {
@@ -257,7 +271,12 @@ async function settingsView(
  */
 logisticsRoutes.get('/logistics/provider', auth, async (c) => {
   const settings = await getLogisticsSettings(currentDb(c));
-  return c.json({ provider: settings.provider, label: PROVIDER_LABEL[settings.provider] });
+  const deps = resolveLogisticsDeps();
+  return c.json({
+    provider: settings.provider,
+    label: PROVIDER_LABEL[settings.provider],
+    couriers: PROVIDER_IDS.filter((id) => deps.providerFor(id) !== null).map((id) => ({ id, label: PROVIDER_LABEL[id] })),
+  });
 });
 
 logisticsRoutes.get('/admin/logistics/settings', auth, async (c) =>
@@ -312,11 +331,26 @@ logisticsRoutes.patch('/admin/logistics/settings', requireAdmin(), async (c) => 
     if (missing.length > 0) return c.json({ error: 'ship_from_incomplete', missing }, 409);
   }
 
+  const next: LogisticsSettings = {
+    ...current,
+    provider: nextProvider,
+    shipFrom: nextFrom,
+    courierChoice: patch.courierChoice ?? current.courierChoice,
+    choiceCouriers: patch.choiceCouriers === undefined ? current.choiceCouriers : patch.choiceCouriers,
+  };
+  if (next.courierChoice && checkoutCouriers(next).length === 0) return c.json({ error: 'no_couriers' }, 409);
+  if ((patch.autoBook ?? current.autoBookFrom !== null) && checkoutCouriers(next).length === 0) {
+    return c.json({ error: 'no_couriers' }, 409);
+  }
+
   const saved = await patchLogisticsSettings(db, patch, {
     expectedRevision,
     actorId: currentUser(c).id,
     now: deps.now(),
   });
+  if (current.autoBookFrom !== null && saved.autoBookFrom === null) {
+    await handOverWaiting(db, current.autoBookFrom, deps.now());
+  }
   return c.json(await settingsView(c, saved));
 });
 
@@ -665,12 +699,14 @@ const Empty = z.object({}).strict();
  */
 const RoutingCity = str().min(1).max(ADDRESS_MAX_LENGTHS.routingCity).optional();
 
-const QuoteBody = z.object({ routingCity: RoutingCity }).strict();
+const Courier = z.enum(PROVIDER_IDS).optional();
+const QuoteBody = z.object({ routingCity: RoutingCity, provider: Courier }).strict();
 const BookBody = z
   .object({
     optionId: str().min(1).max(200),
     quoteRef: str().max(200).nullable().optional(),
     routingCity: RoutingCity,
+    provider: Courier,
   })
   .strict();
 const CancelBody = z.object({ reason: str().max(255).optional() }).strict();
@@ -679,8 +715,10 @@ logisticsRoutes.post('/admin/fulfillments/:id/courier/quote', auth, async (c) =>
   const body = await readJsonOrEmpty(c, QuoteBody);
   const id = pathParam(c, 'id');
   const deps = resolveLogisticsDeps();
+  const db = currentDb(c);
+  if (await bookingNow(db, await ordersInParcel(db, id), deps.now())) return c.json({ error: 'booking_now' }, 409);
   try {
-    const out = await quoteParcel(currentDb(c), deps, id, deps.now(), body.routingCity ?? null);
+    const out = await quoteParcel(db, deps, id, deps.now(), body.routingCity ?? null, body.provider);
     if (out === null) throw new NotFoundError(id);
     if ('refused' in out) return refusal(c, out);
     return c.json(out);
@@ -692,19 +730,28 @@ logisticsRoutes.post('/admin/fulfillments/:id/courier/quote', auth, async (c) =>
 logisticsRoutes.post('/admin/fulfillments/:id/courier/book', auth, async (c) => {
   const body = await readJson(c, BookBody);
   const id = pathParam(c, 'id');
+  const db = currentDb(c);
   const deps = resolveLogisticsDeps();
+  const taken = await takeOver(db, id, deps.now());
+  if (taken === null) return c.json({ error: 'booking_now' }, 409);
   try {
-    const out = await bookParcel(currentDb(c), deps, id, {
+    const out = await bookParcel(db, deps, id, {
       optionId: body.optionId,
       quoteRef: body.quoteRef ?? null,
       actorId: currentUser(c).id,
       now: deps.now(),
       routingCity: body.routingCity ?? null,
+      provider: body.provider,
     });
     if (out === null) throw new NotFoundError(id);
-    if ('refused' in out) return refusal(c, out);
+    if ('refused' in out) {
+      await taken.release();
+      return refusal(c, out);
+    }
+    await taken.done();
     return c.json({ fulfillment: out });
   } catch (err) {
+    await afterFailedAttempt(db, id, taken, saidNo(err), deps.now());
     return providerFailure(c, err);
   }
 });

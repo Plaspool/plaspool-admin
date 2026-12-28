@@ -29,6 +29,7 @@ import {
   type OrderRead,
 } from './orders';
 import { queueStaffOrderEmail } from '../staff-mail';
+import { joinEarlierOrder } from '../waiting';
 import { sendStaffOrderPush } from '../../notifications/order-push';
 
 /**
@@ -492,6 +493,11 @@ async function dispatch(
         /* What the gateway was asked for (1140), written onto the order in the
          * same statement as the paid transition. Absent on a pre-1140 intent. */
         parsed.value.charge ?? null,
+      );
+
+      /* The dispatch job tries again and tells staff, so a failure here must not hold the payment up. */
+      await joinEarlierOrder(db, read.order.id, now).catch((err: unknown) =>
+        console.error('[shop/orders/consumer] could not join the earlier order', err instanceof Error ? err.message : err),
       );
 
       /*

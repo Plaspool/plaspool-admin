@@ -196,6 +196,11 @@ export const shopOrders = pgTable(
      * set to keep the order and tell staff (migration 1240). Staff only.
      */
     boxShortAt: bigint('box_short_at', { mode: 'number' }),
+    courierProvider: text('courier_provider'),
+    courierCarrier: text('courier_carrier'),
+    courierQuoteMinor: integer('courier_quote_minor'),
+    combineWithOrderId: text('combine_with_order_id'),
+    combineSavedMinor: integer('combine_saved_minor').notNull().default(0),
   },
   (t) => [
     uniqueIndex('shop_orders_order_number_uq').on(t.orderNumber),
@@ -556,6 +561,7 @@ export const shopOrderEmailIntents = pgTable(
         | 'staff_new_order'
         /** Staff swapped an item before packing (migration 1620). */
         | 'item_changed'
+        | 'staff_ship_by_hand'
       >()
       .notNull(),
     toEmail: text('to_email').notNull(),
@@ -583,7 +589,7 @@ export const shopOrderEmailIntents = pgTable(
       'shop_order_email_intents_kind_ck',
       sql`${t.kind} IN ('placed', 'confirmation', 'shipment', 'delivered', 'cancellation',
                         'refund', 'refund_failed', 'review_invite', 'review_approved',
-                        'staff_new_order', 'item_changed')`,
+                        'staff_new_order', 'item_changed', 'staff_ship_by_hand')`,
     ),
   ],
 );

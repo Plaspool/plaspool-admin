@@ -13,7 +13,7 @@ import { getSession } from '../../data/session';
 import { hasDomain } from '../../../shared/roles';
 import { money, shortAddress } from '../lib/format';
 import { Banner, Button } from '../ui/primitives';
-import { AffixField, Radio } from '../ui/Field';
+import { AffixField, Radio, SelectField } from '../ui/Field';
 import { Modal } from '../ui/Modal';
 import { useToast } from '../ui/Toast';
 import { COURIER_COPY, courierEnvVars } from './courier-copy';
@@ -89,6 +89,8 @@ export function describeCourierError(cause: unknown, providerLabel: string, prov
         return D.unavailable(providerLabel);
       case 'already_booked':
         return D.alreadyBooked;
+      case 'booking_now':
+        return 'This parcel is being booked automatically right now. Reload in a minute.';
       /* The cancel lost a race with the courier's own webhook: the parcel is
          out, and the server refused rather than calling off a van it could
          not then record. */
@@ -129,8 +131,10 @@ export function CourierDialog({
   parcel,
   index,
   order,
-  provider,
-  providerLabel,
+  provider: firstProvider,
+  providerLabel: firstLabel,
+  couriers = [],
+  pickedByCustomer = null,
   onClose,
   onBooked,
 }: {
@@ -141,6 +145,9 @@ export function CourierDialog({
    *  than a guessed pair. */
   provider: CourierActiveId;
   providerLabel: string;
+  couriers?: { id: CourierActiveId; label: string }[];
+  /** What the customer chose at checkout, in words. */
+  pickedByCustomer?: string | null;
   onClose: () => void;
   /** Booked, or found already booked: close and re-read the order. */
   onBooked: () => void;
@@ -167,6 +174,8 @@ export function CourierDialog({
   const viewer = 'user' in session ? session.user : null;
   const canWeigh = viewer !== null && hasDomain(viewer.role, 'products');
 
+  const [provider, setProvider] = useState(firstProvider);
+  const providerLabel = couriers.find((c) => c.id === provider)?.label ?? firstLabel;
   const [phase, setPhase] = useState<Phase>({ kind: 'quoting' });
   const [weights, setWeights] = useState<Record<string, string>>({});
   /**
@@ -257,12 +266,12 @@ export function CourierDialog({
    * and the re-quote after weights are saved) keeps the zone that got past the
    * refusal instead of walking straight back into it.
    */
-  async function quote(picked: string | null = zone) {
+  async function quote(picked: string | null = zone, from: CourierActiveId = provider) {
     setPhase({ kind: 'quoting' });
     setError(null);
     setZone(picked);
     try {
-      const answer = await shopApi.quoteCourier(parcel.id, picked ?? undefined);
+      const answer = await shopApi.quoteCourier(parcel.id, picked ?? undefined, from);
       /* `shopFetch<T>` is an unchecked assertion, and this dialog is the one
          place a missing key would be a blank screen over a parcel somebody
          needs to send — so the two lists are read defensively, once, here. */
@@ -280,7 +289,7 @@ export function CourierDialog({
       setPhase({
         kind: 'options',
         quote: q,
-        chosen: q.options.length === 1 ? q.options[0]!.id : null,
+        chosen: (q.options.length === 1 ? q.options[0] : q.options.find((o) => o.carrier.trim() === pickedByCustomer))?.id ?? null,
       });
     } catch (cause) {
       const missing = weightsRefused(cause);
@@ -345,6 +354,7 @@ export function CourierDialog({
       const f = await shopApi.bookCourier(parcel.id, {
         optionId,
         quoteRef: q.quoteRef,
+        provider,
         /* THE ZONE THIS PRICE WAS QUOTED AGAINST, or nothing at all. Omitted
            rather than sent as null, so an ordinary booking is byte-identical
            to the one this dialog has always sent. */
@@ -545,6 +555,24 @@ export function CourierDialog({
               ))}
             </div>
           </>
+        ) : null}
+
+        {couriers.length > 1 ? (
+          <SelectField
+            label="Courier"
+            value={provider}
+            disabled={busy || phase.kind === 'quoting'}
+            hint={pickedByCustomer ? `The customer picked ${pickedByCustomer}.` : undefined}
+            onChange={(e) => {
+              const next = e.target.value as CourierActiveId;
+              setProvider(next);
+              void quote(null, next);
+            }}
+          >
+            {couriers.map((c) => (
+              <option key={c.id} value={c.id}>{c.label}</option>
+            ))}
+          </SelectField>
         ) : null}
 
         {phase.kind === 'options' ? (

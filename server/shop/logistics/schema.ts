@@ -100,6 +100,11 @@ export const shopLogisticsSettings = pgTable(
     /** Terminal's PA-… id, created lazily on the first quote and cleared
      *  whenever the packaging changes, so a stale box is never quoted. */
     terminalPackagingId: text('terminal_packaging_id'),
+    courierChoice: boolean('courier_choice').notNull().default(false),
+    choiceCouriers: jsonb('choice_couriers').$type<ProviderId[]>(),
+    combineShipping: boolean('combine_shipping').notNull().default(false),
+    autoBookFrom: bigint('auto_book_from', { mode: 'number' }),
+    autoBookWaitMinutes: integer('auto_book_wait_minutes').notNull().default(60),
     /** CAS, as on `posts.revision` and `shop_delivery_settings.revision`. */
     revision: integer('revision').notNull().default(1),
     updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
@@ -117,6 +122,7 @@ export const shopLogisticsSettings = pgTable(
       sql`${t.provider} IN (${valueList(SETTINGS_PROVIDER_IDS)})`,
     ),
     check('shop_logistics_settings_revision_ck', sql`${t.revision} > 0`),
+    check('shop_logistics_settings_wait_ck', sql`${t.autoBookWaitMinutes} BETWEEN 0 AND 4320`),
     /* jsonb holds a scalar or an array just as happily as an object, and every
      * reader here indexes into it by key. */
     check('shop_logistics_settings_packaging_ck', sql`jsonb_typeof(${t.packaging}) = 'object'`),
@@ -135,6 +141,21 @@ export const shopLogisticsSettings = pgTable(
  * only kept the ones that verified would be silent in exactly the case an
  * operator needs it — a wrong secret, or a provider calling the wrong URL.
  */
+export const shopOrderDispatches = pgTable(
+  'shop_order_dispatches',
+  {
+    orderId: text('order_id').primaryKey(),
+    state: text('state').$type<'retry' | 'booking' | 'booked' | 'failed' | 'handled'>().notNull(),
+    reason: text('reason'),
+    message: text('message'),
+    attempts: integer('attempts').notNull().default(0),
+    updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+  },
+  (t) => [
+    check('shop_order_dispatches_state_ck', sql`${t.state} IN ('retry', 'booking', 'booked', 'failed', 'handled')`),
+  ],
+);
+
 export const shopLogisticsWebhooks = pgTable(
   'shop_logistics_webhooks',
   {

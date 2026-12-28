@@ -316,6 +316,8 @@ export interface ShippingQuote {
    * describes the choosing, not the invoice.
    */
   description?: string;
+  /** Why this option costs less, when it does. */
+  note?: string;
 }
 
 /**
