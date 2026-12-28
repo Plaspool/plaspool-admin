@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { PAYMENT_METHODS } from '../shop/orders/repo/manual';
+import { PROVIDER_IDS } from '../shop/logistics/port';
 import { isAdminRole } from '../../shared/roles';
 import type { AuthUser } from '../../shared/types';
 import { moneyText } from './internal';
@@ -159,10 +160,12 @@ export function registerConfirmedTools(server: McpServer, a: { call: Call; user:
 
   tool(server, 'courier', {
     description:
-      'Book a courier for a parcel that is already packed. parcelId comes from the fulfillments of read_store order. prices lists what each courier charges, each with its own confirm code: show them and let the user pick. book needs optionId, quoteRef and confirm from that option, and the shop is charged. refresh checks where it is. cancel stops a booking.',
+      'Book a courier for a parcel that is already packed. parcelId comes from the fulfillments of read_store order. prices lists what each courier charges, each with its own confirm code: show them and let the user pick. book needs optionId, quoteRef and confirm from that option, and the shop is charged. refresh checks where it is. cancel stops a booking. Prices come from the courier the customer picked unless you name another. by_hand needs orderId instead, and keeps automatic booking away from that order.',
     input: {
-      parcelId: Id,
-      step: z.enum(['prices', 'book', 'refresh', 'cancel']),
+      parcelId: Id.optional(),
+      orderId: Id.optional(),
+      step: z.enum(['prices', 'book', 'refresh', 'cancel', 'by_hand']),
+      courier: z.enum(PROVIDER_IDS).optional(),
       optionId: z.string().min(1).max(200).optional(),
       quoteRef: z.string().max(200).optional(),
       city: z.string().max(120).optional().describe('Only if the courier does not know the city on the order'),
@@ -170,10 +173,16 @@ export function registerConfirmedTools(server: McpServer, a: { call: Call; user:
       confirm: Confirm,
     },
     hints: HINTS,
-    run: async ({ parcelId, step, optionId, quoteRef, city, reason, confirm }) => {
+    run: async ({ parcelId, orderId, step, courier, optionId, quoteRef, city, reason, confirm }) => {
       adminOnly();
+      if (step === 'by_hand') {
+        if (!orderId) throw new Error('Say which order: pass its orderId.');
+        await call('POST', `/shop/admin/orders/${seg(orderId)}/ship-by-hand`, {});
+        return { done: true, note: 'This order will not be booked automatically. Somebody has to ship it.' };
+      }
+      if (!parcelId) throw new Error('Say which parcel: pass its parcelId.');
       const path = `/shop/admin/fulfillments/${seg(parcelId)}/courier`;
-      const facts = (option: string | undefined, ref: string | undefined) => ['courier', parcelId, option, ref ?? null, city ?? null];
+      const facts = (option: string | undefined, ref: string | undefined) => ['courier', parcelId, option, ref ?? null, city ?? null, courier ?? null];
       if (step === 'refresh') return call('POST', `${path}/refresh`, {});
       if (step === 'cancel') {
         return confirmed(confirm, ['courier-cancel', parcelId, reason], { does: 'Cancels the courier for this parcel. The courier may still charge for it.', reason }, () =>
@@ -181,7 +190,7 @@ export function registerConfirmedTools(server: McpServer, a: { call: Call; user:
         );
       }
       if (step === 'prices') {
-        const { options, quoteRef: ref, ...quote } = await call('POST', `${path}/quote`, some({ routingCity: city }));
+        const { options, quoteRef: ref, ...quote } = await call('POST', `${path}/quote`, some({ routingCity: city, provider: courier }));
         return {
           ...quote,
           ...some({ quoteRef: ref ?? undefined }),
@@ -199,7 +208,7 @@ export function registerConfirmedTools(server: McpServer, a: { call: Call; user:
       if (!optionId || confirm !== codeFor(facts(optionId, quoteRef))) {
         throw new Error('Not booked. Use prices first, then pass the optionId, quoteRef, city and confirm of the one the user picked.');
       }
-      return call('POST', `${path}/book`, { optionId, quoteRef: quoteRef ?? null, ...some({ routingCity: city }) });
+      return call('POST', `${path}/book`, { optionId, quoteRef: quoteRef ?? null, ...some({ routingCity: city, provider: courier }) });
     },
   });
 

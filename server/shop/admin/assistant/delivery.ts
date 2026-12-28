@@ -59,7 +59,7 @@ export async function deliveryPrice(db: Db, place: string, basket: Basket): Prom
   const asked = refused || courier === 'manual' || charges
     ? null
     : await courierShippingOptions(db, {
-        lines: [{ id: 'loopy', cartId: 'loopy', variantId: 'loopy', qty: basket.qty, addedAt: 0 }],
+        lines: [{ id: 'loopy', variantId: 'loopy', qty: basket.qty }],
         address: { name: 'Customer', line1: area?.name ?? state, line2: null, city: area?.name ?? state, region, postalCode: null, countryCode: 'NG', phone: null },
         currency: SHOP_CURRENCY,
         taxable: zone.shippingTaxable,

@@ -19,7 +19,7 @@ import { dateTime, money } from '../lib/format';
 import { PageHeader } from '../ui/Page';
 import { Badge, Banner, Button, EmptyState } from '../ui/primitives';
 import { Card } from '../ui/Card';
-import { AffixField, TextField } from '../ui/Field';
+import { AffixField, Checkbox, SelectField, TextField, Toggle } from '../ui/Field';
 import { Modal } from '../ui/Modal';
 import { useToast } from '../ui/Toast';
 import {
@@ -58,6 +58,107 @@ import {
  */
 
 const C = COURIER_COPY.settings;
+const AUTO = COURIER_COPY.automatic;
+const WAITS = [
+  { minutes: 0, label: 'Book right away' },
+  { minutes: 30, label: '30 minutes' },
+  { minutes: 60, label: '1 hour' },
+  { minutes: 180, label: '3 hours' },
+  { minutes: 720, label: '12 hours' },
+  { minutes: 1440, label: '1 day' },
+];
+
+type AutomaticDraft = Pick<
+  ShopCourierSettings,
+  'courierChoice' | 'choiceCouriers' | 'combineShipping' | 'autoBook' | 'autoBookWaitMinutes'
+>;
+
+const automaticOf = (s: ShopCourierSettings): AutomaticDraft => ({
+  courierChoice: s.courierChoice,
+  choiceCouriers: s.choiceCouriers,
+  combineShipping: s.combineShipping,
+  autoBook: s.autoBook,
+  autoBookWaitMinutes: s.autoBookWaitMinutes,
+});
+
+function AutomaticCard({
+  settings,
+  draft,
+  onChange,
+}: {
+  settings: ShopCourierSettings;
+  draft: AutomaticDraft;
+  onChange: (next: AutomaticDraft) => void;
+}) {
+  const connected = (Object.keys(settings.providers) as CourierActiveId[]).filter((p) => settings.providers[p].configured);
+  const ready = settings.canPriceCheckout;
+  const shown = draft.choiceCouriers ?? ready;
+  const waits = WAITS.some((w) => w.minutes === draft.autoBookWaitMinutes)
+    ? WAITS
+    : [...WAITS, { minutes: draft.autoBookWaitMinutes, label: `${draft.autoBookWaitMinutes} minutes` }];
+  return (
+    <Card title={AUTO.title}>
+      <div className="stack stack--tight">
+        <Toggle
+          label={AUTO.choice}
+          checked={draft.courierChoice}
+          disabled={!draft.courierChoice && ready.length === 0}
+          onChange={(courierChoice) => onChange({ ...draft, courierChoice })}
+        />
+        <span className="field__hint">{ready.length === 0 ? AUTO.choiceNone : AUTO.choiceHint}</span>
+        {draft.courierChoice && connected.length > 0 ? (
+          <div className="stack stack--tight" role="group" aria-label={AUTO.show}>
+            {connected.map((p) => {
+              const on = shown.includes(p);
+              const last = on && shown.length === 1;
+              return (
+                <Checkbox
+                  key={p}
+                  label={PROVIDER_LABEL[p]}
+                  hint={ready.includes(p) ? undefined : AUTO.noPrice}
+                  checked={on}
+                  disabled={last || (!on && !ready.includes(p))}
+                  onChange={(next) =>
+                    onChange({ ...draft, choiceCouriers: next ? [...shown, p] : shown.filter((id) => id !== p) })
+                  }
+                />
+              );
+            })}
+          </div>
+        ) : null}
+      </div>
+      <div className="stack stack--tight">
+        <Toggle
+          label={AUTO.combine}
+          checked={draft.combineShipping}
+          onChange={(combineShipping) => onChange({ ...draft, combineShipping })}
+        />
+        <span className="field__hint">{AUTO.combineHint}</span>
+      </div>
+      <div className="stack stack--tight">
+        <Toggle
+          label={AUTO.book}
+          checked={draft.autoBook}
+          disabled={!draft.autoBook && ready.length === 0}
+          onChange={(autoBook) => onChange({ ...draft, autoBook })}
+        />
+        <span className="field__hint">{AUTO.bookHint}</span>
+        {draft.autoBook ? (
+          <SelectField
+            label={AUTO.wait}
+            hint={AUTO.waitHint}
+            value={String(draft.autoBookWaitMinutes)}
+            onChange={(e) => onChange({ ...draft, autoBookWaitMinutes: Number(e.target.value) })}
+          >
+            {waits.map((w) => (
+              <option key={w.minutes} value={w.minutes}>{w.label}</option>
+            ))}
+          </SelectField>
+        ) : null}
+      </div>
+    </Card>
+  );
+}
 const D = C.diagnostics;
 /**
  * The whole choice list, in the order the cards render.
@@ -359,9 +460,11 @@ export default function SettingsDeliveryCourier() {
   const [exportsBusy, setExportsBusy] = useState(false);
   const [exportsOut, setExportsOut] = useState<DiagnosticOutcome | undefined>(undefined);
 
+  const [automatic, setAutomatic] = useState<AutomaticDraft | null>(null);
   const adopt = useCallback((s: ShopCourierSettings) => {
     setSettings(s);
     setProvider(s.provider);
+    setAutomatic(automaticOf(s));
     setShipFrom(toDraft(s.shipFrom));
     setPackaging({
       name: s.packaging.name, lengthCm: String(s.packaging.lengthCm), widthCm: String(s.packaging.widthCm),
@@ -478,13 +581,14 @@ export default function SettingsDeliveryCourier() {
     setBusy(true);
     setError(null);
     try {
-      adopt(await shopApi.saveCourierSettings({ expectedRevision: settings.revision, provider, shipFrom: from.value, packaging: pack }));
+      adopt(await shopApi.saveCourierSettings({ expectedRevision: settings.revision, provider, shipFrom: from.value, packaging: pack, ...automatic }));
       toast.show(C.saved);
     } catch (cause) {
       /* `stale_write` AND `conflict`: the settings CAS answers the former
          (`repo.ts` raises `StaleWriteError`) and the shop's other settings
          routes answer the latter. They are the same sentence to the reader. */
       if (cause instanceof ApiError && (cause.code === 'conflict' || cause.code === 'stale_write')) setError(C.conflict);
+      else if (cause instanceof ApiError && cause.code === 'no_couriers') setError(AUTO.noCouriers);
       else if (cause instanceof ApiError && cause.code === 'ship_from_incomplete') {
         setError(C.shipFromIncomplete(PROVIDER_LABEL[provider]));
         const body = cause.body as { missing?: string[] } | undefined;
@@ -727,6 +831,8 @@ export default function SettingsDeliveryCourier() {
               })}
             </div>
           </Card>
+
+          {automatic ? <AutomaticCard settings={settings} draft={automatic} onChange={setAutomatic} /> : null}
 
           <Card title={C.shipFromTitle}>
             <p className="muted" style={{ fontSize: 'var(--t-sm)', margin: 0 }}>{C.shipFromHint}</p>

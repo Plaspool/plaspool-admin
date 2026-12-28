@@ -298,6 +298,8 @@ export interface OrdersDeps {
    * ABSENT MEANS THE SWEEP DOES NOT REFRESH, and reports `rates: null`.
    */
   refreshRates?: (db: Db, now: number) => Promise<unknown>;
+  /** Joins and books paid parcels. Absent when no courier subsystem is wired. */
+  dispatchParcels?: (db: Db, now: number) => Promise<unknown>;
 }
 
 export interface ResolvedDeps {
@@ -314,6 +316,7 @@ export interface ResolvedDeps {
   syncIntents: IntentSync | null;
   /** `null` when not wired — see {@link OrdersDeps.refreshRates}. */
   refreshRates: ((db: Db, now: number) => Promise<unknown>) | null;
+  dispatchParcels: ((db: Db, now: number) => Promise<unknown>) | null;
 }
 
 /**
@@ -405,6 +408,7 @@ export function resolveDeps(deps: OrdersDeps = {}): ResolvedDeps {
     syncCouriers: merged.syncCouriers ?? null,
     syncIntents: merged.syncIntents ?? null,
     refreshRates: merged.refreshRates ?? null,
+    dispatchParcels: merged.dispatchParcels ?? null,
   };
 }
 

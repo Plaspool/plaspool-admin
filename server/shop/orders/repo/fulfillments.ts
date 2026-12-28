@@ -223,7 +223,7 @@ export async function createFulfillment(
   db: Db,
   orderId: string,
   req: FulfillmentRequest,
-  actorId: string,
+  actorId: string | null,
   now: number,
 ): Promise<Fulfillment> {
   if (req.lines.length === 0) throw new BadRequestError('lines');
@@ -315,7 +315,7 @@ export async function createFulfillment(
       ), timeline AS (
         INSERT INTO shop_order_events (id, order_id, type, message, occurred_at, actor_id)
         SELECT ${newId(ID.timeline)}, ful.order_id, 'fulfillment_created',
-               'Fulfillment created', ${now}, ${actorId}
+               'Fulfillment created', ${now}, ${actorId}::text
           FROM ful
         RETURNING 1
       )

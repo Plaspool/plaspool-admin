@@ -760,7 +760,12 @@ export type ShopCombineOrderInput =
  * `/shop/admin/logistics/*` (the `settings` permission) or
  * `/shop/admin/fulfillments/:id/courier/*` (booking a parcel, gated `orders`).
  */
-export interface ShopCourierProvider { provider: CourierProviderId; label: string }
+export interface ShopCourierProvider {
+  provider: CourierProviderId;
+  label: string;
+  /** Every courier a parcel can be booked with. Absent from an older server. */
+  couriers?: { id: CourierActiveId; label: string }[];
+}
 
 export interface ShopShipFrom {
   name: string; phone: string; email?: string; line1: string; line2?: string;
@@ -795,6 +800,13 @@ export interface ShopCourierSettings {
   provider: CourierProviderId;
   shipFrom: ShopShipFrom | null;
   packaging: ShopCourierPackaging;
+  courierChoice: boolean;
+  /** `null` shows every courier that can give a price. */
+  choiceCouriers: CourierActiveId[] | null;
+  combineShipping: boolean;
+  autoBook: boolean;
+  autoBookWaitMinutes: number;
+  canPriceCheckout: CourierActiveId[];
   revision: number;
   /** Rides along on every settings read (`settingsView` in the courier routes); tolerated, not yet shown. */
   updatedAt: number;
@@ -814,6 +826,11 @@ export interface ShopCourierSettingsPatch {
   provider?: CourierProviderId;
   shipFrom?: ShopShipFrom | null;
   packaging?: ShopCourierPackaging;
+  courierChoice?: boolean;
+  choiceCouriers?: CourierActiveId[] | null;
+  combineShipping?: boolean;
+  autoBook?: boolean;
+  autoBookWaitMinutes?: number;
 }
 /**
  * What `POST /shop/admin/logistics/places/refresh` answers — the courier's own
@@ -1288,7 +1305,18 @@ export interface ShopBoxRefusal {
   short: string[];
 }
 
+export interface ShopOrderDelivery {
+  provider: CourierActiveId | null;
+  label: string | null;
+  quoteMinor: number | null;
+  combineWith: { orderId: string; orderNumber: string } | null;
+  savedMinor: number;
+  shipByHand: string | null;
+  autoBookAt: number | null;
+}
+
 export interface ShopOrderDetail {
+  delivery?: ShopOrderDelivery;
   order: ShopOrder;
   lines: ShopOrderLine[];
   fulfillments: ShopFulfillment[];
@@ -1555,6 +1583,8 @@ export interface ShopStats {
   lowStockMore: boolean;
   emails: EmailBacklog;
   latestOrders: LatestOrderRow[];
+  /** Paid orders automatic shipping gave up on. */
+  shipByHand?: { orderId: string; orderNumber: string; message: string; at: number }[];
 }
 
 /** HANDOFF §2 A4: buyers, which is not the same list as accounts. */
@@ -3103,19 +3133,29 @@ export const shopApi = {
    * than sent as null) so an ordinary quote is still the empty body the route
    * has always taken.
    */
-  async quoteCourier(fulfillmentId: string, routingCity?: string): Promise<ShopCourierQuote> {
+  async quoteCourier(fulfillmentId: string, routingCity?: string, provider?: CourierActiveId): Promise<ShopCourierQuote> {
     return shopFetch<ShopCourierQuote>(`${BASE}/fulfillments/${seg(fulfillmentId)}/courier/quote`, {
       method: 'POST',
-      body: routingCity ? { routingCity } : {},
+      body: { ...(routingCity ? { routingCity } : {}), ...(provider ? { provider } : {}) },
       id: fulfillmentId,
       subject: 'Parcel',
+    });
+  },
+
+  /** Keeps automatic shipping away from this order. */
+  async shipByHand(orderId: string): Promise<ShopOrderDetail> {
+    return shopFetch<ShopOrderDetail>(`${BASE}/orders/${seg(orderId)}/ship-by-hand`, {
+      method: 'POST',
+      body: {},
+      id: orderId,
+      subject: 'Order',
     });
   },
 
   /** `routingCity` must be the zone the quote was asked with — see `quoteCourier`. */
   async bookCourier(
     fulfillmentId: string,
-    body: { optionId: string; quoteRef: string | null; routingCity?: string },
+    body: { optionId: string; quoteRef: string | null; routingCity?: string; provider?: CourierActiveId },
   ): Promise<ShopFulfillment> {
     const res = await shopFetch<{ fulfillment: ShopFulfillment }>(
       `${BASE}/fulfillments/${seg(fulfillmentId)}/courier/book`,

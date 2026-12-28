@@ -308,7 +308,7 @@ const BY_HAND: ShopCourierProvider = { provider: 'manual', label: PROVIDER_LABEL
  */
 function readCourierProvider(value: ShopCourierProvider): ShopCourierProvider {
   const known = (PROVIDER_LABEL as Partial<Record<string, string>>)[value.provider];
-  return { provider: value.provider, label: known ?? value.label ?? value.provider };
+  return { ...value, label: known ?? value.label ?? value.provider };
 }
 
 export default function OrderDetail() {
@@ -324,7 +324,7 @@ export default function OrderDetail() {
      order must never fail to load because the courier question could not be
      answered: anything but a clean answer reads as By hand, which is the
      screen exactly as it was before couriers existed. */
-  const [courier, setCourier] = useState<ShopCourierProvider>(BY_HAND);
+  const [shopCourier, setCourier] = useState<ShopCourierProvider>(BY_HAND);
   useEffect(() => {
     const controller = new AbortController();
     shopApi
@@ -337,6 +337,20 @@ export default function OrderDetail() {
   /* A MANUAL ORDER'S EDIT HISTORY — read only for a manual order, and again
      after every save or void (the revision moves). Failure-tolerant like the
      courier read: the order itself must load whatever this says. */
+  const [leaving, setLeaving] = useState(false);
+  async function leaveToMe() {
+    setLeaving(true);
+    try {
+      await shopApi.shipByHand(id!);
+      toast.show('Automatic shipping will leave this order alone.');
+      reload();
+    } catch (cause) {
+      toast.show(describeCourierError(cause, 'The courier'), 'critical');
+    } finally {
+      setLeaving(false);
+    }
+  }
+
   const manualRevision =
     data?.order.source === 'manual' ? data.order.revision : null;
   const [revisions, setRevisions] = useState<ManualOrderRevision[] | null>(null);
@@ -404,6 +418,10 @@ export default function OrderDetail() {
   const { order, lines, fulfillments, timeline, emails, payment } = data;
   const shippingMatches = data.shippingMatches ?? [];
   const existingGroupId = data.existingUnbookedGroupId ?? null;
+  const delivery = data.delivery;
+  const couriers = shopCourier.couriers ?? [];
+  const priced = couriers.find((c) => c.id === delivery?.provider);
+  const courier: ShopCourierProvider = priced ? { ...shopCourier, provider: priced.id, label: priced.label } : shopCourier;
   const currentMatches = currentShippingMatches(data);
   const activeCurrentGroupIds = [...new Set(
     fulfillments
@@ -774,6 +792,24 @@ export default function OrderDetail() {
         </Banner>
       ) : null}
 
+      {delivery?.shipByHand ? (
+        <Banner
+          tone="critical"
+          title="Automatic shipping failed. Please ship this order yourself."
+          action={<Button busy={leaving} onClick={() => void leaveToMe()}>I’ve got it</Button>}
+        >
+          {delivery.shipByHand}
+        </Banner>
+      ) : delivery?.autoBookAt ? (
+        <Banner
+          tone="info"
+          title={`${delivery.label ?? 'The courier'} will be booked automatically`}
+          action={<Button busy={leaving} onClick={() => void leaveToMe()}>Ship it myself</Button>}
+        >
+          {delivery.autoBookAt > Date.now() ? `Booking starts after ${dateTime(delivery.autoBookAt)}.` : 'This happens within a few minutes.'}
+        </Banner>
+      ) : null}
+
       {groupSummary ? (
         <Banner tone="info" title="Combined shipment">
           This parcel ships with{' '}
@@ -1112,6 +1148,17 @@ export default function OrderDetail() {
                   value: <span className="num">{money(order.subtotal, currency)}</span>,
                 },
                 { label: 'Delivery', value: <span className="num">{money(order.shippingTotal, currency)}</span> },
+                ...(delivery?.label ? [{ label: 'Courier at checkout', value: delivery.label }] : []),
+                ...(delivery?.combineWith
+                  ? [{
+                      label: 'Goes with',
+                      value: (
+                        <Link to={`/orders/${delivery.combineWith.orderId}`} className="mono">
+                          {delivery.combineWith.orderNumber}
+                        </Link>
+                      ),
+                    }]
+                  : []),
                 ...((order.addOnTotal ?? 0) > 0
                   ? [{ label: 'Add-ons', value: <span className="num">{money(order.addOnTotal, currency)}</span> } satisfies DefRow]
                   : []),
@@ -1272,6 +1319,8 @@ export default function OrderDetail() {
              one that also drops the booking buttons. */
           provider={courier.provider}
           providerLabel={courier.label}
+          couriers={couriers}
+          pickedByCustomer={delivery?.label}
           onClose={() => setCourierDialog(null)}
           onBooked={() => {
             setCourierDialog(null);

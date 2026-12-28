@@ -53,6 +53,7 @@ const KIND_LABELS: Record<string, string> = {
      `server/mail/defaults.ts`, so the outbox row and the template a reader
      goes on to edit say the same thing. */
   staff_new_order: 'New order — staff alert',
+  staff_ship_by_hand: 'Ship by hand: staff alert',
 };
 
 function kindLabel(kind: string): string {

@@ -31,6 +31,7 @@ import type { SameUnion } from './port';
 import {
   BOOKS_FROM_QUOTE,
   PRICES_BY_WEIGHT,
+  PROVIDER_IDS,
   QUOTE_IS_CHARGED,
   REQUOTES_AT_BOOK,
 } from './port';
@@ -377,16 +378,19 @@ async function preflight(
   db: Db,
   deps: ResolvedLogisticsDeps,
   fulfillmentId: string,
+  wanted: ProviderId | null = null,
 ): Promise<Preflight | Refusal | null> {
   const settings = await getLogisticsSettings(db);
-  if (settings.provider === 'manual') return { refused: 'provider_manual' };
-
-  const providerId: ProviderId = settings.provider;
-  const provider = deps.providerFor(providerId);
-  if (!provider) return { refused: 'provider_not_configured' };
+  if (settings.provider === 'manual' && !settings.courierChoice && !wanted) return { refused: 'provider_manual' };
 
   const ctx = await load(db, fulfillmentId);
   if (!ctx) return null;
+  /* The courier the customer's price came from, unless staff pick another. */
+  const priced = PROVIDER_IDS.find((id) => id === ctx.order.order.courierProvider);
+  const providerId = wanted ?? (priced && deps.providerFor(priced) ? priced : settings.provider);
+  if (providerId === 'manual') return { refused: 'provider_manual' };
+  const provider = deps.providerFor(providerId);
+  if (!provider) return { refused: 'provider_not_configured' };
   if (ctx.f.status !== 'pending' || !REBOOKABLE.has(ctx.f.courierState)) {
     return { refused: 'already_booked' };
   }
@@ -431,8 +435,9 @@ export async function quoteParcel(
   fulfillmentId: string,
   now: number,
   routingCity?: string | null,
+  wanted?: ProviderId | null,
 ): Promise<QuoteResponse | Refusal | null> {
-  const pre = await preflight(db, deps, fulfillmentId);
+  const pre = await preflight(db, deps, fulfillmentId, wanted);
   if (pre === null || 'refused' in pre) return pre;
   const { settings, providerId, provider, f, members } = pre;
   const { input, missing } = members
@@ -527,12 +532,13 @@ export async function bookParcel(
   a: {
     optionId: string;
     quoteRef: string | null;
-    actorId: string;
+    actorId: string | null;
     now: number;
     routingCity?: string | null;
+    provider?: ProviderId | null;
   },
 ): Promise<Fulfillment | Refusal | null> {
-  const pre = await preflight(db, deps, fulfillmentId);
+  const pre = await preflight(db, deps, fulfillmentId, a.provider);
   if (pre === null || 'refused' in pre) return pre;
   const { settings, providerId, provider, f, members } = pre;
   const { input, missing } = members

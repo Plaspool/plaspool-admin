@@ -73,6 +73,7 @@ export const SYSTEM_TEMPLATE_STAGES: Record<string, string> = {
      the same way: an operator scanning the list has no other way to tell a
      message that emails US from one that emails a customer. */
   'order.staff_alert': 'Staff — new order to pack',
+  'order.ship_by_hand': 'Staff: ship this order by hand',
   'account.welcome': 'Account — new subscriber',
   'account.invite': 'Account — invited to the admin',
   /* `account.password_reset` had a label here until Clerk became the only
