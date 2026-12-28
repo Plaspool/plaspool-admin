@@ -342,7 +342,7 @@ export const COURIER_COPY = {
     title: 'Checkout and automatic shipping',
     choice: 'Let customers choose their courier',
     choiceHint: 'Checkout shows a price from each courier below. When off, customers only see the cheapest one.',
-    noCouriers: 'No courier can give prices at checkout yet. Pick one above, or turn on courier choice, before booking automatically.',
+    noCouriers: 'No courier can give prices at checkout yet. Pick one below, or let customers choose, before booking automatically.',
     choiceNone: 'Connect a courier that can give prices first.',
     show: 'Couriers to show',
     noPrice: 'Not ready to give prices yet',

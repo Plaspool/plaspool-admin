@@ -289,7 +289,7 @@ export function CourierDialog({
       setPhase({
         kind: 'options',
         quote: q,
-        chosen: q.options.length === 1 ? q.options[0]!.id : null,
+        chosen: (q.options.length === 1 ? q.options[0] : q.options.find((o) => o.carrier.trim() === pickedByCustomer))?.id ?? null,
       });
     } catch (cause) {
       const missing = weightsRefused(cause);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type InputHTMLAttributes, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type InputHTMLAttributes, type ReactNode } from 'react';
 import { Lock, Settings as SettingsIcon, Truck } from 'lucide-react';
 import {
   shopApi,
@@ -461,6 +461,11 @@ export default function SettingsDeliveryCourier() {
   const [exportsOut, setExportsOut] = useState<DiagnosticOutcome | undefined>(undefined);
 
   const [automatic, setAutomatic] = useState<AutomaticDraft | null>(null);
+  const errorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView({ block: 'center' });
+  }, [error]);
+
   const adopt = useCallback((s: ShopCourierSettings) => {
     setSettings(s);
     setProvider(s.provider);
@@ -775,6 +780,12 @@ export default function SettingsDeliveryCourier() {
         </Banner>
       ) : null}
 
+      {error ? (
+        <div ref={errorRef} role="alert">
+          <Banner tone="critical" title="Not saved">{error}</Banner>
+        </div>
+      ) : null}
+
       {settings ? (
         <>
           <Card title={C.choiceLegend}>
@@ -1087,11 +1098,6 @@ export default function SettingsDeliveryCourier() {
             </Card>
           ) : null}
 
-          {error ? (
-            <span className="field__error" role="alert">
-              {error}
-            </span>
-          ) : null}
         </>
       ) : null}
 

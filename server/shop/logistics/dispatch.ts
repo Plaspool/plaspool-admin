@@ -247,6 +247,12 @@ export async function orderDelivery(db: Db, read: OrderRead): Promise<OrderDeliv
   const due = settings?.autoBookFrom != null && order.source === 'online' && order.status === 'paid'
     && order.paidAt !== null && order.paidAt >= settings.autoBookFrom
     && open && active.length <= 1 && active.every(unbooked);
+  let paidLast = order.paidAt ?? 0;
+  if (due && active[0]?.shipmentGroupId) {
+    const members = await db.execute(sql`
+      SELECT max(paid_at) AS at FROM shop_orders WHERE id IN ${idList(await ordersInParcel(db, active[0].id))}`);
+    paidLast = Number(members.rows[0]?.at ?? paidLast);
+  }
   return {
     provider,
     label: (provider && order.courierCarrier) ?? (provider ? PROVIDER_LABEL[provider] : null),
@@ -256,7 +262,7 @@ export async function orderDelivery(db: Db, read: OrderRead): Promise<OrderDeliv
       : null,
     savedMinor: order.combineSavedMinor,
     shipByHand: row?.stuck === true ? String(row.message ?? '') : null,
-    autoBookAt: due ? order.paidAt! + settings!.autoBookWaitMinutes * 60_000 : null,
+    autoBookAt: due ? paidLast + settings!.autoBookWaitMinutes * 60_000 : null,
   };
 }
 
