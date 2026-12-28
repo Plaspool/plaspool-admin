@@ -298,6 +298,7 @@ export default function Promotions() {
         loading={loading}
         tabs={{ value: tab, tabs: TABS, onChange: setTab }}
         search={{ value: search, placeholder: 'Search promotions', onChange: setSearch }}
+        failed={Boolean(error)}
         empty={
           all.length === 0 ? (
             <EmptyState

@@ -239,6 +239,7 @@ export default function EmailTemplates() {
         rowKey={(t) => t.id}
         onRowClick={setEditing}
         loading={templates === null && !loadError}
+        failed={Boolean(loadError)}
         empty={
           <EmptyState
             icon={<Mail />}

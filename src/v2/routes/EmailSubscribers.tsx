@@ -182,6 +182,7 @@ export default function EmailSubscribers() {
           placeholder: 'Filter the addresses on this page',
           onChange: setSearch,
         }}
+        failed={Boolean(error)}
         empty={
           search ? (
             <EmptyState

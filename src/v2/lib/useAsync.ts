@@ -1,4 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { getConnection, subscribeConnection } from '../../data/connection';
+
+/** How often a failed screen may reload itself when the connection returns. */
+const SELF_RELOADS = 2;
 
 /**
  * One loader for every v2 list screen.
@@ -26,6 +30,8 @@ export function useAsync<T>(run: (signal: AbortSignal) => Promise<T>, deps: unkn
   const [loading, setLoading] = useState(true);
   const [nonce, setNonce] = useState(0);
 
+  const selfReloads = useRef(0);
+
   const reload = useCallback(() => setNonce((n) => n + 1), []);
 
   useEffect(() => {
@@ -38,6 +44,7 @@ export function useAsync<T>(run: (signal: AbortSignal) => Promise<T>, deps: unkn
       .then((value) => {
         if (!live) return;
         setData(value);
+        selfReloads.current = 0;
         setLoading(false);
       })
       .catch((cause: unknown) => {
@@ -53,6 +60,15 @@ export function useAsync<T>(run: (signal: AbortSignal) => Promise<T>, deps: unkn
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, nonce]);
+
+  useEffect(() => {
+    if (error === null) return;
+    return subscribeConnection(() => {
+      if (getConnection() !== 'ok' || selfReloads.current >= SELF_RELOADS) return;
+      selfReloads.current += 1;
+      reload();
+    });
+  }, [error, reload]);
 
   return { data, error, loading, reload };
 }

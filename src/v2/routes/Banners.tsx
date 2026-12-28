@@ -233,6 +233,7 @@ export default function Banners() {
         loading={banners === null && !loadError}
         tabs={{ value: tab, tabs: TABS, onChange: setTab }}
         search={{ value: search, placeholder: 'Filter banners', onChange: setSearch }}
+        failed={Boolean(loadError)}
         empty={
           search ? (
             <EmptyState

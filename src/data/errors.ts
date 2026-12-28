@@ -57,6 +57,25 @@ export interface ApiErrorInit {
   message?: string;
 }
 
+function wait(seconds: number | undefined): string {
+  if (!seconds || seconds <= 60) return 'a minute';
+  return `about ${Math.ceil(seconds / 60)} minutes`;
+}
+
+/** Words for a failure that says nothing about what the person did. Null for every refusal that does. */
+export function calmWords(status: number, retryAfter?: number): string | null {
+  if (status === 0) {
+    return typeof navigator !== 'undefined' && navigator.onLine === false
+      ? 'You’re offline. Check your connection and try again.'
+      : 'We can’t reach the server. Give it a moment and try again.';
+  }
+  if (status === 429) return `That was a lot at once. Wait ${wait(retryAfter)}, then try again.`;
+  if (status === 503) return 'The database is taking a moment. Wait a minute, then try again.';
+  if (status === 502 || status === 504) return 'The server is slow to answer. Wait a minute, then try again.';
+  if (status >= 500) return 'Something went wrong on our side. Try again in a few minutes.';
+  return null;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -68,7 +87,7 @@ export class ApiError extends Error {
   readonly transient: boolean;
 
   constructor(init: ApiErrorInit) {
-    super(init.message ?? (init.detail ? `${init.code}: ${init.detail}` : init.code));
+    super(init.message ?? calmWords(init.status === 503 && init.code !== 'unavailable' ? 500 : init.status, init.retryAfter) ?? (init.detail ? `${init.code}: ${init.detail}` : init.code));
     this.name = 'ApiError';
     this.status = init.status;
     this.code = init.code;
@@ -100,8 +119,8 @@ export class ApiError extends Error {
 export function serverWords(err: unknown, fallback: string): string {
   if (err instanceof ApiError && (err.status >= 500 || err.code === 'internal')) {
     return err.requestId === undefined
-      ? `${fallback}.`
-      : `${fallback} — reference ${err.requestId}.`;
+      ? `${fallback}. ${calmWords(err.status) ?? ''}`.trim()
+      : `${fallback}. ${calmWords(err.status) ?? ''} Reference ${err.requestId}.`;
   }
   return err instanceof Error && err.message ? err.message : `${fallback}.`;
 }
@@ -200,7 +219,7 @@ export class NotFoundError extends ApiError {
       ...init,
       status: 404,
       code: 'gone',
-      message: `${subject} ${id} not found`,
+      message: id ? `${subject} ${id} not found` : 'That isn’t here any more. Refresh the page for the latest.',
     });
     this.name = 'NotFoundError';
     this.id = id;
@@ -263,7 +282,6 @@ export class OfflineError extends ApiError {
       ...init,
       status: 0,
       code: 'offline',
-      message: 'Could not reach the server',
     });
     this.name = 'OfflineError';
   }

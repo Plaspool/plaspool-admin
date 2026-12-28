@@ -195,6 +195,7 @@ export default function SpoolsAnalyticsAreas() {
           rows={rows}
           rowKey={(r) => r.areaId ?? 'out-of-area'}
           loading={loading}
+          failed={Boolean(error)}
           empty={
             <EmptyState
               icon={<MapPin />}

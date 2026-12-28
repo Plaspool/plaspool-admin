@@ -391,6 +391,7 @@ export default function SettingsTeam() {
         rows={users ?? []}
         rowKey={(u) => u.id}
         loading={users === null && !loadError}
+        failed={Boolean(loadError)}
         empty={
           <EmptyState
             icon={<Users />}

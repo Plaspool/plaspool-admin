@@ -312,6 +312,7 @@ export default function Spools() {
             setQ(next);
           },
         }}
+        failed={Boolean(error)}
         empty={
           q ? (
             <EmptyState

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  CloudOff,
   ArrowUpDown,
   ArrowUpRight,
   Columns3,
@@ -12,7 +13,7 @@ import {
   Search,
 } from 'lucide-react';
 import { Toggle } from './Field';
-import { Button } from './primitives';
+import { Button, EmptyState } from './primitives';
 import { Modal } from './Modal';
 import { SearchSelect } from './SearchSelect';
 import { TableScroll } from './TableScroll';
@@ -129,6 +130,7 @@ export function DataTable<T, V extends string = string>({
   rowKey,
   hrefFor,
   onRowClick,
+  failed = false,
   empty,
   footer,
   caption,
@@ -150,6 +152,8 @@ export function DataTable<T, V extends string = string>({
    *  modal. Ignored when `hrefFor` is set: a real href wins, because it
    *  keeps middle-click and open-in-new-tab. */
   onRowClick?: (row: T) => void;
+  /** The load failed, so no rows does not mean there are none. */
+  failed?: boolean;
   /** Rendered when there are no rows AND nothing is loading. */
   empty: ReactNode;
   footer?: ReactNode;
@@ -361,7 +365,11 @@ export function DataTable<T, V extends string = string>({
       {loading ? (
         <SkeletonTable columns={visible} rows={skeletonRows} caption={caption} />
       ) : rows.length === 0 ? (
-        empty
+        failed ? (
+          <EmptyState icon={<CloudOff />} title="Not loaded yet" body="Nothing is lost. It will show here once it loads." />
+        ) : (
+          empty
+        )
       ) : (
         <>
           <TableScroll className="tscroll">

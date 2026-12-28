@@ -10,6 +10,7 @@ import { teamApi, type OwnershipTransfer } from '../../data/api-team';
 import { Banner, Button } from '../ui/primitives';
 import { brand } from '../../brand';
 import { AlertsBell } from './Alerts';
+import { ConnectionStrip } from './ConnectionStrip';
 import { EraSwitch } from './EraSwitch';
 import { InstallButton } from './InstallButton';
 import { Palette } from './Palette';
@@ -390,6 +391,7 @@ export function Shell({ storeName, userName }: { storeName: string; userName: st
         </nav>
 
         <main className="main" ref={mainRef}>
+          <ConnectionStrip />
           <HandoverPrompt />
           {/* KEYED ON THE ERA, and this is the line that makes the switcher work.
               Every screen under here fetches through `apiFetch`, which stamps the

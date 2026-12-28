@@ -386,6 +386,7 @@ export default function SpoolsAreas() {
           placeholder: shown ? `Filter districts in ${shown.region}` : 'Filter districts',
           onChange: setSearch,
         }}
+        failed={Boolean(loadError)}
         empty={
           search ? (
             <EmptyState

@@ -168,6 +168,7 @@ export default function Posts() {
           placeholder: 'Filter the posts on this page',
           onChange: setSearch,
         }}
+        failed={Boolean(error)}
         empty={
           (
             <EmptyState

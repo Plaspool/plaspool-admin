@@ -349,6 +349,7 @@ export default function EmailOutbox() {
         rowKey={(i) => i.id}
         loading={loading && !error}
         tabs={{ value: bucket, tabs, onChange: setBucket }}
+        failed={Boolean(error)}
         empty={
           <EmptyState
             icon={bucket === 'attention' ? <CheckCircle2 /> : <Inbox />}

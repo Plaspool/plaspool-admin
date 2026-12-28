@@ -267,6 +267,7 @@ export default function Marketing() {
             rowKey={(p) => p.id}
             onRowClick={isOwner ? setEditing : undefined}
             loading={programs === null && !loadError}
+            failed={Boolean(loadError)}
             empty={
               <EmptyState
                 icon={<BadgePercent />}

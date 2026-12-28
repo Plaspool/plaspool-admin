@@ -90,6 +90,7 @@ export default function AnalyticsProducts() {
               { value: 'discount', label: 'Most discounted' },
             ],
           }}
+          failed={Boolean(error)}
           empty={<EmptyState icon={<Package />} title="Nothing to show" body="Try a longer period or clear a filter." />}
           footer={
             rows.length > 0 ? (
