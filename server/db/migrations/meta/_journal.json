@@ -715,6 +715,13 @@
                         "when":  1799240000000,
                         "tag":  "1720_combined_discount",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  102,
+                        "version":  "7",
+                        "when":  1799250000000,
+                        "tag":  "1730_gigl_provider",
+                        "breakpoints":  true
                     }
                 ]
 }

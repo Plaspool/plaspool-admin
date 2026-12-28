@@ -1,4 +1,4 @@
-export type ProviderId = 'fez' | 'terminal' | 'travella';
+export type ProviderId = 'fez' | 'terminal' | 'travella' | 'gigl';
 
 /**
  * THE SAME UNION AS A TUPLE, because `zod` needs literals it can hold and a
@@ -14,7 +14,7 @@ export type ProviderId = 'fez' | 'terminal' | 'travella';
  * `= true` below stops compiling. An extra one fails where the tuple is used as
  * `readonly ProviderId[]`.
  */
-export const PROVIDER_IDS = ['fez', 'terminal', 'travella'] as const;
+export const PROVIDER_IDS = ['fez', 'terminal', 'travella', 'gigl'] as const;
 export const SETTINGS_PROVIDER_IDS = ['manual', ...PROVIDER_IDS] as const;
 
 /**
@@ -61,7 +61,7 @@ export type CourierState =
  * those refuse before the courier is called.
  */
 export const PRICES_BY_WEIGHT: Record<ProviderId, boolean> = {
-  fez: false, terminal: true, travella: true,
+  fez: false, terminal: true, travella: true, gigl: true,
 };
 
 /**
@@ -74,7 +74,7 @@ export const PRICES_BY_WEIGHT: Record<ProviderId, boolean> = {
  * weight and holds nothing, so a Fez quote leaves the row untouched.
  */
 export const BOOKS_FROM_QUOTE: Record<ProviderId, boolean> = {
-  fez: false, terminal: true, travella: true,
+  fez: false, terminal: true, travella: true, gigl: false,
 };
 
 /**
@@ -87,7 +87,12 @@ export const BOOKS_FROM_QUOTE: Record<ProviderId, boolean> = {
  * spend event. `courier-rates.ts` and `service.ts#bookParcel` both read this.
  */
 export const QUOTE_IS_CHARGED: Record<ProviderId, boolean> = {
-  fez: false, terminal: false, travella: true,
+  fez: false, terminal: false, travella: true, gigl: false,
+};
+
+/** Does the price change with the street, inside one state? GIGL quoted ₦2,471 to ₦11,797 within Abuja. */
+export const PRICES_BY_DISTANCE: Record<ProviderId, boolean> = {
+  fez: false, terminal: false, travella: false, gigl: true,
 };
 
 /**
@@ -100,7 +105,7 @@ export const QUOTE_IS_CHARGED: Record<ProviderId, boolean> = {
  * address is knowable here and worth saying so before a round trip.
  */
 export const NEEDS_SHIP_FROM: Record<ProviderId, boolean> = {
-  fez: false, terminal: true, travella: true,
+  fez: false, terminal: true, travella: true, gigl: true,
 };
 
 /**
@@ -120,7 +125,7 @@ export const NEEDS_SHIP_FROM: Record<ProviderId, boolean> = {
  * a price nobody checked.
  */
 export const REQUOTES_AT_BOOK: Record<ProviderId, boolean> = {
-  fez: true, terminal: false, travella: false,
+  fez: true, terminal: false, travella: false, gigl: false,
 };
 
 export interface ShipFrom {
@@ -456,5 +461,5 @@ export class LogisticsError extends Error {
 }
 
 export const PROVIDER_LABEL: Record<ProviderId | 'manual', string> = {
-  manual: 'By hand', fez: 'Fez Delivery', terminal: 'Terminal Africa', travella: 'Travella',
+  manual: 'By hand', fez: 'Fez Delivery', terminal: 'Terminal Africa', travella: 'Travella', gigl: 'GIG Logistics',
 };

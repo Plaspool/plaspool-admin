@@ -416,6 +416,7 @@ export const NOT_NEEDED: Record<string, string[]> = {
   ],
   'Called by payment and courier companies': [
     'POST /shop/logistics/fez/webhook',
+    'POST /shop/logistics/gigl/webhook',
     'GET /shop/logistics/provider',
     'POST /shop/logistics/terminal/webhook',
     'POST /shop/logistics/travella/webhook',

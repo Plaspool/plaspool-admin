@@ -2,11 +2,12 @@ import { money } from '../../../../shared/commerce/money';
 import type { AddressSnapshot } from '../../../../shared/commerce/events';
 import type { ShippingQuote } from '../../../../shared/commerce/ports';
 import type { Db } from '../../../db/client';
+import { fezStateName } from '../../logistics/address';
 import { logisticsEnv } from '../../logistics/config';
 import type { LogisticsEnv } from '../../logistics/config';
 import { resolveLogisticsDeps } from '../../logistics/deps';
 import { matchExport, readExports } from '../../logistics/exports';
-import { PROVIDER_IDS, QUOTE_IS_CHARGED } from '../../logistics/port';
+import { PRICES_BY_DISTANCE, PROVIDER_IDS, QUOTE_IS_CHARGED } from '../../logistics/port';
 import type { ParcelInput, ParcelLine, ProviderId } from '../../logistics/port';
 import { activeCourier, getLogisticsSettings } from '../../logistics/repo';
 import { declaredValueMinor } from '../../logistics/weights';
@@ -92,6 +93,7 @@ const QUOTE_DEADLINE_MS: Record<ProviderId, number> = {
   fez: 4_000,
   terminal: 4_000,
   travella: 9_000,
+  gigl: 10_000,
 };
 
 class QuoteTimeout extends Error {
@@ -254,7 +256,10 @@ export async function courierShippingOptions(
     /* The courier's own banding is coarser than this, so a cache keyed on whole
        kilograms answers most repeat baskets to the same state without a call. */
     const kg = Math.max(1, Math.ceil(grams / 1000));
-    const key = `${provider}:${(a.address.region ?? a.address.city).toLowerCase()}:${kg}`;
+    const region = a.address.region ?? a.address.city;
+    const local = PRICES_BY_DISTANCE[provider] && fezStateName(region) === fezStateName(settings.shipFrom?.region ?? '');
+    const street = local ? `:${a.address.line1}:${a.address.city}`.toLowerCase() : '';
+    const key = `${provider}:${region.toLowerCase()}${street}:${kg}`;
     const hit = cache.get(key);
     const now = Date.now();
     if (hit && now - hit.at < CACHE_TTL_MS) {
@@ -495,6 +500,7 @@ const COURIER_LABEL: Record<ProviderId, string> = {
      does not gain anything from knowing which of two unnamed riders is
      coming, and a name they cannot verify is a promise about a stranger. */
   travella: 'Courier delivery',
+  gigl: 'GIG Logistics',
 };
 
 /**
@@ -520,6 +526,7 @@ const CHECKOUT_OPT_IN: Record<ProviderId, (env: LogisticsEnv) => boolean> = {
   fez: () => true,
   terminal: () => true,
   travella: (env) => env.travella?.checkoutQuotes === true,
+  gigl: () => true,
 };
 
 /** Said once per process: an off switch that never mentions itself is how a

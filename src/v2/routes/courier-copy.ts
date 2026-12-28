@@ -9,6 +9,7 @@ export const PROVIDER_LABEL: Record<CourierProviderId, string> = {
   fez: 'Fez Delivery',
   terminal: 'Terminal Africa',
   travella: 'Travella',
+  gigl: 'GIG Logistics',
 };
 
 /**
@@ -21,6 +22,7 @@ export const PROVIDER_SHORT: Record<CourierActiveId, string> = {
   fez: 'Fez',
   terminal: 'Terminal',
   travella: 'Travella',
+  gigl: 'GIGL',
 };
 
 export const PROVIDER_BLURB: Record<CourierProviderId, string> = {
@@ -28,6 +30,7 @@ export const PROVIDER_BLURB: Record<CourierProviderId, string> = {
   fez: 'One courier across Nigeria. Prices delivery at checkout by state and weight, rounded up to the next ₦1,000, and picks up from your address.',
   terminal: 'Many couriers behind one account — GIG, Kwik, DHL and more. Needs a weight on every item and a complete ship-from address.',
   travella: 'One courier across Nigeria. Needs a weight on every item and a complete ship-from address, and charges ₦100 every time it is asked for a price — including when nobody books.',
+  gigl: 'One courier across Nigeria. Needs a weight on every item and a complete ship-from address. Each booking is paid from your GIGL wallet, and prices take about five seconds.',
 };
 
 /** Which env vars a provider needs on the server — shown when a card is switched off. */
@@ -35,6 +38,7 @@ export const PROVIDER_ENV: Record<CourierActiveId, string> = {
   fez: 'FEZ_USER_ID, FEZ_PASSWORD and FEZ_SECRET_KEY',
   terminal: 'TERMINAL_SECRET_KEY',
   travella: 'TRAVELLA_API_KEY and TRAVELLA_WEBHOOK_SECRET',
+  gigl: 'GIGL_EMAIL and GIGL_PASSWORD',
 };
 
 /**
@@ -60,6 +64,7 @@ export const PROVIDER_WEBHOOK_ENV: Record<CourierActiveId, string> = {
   fez: 'FEZ_SECRET_KEY',
   terminal: 'TERMINAL_SECRET_KEY',
   travella: 'TRAVELLA_WEBHOOK_SECRET',
+  gigl: 'GIGL_WEBHOOK_SECRET',
 };
 
 /**
@@ -75,6 +80,7 @@ export const QUOTES_AGAINST_THE_BOX: Record<CourierActiveId, boolean> = {
   fez: false,
   terminal: true,
   travella: false,
+  gigl: false,
 };
 
 /**
@@ -86,6 +92,7 @@ export const SWITCH_EXTRA: Record<CourierActiveId, string | null> = {
   fez: null,
   terminal: null,
   travella: 'Travella takes ₦100 for every price it gives, whether you book or not, and it has no way to cancel: a booked parcel has to be stopped by phone.',
+  gigl: 'GIGL takes the delivery cost from your GIGL wallet when you book, so keep money in it.',
 };
 
 /**
@@ -99,6 +106,7 @@ export const NEEDS_SHIP_FROM: Record<CourierActiveId, boolean> = {
   fez: false,
   terminal: true,
   travella: true,
+  gigl: true,
 };
 
 /**
@@ -112,6 +120,7 @@ export const QUOTE_COST: Record<CourierActiveId, string | null> = {
   fez: null,
   terminal: null,
   travella: '₦100',
+  gigl: null,
 };
 
 export const COURIER_COPY = {

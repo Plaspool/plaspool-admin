@@ -1,7 +1,8 @@
 import type { Db } from '../../db/client';
 import { logisticsEnv } from './config';
-import type { FezEnv, LogisticsEnv, TerminalEnv, TravellaEnv } from './config';
+import type { FezEnv, GiglEnv, LogisticsEnv, TerminalEnv, TravellaEnv } from './config';
 import { createFezProvider } from './fez/adapter';
+import { createGiglProvider } from './gigl/adapter';
 import type { LogisticsProvider, ProviderId } from './port';
 import { createTerminalProvider } from './terminal/adapter';
 import { createTravellaProvider } from './travella/adapter';
@@ -74,10 +75,12 @@ export const envProviders: {
   fez: ((env: FezEnv) => LogisticsProvider) | null;
   terminal: ((env: TerminalEnv) => LogisticsProvider) | null;
   travella: ((env: TravellaEnv) => LogisticsProvider) | null;
+  gigl: ((env: GiglEnv) => LogisticsProvider) | null;
 } = {
   fez: (env) => createFezProvider(env),
   terminal: (env) => createTerminalProvider(env),
   travella: (env) => createTravellaProvider(env),
+  gigl: (env) => createGiglProvider(env),
 };
 
 /**
@@ -93,6 +96,7 @@ const buildFromEnv: Record<ProviderId, (env: LogisticsEnv) => LogisticsProvider 
   fez: (env) => (env.fez && envProviders.fez ? envProviders.fez(env.fez) : null),
   terminal: (env) => (env.terminal && envProviders.terminal ? envProviders.terminal(env.terminal) : null),
   travella: (env) => (env.travella && envProviders.travella ? envProviders.travella(env.travella) : null),
+  gigl: (env) => (env.gigl && envProviders.gigl ? envProviders.gigl(env.gigl) : null),
 };
 
 let registered: LogisticsDeps = {};

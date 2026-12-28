@@ -1949,7 +1949,7 @@ function ShipDialog({
          carries one. */
       onDone(mode === 'ship' && Boolean(res.order));
     } catch (cause) {
-      setError(describeCourierError(cause, parcel.provider === 'terminal' ? 'Terminal Africa' : 'Fez Delivery'));
+      setError(describeCourierError(cause, PROVIDER_LABEL[parcel.provider ?? 'manual']));
       setBusy(false);
     }
   }
