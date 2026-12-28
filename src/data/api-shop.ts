@@ -676,7 +676,7 @@ export type FulfillmentStatus = 'pending' | 'shipped' | 'delivered' | 'cancelled
  * keeps the two lists the same length — a courier added on the server but not
  * here fails a typecheck rather than rendering as nothing.
  */
-export type CourierProviderId = 'manual' | 'fez' | 'terminal' | 'travella';
+export type CourierProviderId = 'manual' | 'fez' | 'terminal' | 'travella' | 'gigl';
 /** The couriers that can actually CARRY a parcel — everything except `manual`. */
 export type CourierActiveId = Exclude<CourierProviderId, 'manual'>;
 export type CourierState =

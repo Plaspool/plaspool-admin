@@ -25,6 +25,8 @@ export const TERMINAL_LIVE_URL = 'https://api.terminal.africa/v1';
  * `TRAVELLA_BASE_URL` exists only for a future host change.
  */
 export const TRAVELLA_BASE_URL = 'https://api.travella.io/v1';
+export const GIGL_SANDBOX_URL = 'https://dev-thirdpartynode.theagilitysystems.com';
+export const GIGL_LIVE_URL = 'https://thirdpartynode.theagilitysystems.com';
 
 /**
  * TRIMMED, NOT MERELY NON-BLANK, and that is a repair rather than a tidy-up.
@@ -68,12 +70,17 @@ const Schema = z.object({
    * would be wrong in exactly the direction that matters.
    */
   TRAVELLA_CHECKOUT_QUOTES: opt(),
+  GIGL_EMAIL: opt(),
+  GIGL_PASSWORD: opt(),
+  GIGL_WEBHOOK_SECRET: opt(),
+  GIGL_BASE_URL: opt(),
 });
 
 export interface FezEnv { userId: string; password: string; secretKey: string | null; baseUrl: string }
 export interface TerminalEnv { secretKey: string; baseUrl: string }
 export interface TravellaEnv { apiKey: string; webhookSecret: string | null; baseUrl: string; checkoutQuotes: boolean }
-export interface LogisticsEnv { fez: FezEnv | null; terminal: TerminalEnv | null; travella: TravellaEnv | null }
+export interface GiglEnv { email: string; password: string; webhookSecret: string | null; baseUrl: string }
+export interface LogisticsEnv { fez: FezEnv | null; terminal: TerminalEnv | null; travella: TravellaEnv | null; gigl: GiglEnv | null }
 
 let cached: LogisticsEnv | null = null;
 
@@ -106,6 +113,9 @@ export function logisticsEnv(): LogisticsEnv {
         baseUrl: trimSlash(e.TRAVELLA_BASE_URL ?? TRAVELLA_BASE_URL),
         checkoutQuotes: /^(1|true|yes|on)$/i.test(e.TRAVELLA_CHECKOUT_QUOTES ?? ''),
       }
+      : null,
+    gigl: e.GIGL_EMAIL && e.GIGL_PASSWORD
+      ? { email: e.GIGL_EMAIL, password: e.GIGL_PASSWORD, webhookSecret: e.GIGL_WEBHOOK_SECRET ?? null, baseUrl: trimSlash(e.GIGL_BASE_URL ?? GIGL_SANDBOX_URL) }
       : null,
   };
   return cached;

@@ -444,6 +444,7 @@ const VALIDATES_CITY: Record<ProviderSetting, boolean> = {
   fez: false,
   terminal: true,
   travella: false,
+  gigl: false,
 };
 
 /**

@@ -10,7 +10,7 @@ import { NotFoundError } from '../../repo/errors';
 import { loadTemplates } from '../../email/system-templates';
 import { ADDRESS_MAX_LENGTHS } from '../settings/config';
 import { companyShipFrom, shipFromMissing } from './address';
-import { FEZ_LIVE_URL, TERMINAL_LIVE_URL, environmentOf, logisticsEnv } from './config';
+import { FEZ_LIVE_URL, GIGL_LIVE_URL, TERMINAL_LIVE_URL, environmentOf, logisticsEnv } from './config';
 import { resolveLogisticsDeps } from './deps';
 import { DiagnosticsBody, acceptedNames, runDiagnostic } from './diagnostics';
 import { refreshExports } from './exports';
@@ -233,6 +233,12 @@ async function settingsView(
         webhookReady: travellaConfigured && env.travella?.webhookSecret != null,
         environment: 'unknown' as const,
         webhookUrl: `${base}${webhookPath('travella')}`,
+      },
+      gigl: {
+        configured: deps.providerFor('gigl') !== null,
+        webhookReady: env.gigl?.webhookSecret != null,
+        environment: environmentOf(env.gigl?.baseUrl ?? '', GIGL_LIVE_URL),
+        webhookUrl: `${base}${webhookPath('gigl')}`,
       },
     },
     variantsMissingWeight: coverage.missing,

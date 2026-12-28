@@ -6,6 +6,7 @@ import { supportEmail } from '../orders/mailer';
 import { companyShipFrom, shipFromMissing } from './address';
 import { logisticsEnv } from './config';
 import type { LogisticsEnv } from './config';
+import { encryptGiglWebhook } from './gigl/webhook';
 import type { ResolvedLogisticsDeps } from './deps';
 import { newLogisticsId } from './ids';
 import { LogisticsError, NEEDS_SHIP_FROM, PROVIDER_IDS, QUOTE_IS_CHARGED } from './port';
@@ -365,6 +366,7 @@ const SECRET_ENV: Record<ProviderId, string> = {
   fez: 'FEZ_SECRET_KEY',
   terminal: 'TERMINAL_SECRET_KEY',
   travella: 'TRAVELLA_WEBHOOK_SECRET',
+  gigl: 'GIGL_WEBHOOK_SECRET',
 };
 
 /**
@@ -381,6 +383,7 @@ const SECRET_OF: Record<ProviderId, (env: LogisticsEnv) => string | null> = {
   fez: (env) => env.fez?.secretKey ?? null,
   terminal: (env) => env.terminal?.secretKey ?? null,
   travella: (env) => env.travella?.webhookSecret ?? null,
+  gigl: (env) => env.gigl?.webhookSecret ?? null,
 };
 
 /**
@@ -459,6 +462,10 @@ const SELF_TEST_SIG: Record<ProviderId, (reference: string, secretKey: string, n
       },
     };
   },
+  gigl: (reference, secretKey) => ({
+    body: encryptGiglWebhook({ Waybill: reference, Status: 'SHIPMENT ENROUTE DELIVERY', StatusCode: 'MSHC' }, secretKey),
+    headers: {},
+  }),
 };
 
 function signedSelfTest(

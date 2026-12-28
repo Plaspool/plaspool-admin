@@ -39,6 +39,21 @@ const TRAVELLA: Record<string, CourierState> = {
   delivered: 'delivered', 'delivery-failed': 'failed', failed: 'failed',
   cancelled: 'cancelled', canceled: 'cancelled', returned: 'returned',
 };
+/* GIGL scan codes. A missed delivery stays in transit because GIGL tries again, and a failed parcel is no longer checked. */
+const GIGL: Record<string, CourierState> = {
+  mcrt: 'booked', crt: 'booked', mapt: 'booked', menp: 'booked', dlp: 'booked', apfs: 'booked',
+  picked: 'picked_up', mpik: 'picked_up',
+  mshc: 'in_transit', msvc: 'in_transit', mdse: 'in_transit', mafd: 'in_transit', mrtd: 'in_transit',
+  apt: 'in_transit', arp: 'in_transit', dpc: 'in_transit', adf: 'in_transit', arf: 'in_transit', ahd: 'in_transit',
+  ast: 'in_transit', dst: 'in_transit', dsc: 'in_transit', dtr: 'in_transit', aro: 'in_transit', tro: 'in_transit',
+  gop: 'in_transit', acc: 'in_transit', dcc: 'in_transit', wc: 'in_transit', ofdu: 'in_transit', srr: 'in_transit',
+  mrr: 'in_transit', srhub: 'in_transit', src: 'in_transit', dld: 'in_transit',
+  dfa: 'in_transit', fid: 'in_transit', atd: 'in_transit', matd: 'in_transit',
+  mahd: 'delivered', shd: 'delivered', okc: 'delivered', okt: 'delivered',
+  mscc: 'cancelled', mscp: 'cancelled', ssc: 'cancelled',
+  mrte: 'returned', rtninit: 'returned', ssr: 'returned',
+  dash: 'failed', sdr: 'failed',
+};
 
 /**
  * ONE TABLE PER COURIER, KEYED BY THE UNION. `Record<ProviderId, …>` and not a
@@ -49,7 +64,7 @@ const TRAVELLA: Record<string, CourierState> = {
  * tables, but `out_for_delivery` and `delivery_failed` do not, so a Travella
  * parcel would have read `unknown` while moving.
  */
-const TABLES: Record<ProviderId, Record<string, CourierState>> = { fez: FEZ, terminal: TERMINAL, travella: TRAVELLA };
+const TABLES: Record<ProviderId, Record<string, CourierState>> = { fez: FEZ, terminal: TERMINAL, travella: TRAVELLA, gigl: GIGL };
 
 /**
  * Map a courier's own status word, and SAY SO WHEN WE CANNOT.
@@ -96,6 +111,7 @@ function mapStatus(
 export function fezState(raw: string): CourierState { return mapStatus('fez', FEZ, raw); }
 export function terminalState(raw: string): CourierState { return mapStatus('terminal', TERMINAL, raw); }
 export function travellaState(raw: string): CourierState { return mapStatus('travella', TRAVELLA, raw); }
+export function giglState(raw: string): CourierState { return mapStatus('gigl', GIGL, raw); }
 export function courierStateOf(provider: ProviderId, raw: string): CourierState {
   return mapStatus(provider, TABLES[provider], raw);
 }
