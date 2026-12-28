@@ -338,6 +338,21 @@ export const COURIER_COPY = {
     packFirst: (label: string) =>
       `Pack the items into a parcel first — whatever is left stays open for the next one. You'll book ${label} for it on the next screen.`,
   },
+  automatic: {
+    title: 'Checkout and automatic shipping',
+    choice: 'Let customers choose their courier',
+    choiceHint: 'Checkout shows a price from each courier below. When off, they see one price, from the courier selected above.',
+    noCouriers: 'No courier can give prices at checkout yet. Pick one below, or let customers choose, before booking automatically.',
+    choiceNone: 'Connect a courier that can give prices first.',
+    show: 'Couriers to show',
+    noPrice: 'Not ready to give prices yet',
+    combine: 'Cut delivery on a second order',
+    combineHint: 'If a customer’s earlier paid order has not left yet, both go in one parcel. They pay only what the bigger parcel costs extra, which is nothing when the price stays the same.',
+    book: 'Book couriers automatically',
+    bookHint: 'Paid orders are booked with the courier the customer picked, and your courier wallet is charged. Applies to orders paid from the moment you turn it on. If a booking fails, you get an alert and an email to ship it yourself.',
+    wait: 'How long to wait before booking',
+    waitHint: 'Leaves time for a second order to join the parcel.',
+  },
   dialog: {
     title: (label: string, index: number) => `Book Parcel ${index} with ${label}`,
     combinedTitle: (label: string, index: number) => `Book combined Parcel ${index} with ${label}`,

@@ -51,11 +51,12 @@ export function isOrderAlert(alert: OpsAlert): boolean {
   return alert.id.startsWith(ORDER_PREFIX);
 }
 
+const SHIP_PREFIX = 'ship-by-hand-';
 const APPLICATION_PREFIX = 'application-';
 
 /** The alerts worth a chime and a pop-up: a paid order, or somebody asking to join. */
 export function ringsOut(alert: OpsAlert): boolean {
-  return isOrderAlert(alert) || alert.id.startsWith(APPLICATION_PREFIX);
+  return isOrderAlert(alert) || alert.id.startsWith(SHIP_PREFIX) || alert.id.startsWith(APPLICATION_PREFIX);
 }
 
 const NAMED_APPLICATIONS = 5;
@@ -133,6 +134,19 @@ export async function fetchAlerts(signal?: AbortSignal): Promise<OpsAlert[]> {
   ]);
 
   const alerts: OpsAlert[] = [];
+
+  for (const row of stats?.shipByHand ?? []) {
+    alerts.push({
+      id: `${SHIP_PREFIX}${row.orderId}`,
+      source: 'Delivery',
+      tone: 'critical',
+      title: `Please ship order ${row.orderNumber} yourself`,
+      body: row.message,
+      at: row.at,
+      to: `/orders/${row.orderId}`,
+      signature: String(row.at),
+    });
+  }
 
   if (stats && stats.emails.stuck > 0) {
     const n = stats.emails.stuck;

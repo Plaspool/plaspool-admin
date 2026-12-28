@@ -104,6 +104,7 @@ export const shopCarts = pgTable(
     status: text('status').$type<'open' | 'converting' | 'converted' | 'abandoned'>().notNull(),
     email: text('email'),
     shippingOptionId: text('shipping_option_id'),
+    deliveryEmail: text('delivery_email'),
     taxZone: text('tax_zone'),
     /** THE FROZEN TOTALS. `CheckoutPort.totals()` reads this and never
      * recomputes (brief §5). */

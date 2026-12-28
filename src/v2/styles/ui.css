@@ -691,7 +691,7 @@
   border-color: var(--ink-strong);
 }
 
-.check input:indeterminate {
+.check input[type='checkbox']:indeterminate {
   background: var(--ink-strong) url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' stroke='white' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='M4 8h8'/%3E%3C/svg%3E")
     center / 12px no-repeat;
   border-color: var(--ink-strong);
@@ -1074,6 +1074,7 @@
   }
 
   .banner__action {
+    flex: 1 0 calc(100% - 1.75rem - var(--s3));
     margin-left: calc(1.75rem + var(--s3));
   }
 }

@@ -213,7 +213,7 @@ export function registerShopTools(
   tool(server, 'set_delivery', {
     description:
       'Set where the basket is delivered and how. Leave address out to use the last one they ordered to. Returns the delivery options; the cheapest is chosen unless you pass deliveryOptionId from an earlier result.',
-    input: { address: Address.optional(), deliveryOptionId: z.string().max(64).optional() },
+    input: { address: Address.optional(), deliveryOptionId: z.string().max(160).optional() },
     hints: { ...WRITE, idempotentHint: true },
     run: async ({ address, deliveryOptionId }) => {
       const id = await needCart();

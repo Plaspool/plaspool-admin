@@ -31,6 +31,7 @@ import type { SameUnion } from './port';
 import {
   BOOKS_FROM_QUOTE,
   PRICES_BY_WEIGHT,
+  PROVIDER_IDS,
   QUOTE_IS_CHARGED,
   REQUOTES_AT_BOOK,
 } from './port';
@@ -373,20 +374,27 @@ interface Preflight {
  * screen depends on: which courier, is it wired here, does the parcel exist,
  * is it free to be booked.
  */
+/** With every delivery switch off, the shop's own courier books everything. */
+export const followsOrder = (s: LogisticsSettings): boolean =>
+  s.courierChoice || s.combineShipping || s.autoBookFrom !== null;
+
 async function preflight(
   db: Db,
   deps: ResolvedLogisticsDeps,
   fulfillmentId: string,
+  wanted: ProviderId | null = null,
 ): Promise<Preflight | Refusal | null> {
   const settings = await getLogisticsSettings(db);
-  if (settings.provider === 'manual') return { refused: 'provider_manual' };
-
-  const providerId: ProviderId = settings.provider;
-  const provider = deps.providerFor(providerId);
-  if (!provider) return { refused: 'provider_not_configured' };
+  if (settings.provider === 'manual' && !settings.courierChoice && !wanted) return { refused: 'provider_manual' };
 
   const ctx = await load(db, fulfillmentId);
   if (!ctx) return null;
+  /* The courier the customer's price came from, unless staff pick another. */
+  const priced = followsOrder(settings) ? PROVIDER_IDS.find((id) => id === ctx.order.order.courierProvider) : undefined;
+  const providerId = wanted ?? (priced && deps.providerFor(priced) ? priced : settings.provider);
+  if (providerId === 'manual') return { refused: 'provider_manual' };
+  const provider = deps.providerFor(providerId);
+  if (!provider) return { refused: 'provider_not_configured' };
   if (ctx.f.status !== 'pending' || !REBOOKABLE.has(ctx.f.courierState)) {
     return { refused: 'already_booked' };
   }
@@ -431,8 +439,9 @@ export async function quoteParcel(
   fulfillmentId: string,
   now: number,
   routingCity?: string | null,
+  wanted?: ProviderId | null,
 ): Promise<QuoteResponse | Refusal | null> {
-  const pre = await preflight(db, deps, fulfillmentId);
+  const pre = await preflight(db, deps, fulfillmentId, wanted);
   if (pre === null || 'refused' in pre) return pre;
   const { settings, providerId, provider, f, members } = pre;
   const { input, missing } = members
@@ -527,12 +536,13 @@ export async function bookParcel(
   a: {
     optionId: string;
     quoteRef: string | null;
-    actorId: string;
+    actorId: string | null;
     now: number;
     routingCity?: string | null;
+    provider?: ProviderId | null;
   },
 ): Promise<Fulfillment | Refusal | null> {
-  const pre = await preflight(db, deps, fulfillmentId);
+  const pre = await preflight(db, deps, fulfillmentId, a.provider);
   if (pre === null || 'refused' in pre) return pre;
   const { settings, providerId, provider, f, members } = pre;
   const { input, missing } = members
@@ -608,14 +618,10 @@ export async function bookParcel(
       message: `Booked with ${booked.carrier}${cost == null ? '' : ` · ${naira(cost)}`} · ${booked.trackingNumber} · ${input.orderNumber}`,
     }, pre.snapshot);
   } catch (err) {
-    /*
-     * SOMEBODY GOT THERE FIRST, and the courier has already been asked — which
-     * is why this is caught rather than pre-checked. The parcel now carries
-     * the other booking; this one is a duplicate the operator has to call off
-     * with the courier, and the honest answer is the same 409 a second press
-     * of the button gets.
-     */
-    if (err instanceof CourierConflictError) return { refused: 'already_booked' };
+    /* The courier has already taken this booking, so it must never read as "nothing was booked". */
+    if (err instanceof CourierConflictError) {
+      throw new LogisticsError('provider_unavailable', 'The parcel changed while it was being booked. It may already be booked, so check your courier account before trying again.');
+    }
     throw err;
   }
 }

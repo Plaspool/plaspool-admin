@@ -17,6 +17,7 @@ import {
   startCheckout,
   thawCheckout,
 } from '../checkout/repo';
+import { OPTION_ID_MAX } from '../../logistics/option-id';
 import { setAddOnChoice } from '../checkout/add-ons';
 import { loadShippingZonesForCheckout } from '../checkout/shipping-zones-repo';
 import { loadDeliveryRules } from '../../settings/repo';
@@ -159,6 +160,7 @@ export function checkoutRoutes(deps: ShopCartDeps): Hono<ShopEnv> {
       cartId: cart.id,
       shipping: body.shipping,
       billing: body.billing ?? null,
+      email: body.email,
       baseRevision: body.baseRevision,
     });
     /* `refusal` RIDES BESIDE THE OPTIONS AND NEVER REPLACES A 4xx. The address
@@ -600,6 +602,7 @@ function refusePricing(c: Context<ShopEnv>, result: PricingRefusal) {
   if (result.reason === 'discount_rejected') {
     return c.json({ error: 'discount_rejected', reason: result.discountReason }, 409);
   }
+  if (result.reason === 'shipping_changed') return c.json({ error: 'shipping_changed' }, 409);
   /* `operation` keeps carrying the reason here for the consumers that
      already read it that way; `reason` says the same thing in the field
      that only ever means why. Same value, two keys, nothing broken. */
@@ -760,11 +763,17 @@ export const Address = z
   }));
 
 const AddressesBody = z
-  .object({ shipping: Address, billing: Address.nullable().optional(), baseRevision: Base })
+  .object({
+    shipping: Address,
+    billing: Address.nullable().optional(),
+    /** Only used to find an earlier order this one can travel with. */
+    email: str().trim().email().max(320).optional(),
+    baseRevision: Base,
+  })
   .strict();
 
 const ShippingBody = z
-  .object({ optionId: str().min(1).max(64), baseRevision: Base })
+  .object({ optionId: str().min(1).max(OPTION_ID_MAX), baseRevision: Base })
   .strict();
 
 const BaseOnlyBody = z.object({ baseRevision: Base }).strict();

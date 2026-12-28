@@ -722,6 +722,13 @@
                         "when":  1799250000000,
                         "tag":  "1730_gigl_provider",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  103,
+                        "version":  "7",
+                        "when":  1799260000000,
+                        "tag":  "1740_delivery_choice",
+                        "breakpoints":  true
                     }
                 ]
 }

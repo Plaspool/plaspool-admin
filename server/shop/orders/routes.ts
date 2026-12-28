@@ -70,6 +70,7 @@ import {
 import { MAX_SEARCH_LENGTH, readOrderByNumber, searchOrders } from '../admin/orders';
 import { changeOrderItem } from './repo/change-item';
 import { readRestock, restockCancelledOrder } from './repo/restock';
+import { bookingNow, leaveToStaff, orderDelivery } from '../logistics/dispatch';
 import { boxLinesFor, boxShortAt, listBoxFills, revealedBoxes, saveBoxFill } from '../boxes/fills';
 import { processMysteryBoxes } from '../boxes/auto';
 import { returnBoxItemsToStock } from '../boxes/restock';
@@ -79,6 +80,7 @@ import {
   cancelShipmentGroupMember,
   combineShipping,
   deliverShipmentGroup,
+  listShipmentGroupMembers,
   shipmentGroupSummary,
   shipShipmentGroup,
   unbookedGroupIdForOrder,
@@ -596,6 +598,8 @@ function registerAdminRoutes(
   /** Detach an unbooked group, keeping each member as a standalone pending parcel. */
   routes.delete('/admin/shipment-groups/:groupId', auth, async (c) => {
     const db = currentDb(c);
+    const members = await listShipmentGroupMembers(db, pathParam(c, 'groupId'));
+    if (await bookingNow(db, members.map((m) => m.orderId), deps().now())) return c.json({ error: 'booking_now' }, 409);
     await ungroupShipping(db, pathParam(c, 'groupId'), currentUser(c).id, deps().now());
     return c.json({ ok: true });
   });
@@ -641,6 +645,7 @@ function registerAdminRoutes(
     const db = currentDb(c);
     const body = await readJson(c, ChangeItemBody);
     const read = await requireOrder(db, pathParam(c, 'id'));
+    if (await bookingNow(db, [read.order.id], deps().now())) return c.json({ error: 'booking_now' }, 409);
     const after = await changeOrderItem(
       db,
       read.order.id,
@@ -650,6 +655,15 @@ function registerAdminRoutes(
       deps().now(),
     );
     return c.json(await orderDetail(db, after, deps()));
+  });
+
+  routes.post('/admin/orders/:id/ship-by-hand', auth, async (c) => {
+    const id = pathParam(c, 'id');
+    const db = currentDb(c);
+    const read = await readOrder(db, id);
+    if (!read) throw new NotFoundError(id);
+    if (!(await leaveToStaff(db, id, deps().now()))) return c.json({ error: 'booking_now' }, 409);
+    return c.json(await orderDetail(db, read, deps()));
   });
 
   /** Every save of an order, newest first — the edit history. */
@@ -710,6 +724,7 @@ function registerAdminRoutes(
     const db = currentDb(c);
     const body = await readJson(c, FulfillmentBody);
     const read = await requireOrder(db, pathParam(c, 'id'));
+    if (await bookingNow(db, [read.order.id], deps().now())) return c.json({ error: 'booking_now' }, 409);
     const fulfillment = await createFulfillment(
       db,
       read.order.id,
@@ -744,6 +759,7 @@ function registerAdminRoutes(
     const id = pathParam(c, 'id');
     const existing = await readFulfillment(db, id);
     if (!existing) throw new NotFoundError(id);
+    if (await bookingNow(db, [existing.fulfillment.orderId], deps().now())) return c.json({ error: 'booking_now' }, 409);
 
     const actorId = currentUser(c).id;
     const now = deps().now();
@@ -1020,6 +1036,7 @@ function registerAdminRoutes(
     const db = currentDb(c);
     const body = await readJsonOrEmpty(c, CancelBody);
     const read = await requireOrder(db, pathParam(c, 'id'));
+    if (await bookingNow(db, [read.order.id], deps().now())) return c.json({ error: 'booking_now' }, 409);
 
     /*
      * AN UNPAID ORDER MUST NEVER REACH A REFUND PATH (task-d3, verbatim).
@@ -1323,6 +1340,12 @@ async function runSweep(c: Context<AppEnv>, d: ResolvedDeps) {
    * parcel, and the sweep's answer is read by an operator.
    */
   const couriers = d.syncCouriers ? await d.syncCouriers(db, now) : null;
+  const dispatched = d.dispatchParcels
+    ? await d.dispatchParcels(db, now).catch((err: unknown) => {
+        console.error('[sweep] dispatch failed', err instanceof Error ? err.message : err);
+        return { error: 'dispatch_failed' };
+      })
+    : null;
   /*
    * THE DAILY EXCHANGE RATES (1160), after the courier pass and for the same
    * reason: nothing above depends on them. `refreshFeedRates` asks a feed only
@@ -1358,6 +1381,7 @@ async function runSweep(c: Context<AppEnv>, d: ResolvedDeps) {
     mysteryBoxes,
     emails,
     couriers,
+    dispatched,
     rates,
     seeded,
     passes: events.passes,
@@ -1465,6 +1489,7 @@ async function orderDetail(db: Db, read: OrderRead, deps: ResolvedDeps) {
     ),
     shippingMatches,
     existingUnbookedGroupId,
+    delivery: await orderDelivery(db, read),
     timeline: await withActorNames(db, await listTimeline(db, read.order.id)),
     /*
      * THE EMAIL INTENTS ARE PART OF THE ADMIN VIEW, and brief §5 says why: "an email you

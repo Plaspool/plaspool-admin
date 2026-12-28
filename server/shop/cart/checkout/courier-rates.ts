@@ -2,14 +2,16 @@ import { money } from '../../../../shared/commerce/money';
 import type { AddressSnapshot } from '../../../../shared/commerce/events';
 import type { ShippingQuote } from '../../../../shared/commerce/ports';
 import type { Db } from '../../../db/client';
-import { fezStateName } from '../../logistics/address';
+import { fezStateName, shipFromMissing } from '../../logistics/address';
 import { logisticsEnv } from '../../logistics/config';
 import type { LogisticsEnv } from '../../logistics/config';
 import { resolveLogisticsDeps } from '../../logistics/deps';
 import { matchExport, readExports } from '../../logistics/exports';
-import { PRICES_BY_DISTANCE, PROVIDER_IDS, QUOTE_IS_CHARGED } from '../../logistics/port';
-import type { ParcelInput, ParcelLine, ProviderId } from '../../logistics/port';
-import { activeCourier, getLogisticsSettings } from '../../logistics/repo';
+import { NEEDS_SHIP_FROM, PRICES_BY_DISTANCE, PROVIDER_IDS, QUOTE_IS_CHARGED } from '../../logistics/port';
+import type { LogisticsProvider, ParcelInput, ParcelLine, ProviderId } from '../../logistics/port';
+import { courierOptionId, isCourierOptionId, parseCourierOption } from '../../logistics/option-id';
+import { getLogisticsSettings } from '../../logistics/repo';
+import type { LogisticsSettings } from '../../logistics/repo';
 import { declaredValueMinor } from '../../logistics/weights';
 import type { CartLine } from '../cart/repo';
 import type { CatalogPort } from '../catalog-port';
@@ -122,35 +124,11 @@ class QuoteTimeout extends Error {
  * writes its own id. Nothing downstream parses an id the server did not write.
  * ═══════════════════════════════════════════════════════════════════════════
  */
-export function courierOptionId(provider: ProviderId, amountMinor: number): string {
-  return `${provider}:${amountMinor}`;
-}
-
-/**
- * WHICH COURIER A STORED OPTION ID NAMES, and the name list comes from
- * `PROVIDER_IDS` rather than a hand-written alternation. A literal
- * `(fez|terminal)` here would have made a third courier's price unreadable:
- * `amountFromCourierOptionId` returns `null`, the freeze in `repo.ts` sees no
- * courier amount, and the order silently reprices off the zone table after the
- * shopper agreed to a quote.
- */
-const OPTION_ID = new RegExp(`^(${PROVIDER_IDS.join('|')}):(\\d+)$`);
-const OPTION_PREFIX = new RegExp(`^(${PROVIDER_IDS.join('|')}):`);
-
-function providerFromOptionId(optionId: string): ProviderId | null {
-  const m = OPTION_PREFIX.exec(optionId);
-  return m ? (m[1] as ProviderId) : null;
-}
+export { isCourierOptionId };
 
 /** The amount in a server-written courier option id, or `null` for any other id. */
 export function amountFromCourierOptionId(optionId: string): number | null {
-  const m = OPTION_ID.exec(optionId);
-  return m ? Number(m[2]) : null;
-}
-
-/** Whether an id names a courier-priced option at all — prefix only, no amount. */
-export function isCourierOptionId(optionId: string): boolean {
-  return OPTION_PREFIX.test(optionId);
+  return parseCourierOption(optionId)?.amountMinor ?? null;
 }
 
 /** Up to the next whole ₦1,000. Already-round amounts are left alone. */
@@ -158,12 +136,14 @@ export function roundUp(amountMinor: number, to = ROUND_UP_TO_MINOR): number {
   return Math.ceil(amountMinor / to) * to;
 }
 
+type RateLine = Pick<CartLine, 'id' | 'variantId' | 'qty'>;
+
 /**
  * Grams for the whole basket, with `DEFAULT_ITEM_GRAMS` standing in for every
  * unit the catalogue cannot weigh. The box itself is added once.
  */
 function basketGrams(
-  lines: readonly CartLine[],
+  lines: readonly RateLine[],
   weights: Map<string, number | null>,
   packagingKg: number,
 ): number {
@@ -174,7 +154,21 @@ function basketGrams(
   return goods + Math.round(packagingKg * 1000);
 }
 
-const cache = new Map<string, { amountMinor: number; eta?: string; at: number }>();
+/** One courier company's price, rounded up. */
+export interface CourierPrice {
+  carrier: string | null;
+  amountMinor: number;
+  eta?: string;
+  description?: string;
+}
+
+type Answer = CourierPrice[] | { refused: { code: string; message: string } } | null;
+
+const cache = new Map<string, { prices: CourierPrice[]; at: number }>();
+
+/** How long shoppers wait when several couriers are asked at once. */
+const CHOICE_DEADLINE_MS = 8_000;
+const MAX_CHOICES = 8;
 
 /**
  * The courier's price for this basket to this address, rounded up — or `null`
@@ -204,107 +198,80 @@ export type CourierOutcome =
   | { kind: 'refused'; code: string; message: string }
   | null;
 
-export async function courierShippingOptions(
+interface RateRequest {
+  lines: readonly RateLine[];
+  address: AddressSnapshot;
+  currency: string;
+  taxable: boolean;
+  /**
+   * TITLE, SKU, PRICE AND WEIGHT PER LINE, all four of which a courier
+   * wants and none of which Cart owns. Terminal refuses a parcel whose
+   * items have no description or no value (both measured against its
+   * sandbox, 2026-09-09); Fez reads only the weight. Asking Catalog once
+   * per line is what `priceCheckout` already does a few lines further on.
+   */
+  catalog: CatalogPort;
+}
+
+/** The couriers a shopper may be quoted, in the order the shop lists them. */
+export function checkoutCouriers(settings: LogisticsSettings): ProviderId[] {
+  const wanted = settings.courierChoice
+    ? PROVIDER_IDS.filter((id) => settings.choiceCouriers === null || settings.choiceCouriers.includes(id))
+    : settings.provider === 'manual' ? [] : [settings.provider];
+  return wanted.filter((id) => canQuote(settings, id));
+}
+
+export function canQuote(settings: LogisticsSettings, id: ProviderId): boolean {
+  if (resolveLogisticsDeps().providerFor(id) === null || !checkoutPricingAllowed(id)) return false;
+  return !NEEDS_SHIP_FROM[id] || shipFromMissing(settings.shipFrom).length === 0;
+}
+
+/** Whole kilos, the weight a price is kept against. */
+export function billedKg(lines: readonly RateLine[], weights: Map<string, number | null>, packagingKg: number): number {
+  return Math.max(1, Math.ceil(basketGrams(lines, weights, packagingKg) / 1000));
+}
+
+/** What one courier charges to carry these lines. `null` means it could not be asked. */
+export async function askCourier(
   db: Db,
-  a: {
-    lines: readonly CartLine[];
-    address: AddressSnapshot;
-    currency: string;
-    taxable: boolean;
-    /**
-     * TITLE, SKU, PRICE AND WEIGHT PER LINE, all four of which a courier
-     * wants and none of which Cart owns. Terminal refuses a parcel whose
-     * items have no description or no value (both measured against its
-     * sandbox, 2026-09-09); Fez reads only the weight. Asking Catalog once
-     * per line is what `priceCheckout` already does a few lines further on.
-     */
-    catalog: CatalogPort;
-  },
-): Promise<CourierOutcome> {
-  if (a.lines.length === 0) return null;
-
-  let provider: ProviderId;
-  try {
-    const setting = await activeCourier(db);
-    if (setting === 'manual') return null;
-    provider = setting;
-  } catch {
-    return null;
-  }
-
-  const deps = resolveLogisticsDeps();
-  const adapter = deps.providerFor(provider);
+  settings: LogisticsSettings,
+  provider: ProviderId,
+  a: RateRequest,
+  fresh = false,
+): Promise<Answer> {
+  const adapter = resolveLogisticsDeps().providerFor(provider);
   if (!adapter) return null;
-
-  /* Asks before the adapter is called, because the thing being gated is the
-     call — not what came back from it. */
-  if (!checkoutPricingAllowed(provider)) return null;
-
   try {
-    const settings = await getLogisticsSettings(db);
     const quotes = await Promise.all(
       a.lines.map((line) => a.catalog.quote(db, line.variantId).then((q) => ({ line, q }))),
     );
-    /* `shippingWeightGrams`, not `weightGrams` (migration 1180): the number a
-       courier is priced on, already resolved to the displayed weight for every
-       variant that carries no override. */
-    const weights = new Map(
-      quotes.map(({ line, q }) => [line.variantId, q?.shippingWeightGrams ?? null]),
-    );
-    const grams = basketGrams(a.lines, weights, settings.packaging.weightKg);
+    const weights = new Map(quotes.map(({ line, q }) => [line.variantId, q?.shippingWeightGrams ?? null]));
+    const kg = billedKg(a.lines, weights, settings.packaging.weightKg);
 
-    /* The courier's own banding is coarser than this, so a cache keyed on whole
-       kilograms answers most repeat baskets to the same state without a call. */
-    const kg = Math.max(1, Math.ceil(grams / 1000));
+    if (a.address.countryCode.trim().toUpperCase() !== HOME_COUNTRY) {
+      return await exportPrice(db, provider, adapter, a, kg, settings.shipFrom?.region ?? null);
+    }
+
     const region = a.address.region ?? a.address.city;
     const local = PRICES_BY_DISTANCE[provider] && fezStateName(region) === fezStateName(settings.shipFrom?.region ?? '');
     const street = local ? `:${a.address.line1}:${a.address.city}`.toLowerCase() : '';
     const key = `${provider}:${region.toLowerCase()}${street}:${kg}`;
-    const hit = cache.get(key);
     const now = Date.now();
-    if (hit && now - hit.at < CACHE_TTL_MS) {
-      return {
-        kind: 'quoted',
-        options: [toQuote(provider, hit.amountMinor, hit.eta, a.currency, a.taxable, DOOR_DESCRIPTION)],
-      };
-    }
+    const hit = cache.get(key);
+    if (!fresh && hit && now - hit.at < CACHE_TTL_MS) return hit.prices;
 
+    /* A LINE THE CATALOGUE CANNOT WEIGH IS SENT AS 1 KG, not dropped and not
+       zero: a parcel priced light is a parcel the shop pays the difference on. */
     const items: ParcelLine[] = quotes.map(({ line, q }) => ({
       orderLineId: line.id,
       variantId: line.variantId,
-      /* TERMINAL REFUSES A PARCEL WHOSE ITEMS CARRY NO DESCRIPTION OR NO
-         VALUE — "1 or more of your items is missing a description", then
-         "...has an invalid value" — where Fez reads neither. Both measured
-         against Terminal's sandbox, 2026-09-09. The fallbacks below are for
-         a variant Catalog cannot resolve at all, which is rare and must not
-         cost the shopper a delivery price. */
       title: q?.title || 'Item',
       sku: q?.sku || line.variantId,
       qty: line.qty,
       unitMinor: q?.price.amount ?? 0,
-      /* The SAME substitution `basketGrams` made, so the adapter's own total
-         agrees with the one this cache was keyed on. */
       weightGrams: q?.shippingWeightGrams ?? DEFAULT_ITEM_GRAMS,
     }));
-
-    /*
-     * ======================================================================
-     * ABROAD IS A DIFFERENT API, NOT A DIFFERENT ARGUMENT. The domestic quote
-     * takes a Nigerian state name, so an address in Accra came back as "The
-     * selected state is invalid" and every international shopper silently got
-     * the flat rate. Exports have their own endpoints, their own integer
-     * destination ids and their own weight brackets.
-     * ======================================================================
-     */
-    if (a.address.countryCode.trim().toUpperCase() !== HOME_COUNTRY) {
-      return await exportQuote(db, provider, adapter, a, kg, settings.shipFrom?.region ?? null);
-    }
-
     const input: ParcelInput = {
-      /* NO FULFILMENT EXISTS YET — there is no order. Both fields are read by
-         `book()` and by nothing on the quote path (Fez posts state and weight;
-         Terminal posts addresses and parcels), so a quote for a basket names
-         the basket. */
       fulfillmentId: 'quote',
       orderNumber: 'quote',
       to: {
@@ -317,8 +284,6 @@ export async function courierShippingOptions(
         region: a.address.region ?? '',
         postalCode: a.address.postalCode,
         countryCode: a.address.countryCode,
-        /* Optional on the snapshot (absent on every address written before 1020)
-           and `null` on the wire mean the same thing to every adapter. */
         routingCity: a.address.routingCity ?? null,
       },
       from: settings.shipFrom,
@@ -328,10 +293,7 @@ export async function courierShippingOptions(
       packagingRef: settings.terminalPackagingId,
     };
 
-    /* The courier's own client has a timeout; this one bounds the SHOPPER's
-       wait, and is a per-courier budget because a shared one would be the
-       fastest courier's number wearing the slowest one's clothes. */
-    const budget = QUOTE_DEADLINE_MS[provider];
+    const budget = settings.courierChoice ? Math.min(QUOTE_DEADLINE_MS[provider], CHOICE_DEADLINE_MS) : QUOTE_DEADLINE_MS[provider];
     let deadline: ReturnType<typeof setTimeout> | undefined;
     const result = await Promise.race([
       adapter.quote(input),
@@ -339,34 +301,75 @@ export async function courierShippingOptions(
         deadline = setTimeout(() => reject(new QuoteTimeout(budget)), budget);
       }),
     ]).finally(() => clearTimeout(deadline));
-    const cheapest = result.options.reduce<(typeof result.options)[number] | null>(
-      (best, o) => (best == null || o.amountMinor < best.amountMinor ? o : best),
-      null,
-    );
-    if (!cheapest) return null;
 
-    const amountMinor = roundUp(cheapest.amountMinor);
-    cache.set(key, { amountMinor, eta: cheapest.eta, at: now });
-    return {
-      kind: 'quoted',
-      options: [toQuote(provider, amountMinor, cheapest.eta, a.currency, a.taxable, DOOR_DESCRIPTION)],
-    };
+    /* The cheapest is picked on the courier's own price, before rounding. */
+    const best = new Map<string, CourierPrice>();
+    for (const o of [...result.options].sort((x, y) => x.amountMinor - y.amountMinor)) {
+      if (best.has(o.carrier)) continue;
+      best.set(o.carrier, { carrier: o.carrier, amountMinor: roundUp(o.amountMinor), ...(o.eta ? { eta: o.eta } : {}) });
+    }
+    const prices = [...best.values()];
+    if (prices.length === 0) return null;
+    cache.set(key, { prices, at: now });
+    return prices;
   } catch (err) {
-    /* EVERY refusal lands here on purpose — bad credentials, a state the courier
-       does not serve, a timeout, a 500. The shopper gets the owner's hand-set
-       rate and the checkout keeps working; nothing about a courier's bad
-       afternoon should be able to stop the shop taking money.
-       BUT IT IS SAID OUT LOUD. A silent fallback is indistinguishable from a
-       working courier — the shop would quietly sell delivery at a flat rate it
-       thought it had stopped using, which is the failure this whole change
-       exists to end. One line in the function log is what makes "Fez priced it"
-       and "Fez was down" different events. */
     console.warn(
       `[courier-rates] ${provider} did not quote; falling back to the hand-set rate:`,
       err instanceof Error ? err.message : err,
     );
     return null;
   }
+}
+
+/** Terminal carries for many companies, so a shopper picks the company. The others are one company each. */
+const CARRIES_FOR_MANY: Record<ProviderId, boolean> = { fez: false, terminal: true, travella: false, gigl: false };
+
+export async function courierShippingOptions(
+  db: Db,
+  a: RateRequest & {
+    /** Ask only this courier, for a shopper who has already picked it. */
+    only?: ProviderId;
+  },
+): Promise<CourierOutcome> {
+  if (a.lines.length === 0) return null;
+
+  let settings: LogisticsSettings;
+  try {
+    settings = await getLogisticsSettings(db);
+  } catch {
+    return null;
+  }
+  const couriers = checkoutCouriers(settings).filter((id) => a.only === undefined || id === a.only);
+  const answers = await Promise.all(
+    couriers.map(async (provider) => ({ provider, answer: await askCourier(db, settings, provider, a) })),
+  );
+
+  const options = answers.flatMap(({ provider, answer }) =>
+    !Array.isArray(answer)
+      ? []
+      : (settings.courierChoice ? answer : answer.slice(0, 1)).map((price) =>
+          toQuote(
+            provider,
+            { ...price, carrier: settings.courierChoice && CARRIES_FOR_MANY[provider] ? price.carrier : null },
+            a.currency,
+            a.taxable,
+          ),
+        ),
+  );
+  if (options.length > 0) {
+    options.sort((x, y) => x.amount.amount - y.amount.amount);
+    const seen = new Set<string>();
+    return {
+      kind: 'quoted',
+      options: options
+        .filter((o) => !seen.has(o.label.toLowerCase()) && seen.add(o.label.toLowerCase()))
+        .slice(0, MAX_CHOICES),
+    };
+  }
+  for (const { answer } of answers) {
+    if (answer && !Array.isArray(answer)) return { kind: 'refused', ...answer.refused };
+  }
+  return null;
 }
 
 /**
@@ -378,19 +381,18 @@ export async function courierShippingOptions(
  */
 function toQuote(
   provider: ProviderId,
-  amountMinor: number,
-  eta: string | undefined,
+  price: CourierPrice,
   currency: string,
   taxable: boolean,
-  description: string,
 ): ShippingQuote {
+  const id = courierOptionId({ provider, amountMinor: price.amountMinor, carrier: price.carrier });
   return {
-    id: courierOptionId(provider, amountMinor),
-    label: COURIER_LABEL[provider],
-    amount: money(amountMinor, currency),
+    id,
+    label: courierLabel(id),
+    amount: money(price.amountMinor, currency),
     taxable,
-    description,
-    ...(eta ? { eta } : {}),
+    description: price.description ?? DOOR_DESCRIPTION,
+    ...(price.eta ? { eta: price.eta } : {}),
   };
 }
 
@@ -416,79 +418,49 @@ const DOOR_DESCRIPTION = 'A rider brings it to the address you gave.';
  * sell a delivery nobody can perform. `null` is kept for "we could not ask"
  * alone - an empty cache, or a courier with no international arm.
  */
-async function exportQuote(
+async function exportPrice(
   db: Db,
   provider: ProviderId,
-  adapter: {
-    exports?: {
-      quote(a: {
-        destinationId: number;
-        weightId: number;
-        pickUpState: string | null;
-      }): Promise<{ amountMinor: number }>;
-    };
-  },
-  a: { address: AddressSnapshot; currency: string; taxable: boolean },
+  adapter: LogisticsProvider,
+  a: { address: AddressSnapshot },
   kg: number,
   pickUpState: string | null,
-): Promise<CourierOutcome> {
+): Promise<Answer> {
   if (!adapter.exports) return null;
-  /* NEVER REFRESHED IS NOT THE SAME AS CARRIES NOWHERE. A shop that has not
-     pressed the button yet keeps its flat international rate rather than
-     refusing every foreign address it has ever accepted. */
   const cached = await readExports(db, provider);
   if (cached === null || cached.destinations.length === 0) return null;
 
   const match = matchExport(cached, a.address.countryCode, kg);
   if (!match.ok) {
     if (match.reason === 'not_carried') {
-      return {
-        kind: 'refused',
-        code: 'country_not_carried',
-        message: COURIER_LABEL[provider] + " doesn't deliver to this country yet.",
-      };
+      return { refused: { code: 'country_not_carried', message: `${COURIER_LABEL[provider]} doesn't deliver to this country yet.` } };
     }
     return {
-      kind: 'refused',
-      code: 'too_heavy',
-      message:
-        match.maxKg === null
+      refused: {
+        code: 'too_heavy',
+        message: match.maxKg === null
           ? 'This order is too heavy to send abroad. Try ordering fewer items, or get in touch.'
-          : 'We can only send up to ' +
-            match.maxKg +
-            ' kg to this country. Try ordering fewer items, or get in touch.',
+          : `We can only send up to ${match.maxKg} kg to this country. Try ordering fewer items, or get in touch.`,
+      },
     };
   }
 
-  const key = provider + ':export:' + match.destination.id + ':' + match.weight.id;
-  const hit = cache.get(key);
+  const key = `${provider}:export:${match.destination.id}:${match.weight.id}`;
   const now = Date.now();
-  let amountMinor: number;
-  if (hit && now - hit.at < CACHE_TTL_MS) {
-    amountMinor = hit.amountMinor;
-  } else {
-    const priced = await adapter.exports.quote({
-      destinationId: match.destination.id,
-      weightId: match.weight.id,
-      pickUpState,
-    });
-    amountMinor = roundUp(priced.amountMinor);
-  }
-  cache.set(key, { amountMinor, at: now });
-
-  return {
-    kind: 'quoted',
-    options: [
-      toQuote(
-        provider,
-        amountMinor,
-        undefined,
-        a.currency,
-        a.taxable,
-        'Sent out of Nigeria to ' + match.destination.place + '.',
-      ),
-    ],
-  };
+  const hit = cache.get(key);
+  if (hit && now - hit.at < CACHE_TTL_MS) return hit.prices;
+  const priced = await adapter.exports.quote({
+    destinationId: match.destination.id,
+    weightId: match.weight.id,
+    pickUpState,
+  });
+  const prices = [{
+    carrier: null,
+    amountMinor: roundUp(priced.amountMinor),
+    description: `Sent out of Nigeria to ${match.destination.place}.`,
+  }];
+  cache.set(key, { prices, at: now });
+  return prices;
 }
 
 /** What the shopper sees. Not `PROVIDER_LABEL` from the admin: that file is UI. */
@@ -553,10 +525,6 @@ export function resetCourierRateCache(): void {
 
 /** The shopper-facing name behind a stored courier option id. */
 export function courierLabel(optionId: string): string {
-  /* An id that names no courier we know is not a Fez order. It cannot reach here
-     from the freeze path (`amountFromCourierOptionId` already refused it), so
-     the fallback is defence rather than behaviour — and the honest fallback for
-     an unknown courier is the generic one, not the first courier's name. */
-  const provider = providerFromOptionId(optionId);
-  return provider ? COURIER_LABEL[provider] : COURIER_LABEL.terminal;
+  const option = parseCourierOption(optionId);
+  return option?.carrier ?? COURIER_LABEL[option?.provider ?? 'terminal'];
 }

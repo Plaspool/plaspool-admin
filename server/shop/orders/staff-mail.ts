@@ -3,7 +3,8 @@ import type { SQL } from 'drizzle-orm';
 import type { Db } from '../../db/client';
 import { ID, newId } from './ids';
 import { readOrder } from './repo/orders';
-import { renderStaffNewOrder } from './mailer';
+import type { OrderRead } from './repo/orders';
+import { renderShipByHand, renderStaffNewOrder } from './mailer';
 import { adminOrigin } from '../../admin-url';
 import { foldAddress, getNotificationSettings } from '../notifications/repo';
 import { listUsers } from '../../repo/users';
@@ -111,6 +112,34 @@ function customerLabel(shippingAddress: Record<string, unknown>, email: string):
   return email;
 }
 
+function staffView(read: OrderRead) {
+  return {
+    orderNumber: read.order.orderNumber,
+    email: read.order.email,
+    currency: read.order.currency,
+    grandTotal: read.order.grandTotal,
+    /* What was charged (1140), read back off the row the paid transition
+     * wrote it to — shown beside the total only when it is not naira. */
+    charge: read.order.charge,
+    placedAt: read.order.placedAt,
+    customer: customerLabel(read.order.shippingAddress, read.order.email),
+    // Σ qty, not `lines.length` — three of one thing is three things to pack.
+    itemCount: read.lines.reduce((sum, line) => sum + line.qty, 0),
+    lines: read.lines.map((line) => ({
+      title: line.title,
+      sku: line.sku,
+      qty: line.qty,
+      lineTotal: line.lineTotal,
+      imageId: line.imageId,
+    })),
+    addOns: read.addOns.map((addOn) => ({
+      title: addOn.title,
+      amount: addOn.amount,
+      mode: addOn.mode,
+    })),
+  };
+}
+
 /**
  * Queue the alert, one row per recipient.
  *
@@ -146,31 +175,7 @@ export async function queueStaffOrderEmail(
     const read = await readOrder(db, orderId);
     if (!read) return 0;
 
-    const view = {
-      orderNumber: read.order.orderNumber,
-      email: read.order.email,
-      currency: read.order.currency,
-      grandTotal: read.order.grandTotal,
-      /* What was charged (1140), read back off the row the paid transition
-       * wrote it to — shown beside the total only when it is not naira. */
-      charge: read.order.charge,
-      placedAt: read.order.placedAt,
-      customer: customerLabel(read.order.shippingAddress, read.order.email),
-      // Σ qty, not `lines.length` — three of one thing is three things to pack.
-      itemCount: read.lines.reduce((sum, line) => sum + line.qty, 0),
-      lines: read.lines.map((line) => ({
-        title: line.title,
-        sku: line.sku,
-        qty: line.qty,
-        lineTotal: line.lineTotal,
-        imageId: line.imageId,
-      })),
-      addOns: read.addOns.map((addOn) => ({
-        title: addOn.title,
-        amount: addOn.amount,
-        mode: addOn.mode,
-      })),
-    };
+    const view = staffView(read);
 
     /* The admin's own origin, never the storefront's and never a request
      * header — `server/admin-url.ts` carries the account of the invitation link
@@ -219,5 +224,41 @@ export async function queueStaffOrderEmail(
       err instanceof Error ? `${err.name}: ${err.message}` : String(err),
     );
     return 0;
+  }
+}
+
+/**
+ * Tells the team a paid order needs them. Goes out even when new-order emails
+ * are off, because nobody else is going to ship it.
+ */
+export async function queueShipByHandEmail(
+  db: Db,
+  orderId: string,
+  why: string,
+  reason: string,
+  now: number,
+  templates: TemplateSet = BUILT_IN,
+): Promise<void> {
+  try {
+    const read = await readOrder(db, orderId);
+    if (!read) return;
+    const settings = await getNotificationSettings(db);
+    const chosen = settings ? await resolveRecipients(db, settings.orderRecipients, settings.notifyTeam) : [];
+    const recipients = chosen.length > 0 ? chosen : await resolveRecipients(db, [], true);
+    if (recipients.length === 0) return;
+    const adminUrl = `${adminOrigin()}/#/orders/${encodeURIComponent(orderId)}`;
+    const values: SQL[] = recipients.map((to) => {
+      const mail = renderShipByHand(staffView(read), to, reason, adminUrl, templates);
+      return sql`(${newId(ID.emailIntent)}, ${orderId}, 'staff_ship_by_hand', ${to},
+                  ${mail.subject}, ${mail.body}, ${mail.html ?? null}::text,
+                  ${now}, ${`ship_by_hand:${orderId}:${why}:${foldAddress(to)}`})`;
+    });
+    await db.execute(sql`
+      INSERT INTO shop_order_email_intents
+        (id, order_id, kind, to_email, subject, body, html, created_at, dedupe_key)
+      VALUES ${sql.join(values, sql`, `)}
+      ON CONFLICT (dedupe_key) DO NOTHING`);
+  } catch (err: unknown) {
+    console.error('[shop/orders/staff-mail] could not queue the ship-by-hand alert', err instanceof Error ? err.message : err);
   }
 }

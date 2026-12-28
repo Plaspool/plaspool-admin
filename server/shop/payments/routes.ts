@@ -1,3 +1,4 @@
+import { canPayTogether } from '../cart/checkout/together';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { shopCors } from '../cart/cors';
@@ -579,6 +580,7 @@ export function createPaymentRoutes(deps: PaymentDeps = {}): Hono<AppEnv> {
      * cost of routing on a stale or absent figure.
      */
     const totals = await checkout.totals(db, body.checkoutId);
+    if (!(await canPayTogether(db, body.checkoutId, body.email))) return c.json({ error: 'shipping_changed' }, 409);
 
     /*
      * BARE — NO TRY/CATCH. This reverses an instinct that would otherwise

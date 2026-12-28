@@ -1,3 +1,5 @@
+import { listShipByHand } from '../logistics/dispatch';
+import type { ShipByHand } from '../logistics/dispatch';
 import { sql, type SQL } from 'drizzle-orm';
 import { toEpochMs, toEpochMsOrNull } from '../../db/client';
 import type { Db } from '../../db/client';
@@ -166,6 +168,8 @@ export interface ShopStats {
   lowStockMore: boolean;
   emails: EmailBacklog;
   latestOrders: LatestOrder[];
+  /** Paid orders the automatic booking gave up on. */
+  shipByHand: ShipByHand[];
 }
 
 export interface StatsQuery {
@@ -521,7 +525,7 @@ async function latestOrders(db: Db, era: Era, category?: string): Promise<Latest
 export async function shopStats(db: Db, q: StatsQuery): Promise<ShopStats> {
   const lowStockThreshold = q.threshold ?? DEFAULT_LOW_STOCK_THRESHOLD;
 
-  const [statuses, revenues, low, emails, latest] = await Promise.all([
+  const [statuses, revenues, low, emails, latest, shipByHand] = await Promise.all([
     ordersByStatus(db, q.era, q.category),
     revenue(db, q.now, q.era, q.category),
     listInventory(db, {
@@ -532,6 +536,7 @@ export async function shopStats(db: Db, q: StatsQuery): Promise<ShopStats> {
     }),
     emailBacklog(db),
     latestOrders(db, q.era, q.category),
+    listShipByHand(db),
   ]);
 
   return {
@@ -545,5 +550,6 @@ export async function shopStats(db: Db, q: StatsQuery): Promise<ShopStats> {
     lowStockMore: low.nextCursor !== null,
     emails,
     latestOrders: latest,
+    shipByHand,
   };
 }

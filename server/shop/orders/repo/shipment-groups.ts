@@ -209,7 +209,7 @@ interface CombineRow {
 export async function combineShipping(
   db: Db,
   input: CombineShippingInput,
-  actorId: string,
+  actorId: string | null,
   now: number,
 ): Promise<{ group: ShipmentGroup; fulfillments: Fulfillment[] }> {
   if (input.orders.length === 0 || input.orders.length > 100) throw new BadRequestError('orders');
@@ -347,6 +347,11 @@ export async function combineShipping(
       SELECT (
         (SELECT count(*) FROM input) = (SELECT count(*) FROM locked_orders)
         AND (SELECT count(*) FROM input) = (SELECT count(DISTINCT order_id) FROM input)
+        AND NOT EXISTS (
+          SELECT 1 FROM shop_order_dispatches d
+           WHERE d.state = 'booking'
+             AND (d.order_id IN (SELECT order_id FROM input) OR d.order_id IN (SELECT order_id FROM group_members))
+        )
         AND NOT EXISTS (
           SELECT 1 FROM input i JOIN locked_orders o ON o.id = i.order_id
            WHERE o.source <> 'online' OR o.status NOT IN ('paid', 'partially_refunded')

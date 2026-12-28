@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import type { Db } from '../../db/client';
-import { toEpochMs } from '../../db/client';
+import { toEpochMs, toEpochMsOrNull } from '../../db/client';
 import { NotFoundError, StaleWriteError } from '../../repo/errors';
 import { LID, newLogisticsId } from './ids';
 import type { Packaging, ProviderId, ShipFrom } from './port';
@@ -41,6 +41,15 @@ export interface LogisticsSettings {
   packaging: Packaging;
   /** Terminal's `PA-…` record for the box below, created lazily on a quote. */
   terminalPackagingId: string | null;
+  /** Shoppers see every courier's price and pick one. */
+  courierChoice: boolean;
+  /** Which couriers shoppers may pick from. `null` means every connected one. */
+  choiceCouriers: ProviderId[] | null;
+  /** A second order can travel with one that has not been booked yet. */
+  combineShipping: boolean;
+  /** Orders paid from this moment on are booked automatically. `null` is off. */
+  autoBookFrom: number | null;
+  autoBookWaitMinutes: number;
   revision: number;
   updatedAt: number;
 }
@@ -62,7 +71,8 @@ export const DEFAULT_PACKAGING: Packaging = {
   weightKg: 0.25,
 };
 
-const COLUMNS = sql`provider, ship_from, packaging, terminal_packaging_id, revision, updated_at`;
+const COLUMNS = sql`provider, ship_from, packaging, terminal_packaging_id, courier_choice, choice_couriers,
+  combine_shipping, auto_book_from, auto_book_wait_minutes, revision, updated_at`;
 
 /**
  * jsonb arrives parsed from both drivers today. The string branch is the cheap
@@ -82,6 +92,11 @@ function rowToSettings(row: Record<string, unknown>): LogisticsSettings {
     packaging: { ...DEFAULT_PACKAGING, ...packaging },
     terminalPackagingId:
       row.terminal_packaging_id == null ? null : String(row.terminal_packaging_id),
+    courierChoice: row.courier_choice === true,
+    choiceCouriers: row.choice_couriers == null ? null : asJson<ProviderId[]>(row.choice_couriers),
+    combineShipping: row.combine_shipping === true,
+    autoBookFrom: toEpochMsOrNull(row.auto_book_from),
+    autoBookWaitMinutes: Number(row.auto_book_wait_minutes),
     // `integer`, which PGlite and Neon agree about. `updated_at` is the int8.
     revision: Number(row.revision),
     updatedAt: toEpochMs(row.updated_at),
@@ -143,6 +158,11 @@ export interface LogisticsSettingsPatch {
    */
   shipFrom?: ShipFrom | null;
   packaging?: Packaging;
+  courierChoice?: boolean;
+  choiceCouriers?: ProviderId[] | null;
+  combineShipping?: boolean;
+  autoBook?: boolean;
+  autoBookWaitMinutes?: number;
 }
 
 export interface LogisticsWriteOptions {
@@ -194,6 +214,16 @@ export async function patchLogisticsSettings(
                                     AND packaging IS DISTINCT FROM ${packagingJson}::jsonb
                                    THEN NULL
                                    ELSE terminal_packaging_id END,
+      courier_choice = COALESCE(${patch.courierChoice ?? null}::boolean, courier_choice),
+      choice_couriers = CASE WHEN ${patch.choiceCouriers !== undefined}
+                             THEN ${patch.choiceCouriers == null ? null : JSON.stringify(patch.choiceCouriers)}::jsonb
+                             ELSE choice_couriers END,
+      combine_shipping = COALESCE(${patch.combineShipping ?? null}::boolean, combine_shipping),
+      auto_book_from = CASE ${patch.autoBook ?? null}::boolean
+                         WHEN true THEN COALESCE(auto_book_from, ${opts.now}::bigint)
+                         WHEN false THEN NULL
+                         ELSE auto_book_from END,
+      auto_book_wait_minutes = COALESCE(${patch.autoBookWaitMinutes ?? null}::integer, auto_book_wait_minutes),
       revision = revision + 1,
       updated_at = ${opts.now},
       updated_by = ${opts.actorId}::uuid

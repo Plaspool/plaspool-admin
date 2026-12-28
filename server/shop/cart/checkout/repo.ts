@@ -27,6 +27,8 @@ import {
   courierShippingOptions,
   isCourierOptionId,
 } from './courier-rates';
+import { COMBINED_LABEL, choiceIsOn, combinedDelivery, stillTogether } from './together';
+import { parseCombinedOption, parseCourierOption } from '../../logistics/option-id';
 import { money } from '../../../../shared/commerce/money';
 import { comboFitsCart } from '../../../../shared/commerce/combo';
 import type { Reservation, Shortfall } from '../reservations/repo';
@@ -599,6 +601,7 @@ export async function putAddresses(
     cartId: string;
     shipping: AddressSnapshot;
     billing: AddressSnapshot | null;
+    email?: string;
     baseRevision?: number;
   },
 ): Promise<{ zone: string }> {
@@ -660,6 +663,10 @@ export async function putAddresses(
     baseRevision: base,
     fields: { taxZone: zone.id },
   });
+
+  if (a.email) {
+    await db.execute(sql`UPDATE shop_carts SET delivery_email = ${a.email} WHERE id = ${a.cartId}`);
+  }
 
   for (const [kind, address] of [
     ['shipping', a.shipping],
@@ -756,16 +763,21 @@ export async function shippingOffer(
   /* THE COURIER PRICES DELIVERY WHENEVER ONE IS SWITCHED ON, and the zone and
      district rates below become what the shop charges when it cannot be reached
      — `null` is every failure a courier can have (`courier-rates.ts`). */
-  const courier = catalog
-    ? await courierShippingOptions(db, {
-        lines: await listLines(db, cartId),
-        address,
-        currency: config.storeCurrency,
-        taxable: zone.shippingTaxable,
-        catalog,
-      })
-    : null;
-  if (courier?.kind === 'quoted') return { options: courier.options, refusal: null };
+  const request = catalog && {
+    lines: await listLines(db, cartId),
+    address,
+    currency: config.storeCurrency,
+    taxable: zone.shippingTaxable,
+    catalog,
+  };
+  const [courier, together] = request
+    ? await Promise.all([courierShippingOptions(db, request), combinedDelivery(db, cartId, request)])
+    : [null, null];
+  if (courier?.kind === 'quoted') {
+    const cheaper = together && together.amount.amount < courier.options[0]!.amount.amount ? together : null;
+    if (!cheaper) return { options: courier.options, refusal: null };
+    return { options: (await choiceIsOn(db)) ? [cheaper, ...courier.options] : [cheaper], refusal: null };
+  }
   /* A COURIER'S REFUSAL IS NOT FALLEN BACK FROM. It has already said it will
      not carry this parcel, so pricing it at the shop's own flat rate would
      sell a delivery nobody can perform - see `CourierOutcome`. */
@@ -817,9 +829,10 @@ export async function setShipping(
      trusted from it is that the shopper meant the courier. The price written to
      the cart is the one this server has just been quoted itself. */
   let option: ShippingQuote | null;
-  if (isCourierOptionId(a.optionId)) {
-    const courier = catalog
-      ? await courierShippingOptions(db, {
+  const wanted = parseCourierOption(a.optionId);
+  if (parseCombinedOption(a.optionId)) {
+    option = catalog
+      ? await combinedDelivery(db, a.cartId, {
           lines: await listLines(db, a.cartId),
           address,
           currency: config.storeCurrency,
@@ -827,9 +840,24 @@ export async function setShipping(
           catalog,
         })
       : null;
+  } else if (isCourierOptionId(a.optionId)) {
+    const picking = await choiceIsOn(db);
+    const courier = catalog
+      ? await courierShippingOptions(db, {
+          lines: await listLines(db, a.cartId),
+          address,
+          currency: config.storeCurrency,
+          taxable: zone.shippingTaxable,
+          catalog,
+          ...(picking && wanted ? { only: wanted.provider } : {}),
+        })
+      : null;
     /* A refusal resolves to no option, and the `shipping_option` refusal below
        is the right answer to a client asking for one the courier declined. */
-    option = courier?.kind === 'quoted' ? (courier.options[0] ?? null) : null;
+    const offered = courier?.kind === 'quoted' ? courier.options : [];
+    option = (picking
+      ? offered.find((o) => (parseCourierOption(o.id)?.carrier ?? null) === (wanted?.carrier ?? null))
+      : offered[0]) ?? null;
   } else {
     option = shippingOptionById(zone, config.storeCurrency, a.optionId);
   }
@@ -852,7 +880,7 @@ export async function setShipping(
   /* A COURIER'S PRICE IS ALREADY THE PRICE. The district override exists to
      correct a zone's flat rate for one area; a quote for this exact basket to
      this exact state is not a flat rate and has nothing to correct. */
-  return isCourierOptionId(option.id) ? option : districtPriced(option, ruling);
+  return isCourierOptionId(option.id) || parseCombinedOption(option.id) ? option : districtPriced(option, ruling);
 }
 
 // ---------------------------------------------------------------------- start
@@ -1001,6 +1029,8 @@ type PriceOutcome =
    *  don't deliver to Kano yet" are different sentences with different next
    *  steps, and only one of them is fixed by editing the address. */
   | { ok: false; reason: 'outside_service_country' }
+  /* The earlier order this one was to travel with has gone, or the basket got heavier. */
+  | { ok: false; reason: 'shipping_changed' }
   | { ok: false; reason: 'unresolved_lines'; variantIds: string[] }
   /**
    * The cart's discount code no longer applies (admin#100 Part B).
@@ -1088,12 +1118,13 @@ async function priceCart(
      number move after the shopper had agreed to it, which is the exact drift
      `putAddresses` stores the zone to avoid. */
   const storedOptionId = cart.shippingOptionId;
-  const courierMinor = storedOptionId ? amountFromCourierOptionId(storedOptionId) : null;
+  const together = storedOptionId ? parseCombinedOption(storedOptionId) : null;
+  const courierMinor = together?.amountMinor ?? (storedOptionId ? amountFromCourierOptionId(storedOptionId) : null);
   let chosen: ShippingQuote | null = null;
   if (storedOptionId && courierMinor != null) {
     chosen = {
       id: storedOptionId,
-      label: courierLabel(storedOptionId),
+      label: together ? COMBINED_LABEL : courierLabel(storedOptionId),
       amount: money(courierMinor, config.storeCurrency),
       taxable: zone.shippingTaxable,
     };
@@ -1116,6 +1147,10 @@ async function priceCart(
   const quotes = await Promise.all(
     lines.map((line) => catalog.quote(db, line.variantId).then((q) => ({ line, quote: q }))),
   );
+
+  if (together && !(await stillTogether(db, cart.id, together, address, lines))) {
+    return { ok: false, reason: 'shipping_changed' };
+  }
 
   const totalsLines: TotalsInputLine[] = quotes.map(({ line, quote }) => ({
     variantId: line.variantId,
