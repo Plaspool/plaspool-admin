@@ -117,7 +117,7 @@ async function putBack(db: Db, orderIds: readonly string[], tried: boolean, now:
   }
 }
 
-async function ordersInParcel(db: Db, fulfillmentId: string): Promise<string[]> {
+export async function ordersInParcel(db: Db, fulfillmentId: string): Promise<string[]> {
   const read = await readFulfillment(db, fulfillmentId);
   if (!read) return [];
   const group = read.fulfillment.shipmentGroupId;
@@ -137,6 +137,7 @@ export async function takeOver(
 ): Promise<{ release: () => Promise<void>; done: () => Promise<void> } | null> {
   const ids = await ordersInParcel(db, fulfillmentId);
   if (ids.length === 0) return { release: async () => {}, done: async () => {} };
+  const auto = (await getLogisticsSettings(db).catch(() => null))?.autoBookFrom ?? null;
   const locked = sql`d.state = 'booking' AND d.updated_at >= ${now - LOST_AFTER_MS}`;
   const res = await db.execute(sql`
     WITH before AS (
@@ -165,6 +166,10 @@ export async function takeOver(
                      message = ${row.message ?? null}::text, updated_at = ${toEpochMs(row.updated_at)}
                WHERE ${mine}`);
     }
+    /* Switched off while the courier was thinking: these orders were locked, so the handover missed them. */
+    if (auto !== null && (await getLogisticsSettings(db).catch(() => null))?.autoBookFrom === null) {
+      await handOverWaiting(db, auto, now);
+    }
   };
   if (res.rows.length < ids.length) {
     await release();
@@ -174,7 +179,7 @@ export async function takeOver(
     release,
     done: async () => {
       await db.execute(sql`
-        UPDATE shop_order_dispatches SET state = 'handled', reason = NULL, message = NULL
+        UPDATE shop_order_dispatches SET state = ${auto === null ? 'handled' : 'booked'}, reason = NULL, message = NULL
          WHERE order_id IN ${idList(ids)} AND state = 'booking' AND updated_at = ${now}`);
     },
   };

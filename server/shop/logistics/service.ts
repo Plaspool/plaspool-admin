@@ -618,14 +618,10 @@ export async function bookParcel(
       message: `Booked with ${booked.carrier}${cost == null ? '' : ` · ${naira(cost)}`} · ${booked.trackingNumber} · ${input.orderNumber}`,
     }, pre.snapshot);
   } catch (err) {
-    /*
-     * SOMEBODY GOT THERE FIRST, and the courier has already been asked — which
-     * is why this is caught rather than pre-checked. The parcel now carries
-     * the other booking; this one is a duplicate the operator has to call off
-     * with the courier, and the honest answer is the same 409 a second press
-     * of the button gets.
-     */
-    if (err instanceof CourierConflictError) return { refused: 'already_booked' };
+    /* The courier has already taken this booking, so it must never read as "nothing was booked". */
+    if (err instanceof CourierConflictError) {
+      throw new LogisticsError('provider_unavailable', 'The parcel changed while it was being booked. It may already be booked, so check your courier account before trying again.');
+    }
     throw err;
   }
 }

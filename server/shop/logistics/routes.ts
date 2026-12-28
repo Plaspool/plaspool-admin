@@ -12,7 +12,7 @@ import { ADDRESS_MAX_LENGTHS } from '../settings/config';
 import { companyShipFrom, shipFromMissing } from './address';
 import { FEZ_LIVE_URL, GIGL_LIVE_URL, TERMINAL_LIVE_URL, environmentOf, logisticsEnv } from './config';
 import { resolveLogisticsDeps } from './deps';
-import { afterFailedAttempt, handOverWaiting, saidNo, takeOver } from './dispatch';
+import { afterFailedAttempt, bookingNow, handOverWaiting, ordersInParcel, saidNo, takeOver } from './dispatch';
 import { canQuote, checkoutCouriers } from '../cart/checkout/courier-rates';
 import { DiagnosticsBody, acceptedNames, runDiagnostic } from './diagnostics';
 import { refreshExports } from './exports';
@@ -715,8 +715,10 @@ logisticsRoutes.post('/admin/fulfillments/:id/courier/quote', auth, async (c) =>
   const body = await readJsonOrEmpty(c, QuoteBody);
   const id = pathParam(c, 'id');
   const deps = resolveLogisticsDeps();
+  const db = currentDb(c);
+  if (await bookingNow(db, await ordersInParcel(db, id), deps.now())) return c.json({ error: 'booking_now' }, 409);
   try {
-    const out = await quoteParcel(currentDb(c), deps, id, deps.now(), body.routingCity ?? null, body.provider);
+    const out = await quoteParcel(db, deps, id, deps.now(), body.routingCity ?? null, body.provider);
     if (out === null) throw new NotFoundError(id);
     if ('refused' in out) return refusal(c, out);
     return c.json(out);
