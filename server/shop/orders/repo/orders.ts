@@ -20,7 +20,6 @@ import type {
 import type { AddOnBasis } from '../../../../shared/commerce/add-ons';
 import { eraScope, type Era } from '../../era';
 import type { Post } from '../../../../shared/types';
-import { mintGuestToken } from '../tokens';
 import type { AccessLink } from '../mailer';
 import {
   renderCancellation,
@@ -849,7 +848,7 @@ export async function createOrderFromCheckout(
       },
       origin === null
         ? null
-        : { origin, token: mintGuestToken({ orderNumber, email: input.email }, now) },
+        : { origin },
       templates,
     );
 

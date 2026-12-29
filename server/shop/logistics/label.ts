@@ -44,7 +44,7 @@ import type { ResolvedLogisticsDeps } from './deps'
 import { PROVIDER_LABEL } from './port'
 import type { ParcelInput } from './port'
 import { getLogisticsSettings } from './repo'
-import { accessLinkFor, buildGroupParcelInput, buildParcelInput } from './service'
+import { buildGroupParcelInput, buildParcelInput } from './service'
 import { supportEmail } from '../orders/mailer'
 import { code128, modules } from './barcode'
 import { totalGrams } from './weights'
@@ -467,10 +467,9 @@ async function parcelContext(
 }
 
 /** What a courier's scanner should open: its own tracking page if it gave us one. */
-function traceLink(ctx: ParcelContext, now: number): string | null {
+function traceLink(ctx: ParcelContext): string {
   if (ctx.f.trackingUrl) return ctx.f.trackingUrl
-  const link = accessLinkFor(ctx.order, now)
-  return link ? orderUrl(ctx.order.order.orderNumber, link.token) : null
+  return orderUrl(ctx.order.order.orderNumber)
 }
 
 const carrierName = (ctx: ParcelContext) => ctx.f.carrier ?? PROVIDER_LABEL[ctx.f.provider ?? 'manual']
@@ -601,7 +600,7 @@ async function renderLabel(ctx: ParcelContext, logo: Uint8Array | null, now: num
 
   /* --- the parcel's own numbers, beside a square that opens its tracking page --- */
   const QR = mm(27)
-  const link = traceLink(ctx, now)
+  const link = traceLink(ctx)
   if (link) {
     qrcode(s, link, { top, left: L, size: QR })
     s.text('TRACK', { top: top + QR + mm(0.6), size: mm(2), font: 'bold', colour: BRAND.ink4, x: L, spacing: mm(0.5) })
@@ -915,7 +914,7 @@ async function renderSlip(ctx: ParcelContext, logo: Uint8Array | null, now: numb
   )
 
   /* --- the thank-you, and a square that opens the order --- */
-  const link = traceLink(ctx, now)
+  const link = traceLink(ctx)
   let blockTop = top + mm(4.5) + boxLines.length * mm(4.4) + mm(2)
   if (link && blockTop + mm(26) > SLIP_H - mm(14)) {
     foot(orderLabel)

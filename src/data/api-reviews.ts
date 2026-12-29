@@ -186,7 +186,6 @@ export interface AdminReviewPhoto {
 export interface ReviewLink {
   /** The storefront page the customer opens. */
   url: string;
-  expiresAt: number;
   productCount: number;
 }
 

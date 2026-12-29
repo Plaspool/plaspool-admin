@@ -1,7 +1,6 @@
 import type { Db } from '../../db/client';
 import type { TemplateSet } from '../../email/system-templates';
 import { storefrontOrigin } from '../storefront-url';
-import { mintGuestToken } from '../orders/tokens';
 import type { AccessLink } from '../orders/mailer';
 import { supportEmail } from '../orders/mailer';
 import { readOrder, settleOrderFulfilled } from '../orders/repo/orders';
@@ -175,13 +174,9 @@ export function naira(minor: number): string {
  * and `server/shop/storefront-url.ts` document at length. There is no request
  * here at all: a webhook and the sweep both arrive without one.
  */
-export function accessLinkFor(order: OrderRead, now: number): AccessLink | null {
+export function accessLinkFor(): AccessLink | null {
   const origin = storefrontOrigin();
-  if (!origin) return null;
-  return {
-    origin,
-    token: mintGuestToken({ orderNumber: order.order.orderNumber, email: order.order.email }, now),
-  };
+  return origin ? { origin } : null;
 }
 
 /**
@@ -695,14 +690,14 @@ export async function applyCourierUpdate(
     const hadShipped = members.some((member) => member.fulfillment.status === 'shipped');
     if (wantsShipped && hadPending) {
       const shipped = await shipShipmentGroup(
-        db, f.id, a.now, null, a.templates, undefined, (order) => accessLinkFor(order, a.now), before.revision,
+        db, f.id, a.now, null, a.templates, undefined, accessLinkFor, before.revision,
       );
       if (shipped.id === f.id) current = shipped;
       if (transitioned !== 'delivered') transitioned = 'shipped';
     }
     if (u.state === 'delivered' && (hadShipped || hadPending)) {
       const delivered = await deliverShipmentGroup(
-        db, f.id, a.now, null, a.templates, (order) => accessLinkFor(order, a.now), before.revision,
+        db, f.id, a.now, null, a.templates, accessLinkFor, before.revision,
       );
       if (delivered.id === f.id) current = delivered;
       transitioned = 'delivered';
@@ -772,7 +767,7 @@ export async function refreshParcel(
   const update = await provider.track(ctx.f.providerRef);
   return applyCourierUpdate(db, ctx.f, update, {
     now: a.now,
-    link: accessLinkFor(ctx.order, a.now),
+    link: accessLinkFor(),
     templates: a.templates,
     label: provider.label,
   });

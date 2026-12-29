@@ -3,7 +3,6 @@ import type { Db } from '../../db/client';
 import { ID, newId } from './ids';
 import { readOrder } from './repo/orders';
 import { renderReviewApproved } from './mailer';
-import { mintGuestToken } from './tokens';
 import { storefrontOrigin } from '../storefront-url';
 import { BUILT_IN } from '../../email/system-templates';
 import type { TemplateSet } from '../../email/system-templates';
@@ -32,6 +31,8 @@ export interface ReviewApprovedMail {
   reviewId: string;
   /** The order that proved the purchase. */
   orderId: string;
+  /** The product reviewed, so the email can open the review itself. */
+  productSlug: string;
   /**
    * Where it goes — the REVIEW's `author_email`, not the order's.
    *
@@ -62,19 +63,6 @@ export async function queueReviewApprovedEmail(
   if (!read) return false;
 
   const origin = storefrontOrigin();
-  /* Same shape and the same refusal as `linkFor` in `routes.ts`: no origin
-     means no link rather than a link built from a request header, which is a
-     phishing link the application sent itself. */
-  const link = origin
-    ? {
-        origin,
-        token: mintGuestToken(
-          { orderNumber: read.order.orderNumber, email: read.order.email },
-          now,
-        ),
-      }
-    : null;
-
   const rendered = renderReviewApproved(
     {
       orderNumber: read.order.orderNumber,
@@ -90,7 +78,8 @@ export async function queueReviewApprovedEmail(
         imageId: line.imageId,
       })),
     },
-    link,
+    origin ? { origin } : null,
+    input.productSlug,
     templates,
   );
 

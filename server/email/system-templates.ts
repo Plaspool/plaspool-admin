@@ -25,7 +25,7 @@
  * ═══════════════════════════════════════════════════════════════════════════
  */
 
-import { listSystemTemplates, seedSystemTemplate } from './repo';
+import { listSystemTemplates, refreshSystemTemplate, seedSystemTemplate } from './repo';
 import { DEFAULT_TEMPLATES, SYSTEM_KEYS, defaultTemplate } from '../mail/defaults';
 import type { SystemKey } from '../mail/defaults';
 import { render } from '../mail/transactional';
@@ -112,13 +112,13 @@ export async function loadTemplates(db: Db): Promise<TemplateSet> {
 }
 
 /**
- * Create any system template that is not in the table yet. Idempotent, and it
- * NEVER OVERWRITES.
+ * Create any system template that is not in the table yet, and bring the ones
+ * nobody has edited up to the current default. An edited row is NEVER touched.
  *
  * "NEVER OVERWRITES" IS THE CONTRACT AN OWNER IS RELYING ON. If this upserted,
  * every deploy would silently revert their wording — and they would find out from
- * a customer, because nobody re-reads the refund email. `seedSystemTemplate` is
- * `INSERT … WHERE NOT EXISTS`, so an edited row is invisible to it forever.
+ * a customer, because nobody re-reads the refund email. `updated_by` is what
+ * tells an edited row from an untouched one.
  *
  * WHERE IT RUNS: the admin templates list, and the sweep. Not at boot — this app
  * has no boot, it is a lambda that starts on a request, and putting a write of
@@ -134,21 +134,17 @@ export async function loadTemplates(db: Db): Promise<TemplateSet> {
  */
 export async function ensureSystemTemplates(db: Db, now: number): Promise<number> {
   let created = 0;
+  const known = new Map((await listSystemTemplates(db).catch(() => [])).map((row) => [row.systemKey, row]));
   for (const key of SYSTEM_KEYS) {
     const t = DEFAULT_TEMPLATES[key];
+    const input = { name: t.name, subject: t.subject, html: t.html, text: t.text, systemKey: t.key };
     try {
-      const row = await seedSystemTemplate(
-        db,
-        {
-          name: t.name,
-          subject: t.subject,
-          html: t.html,
-          text: t.text,
-          systemKey: t.key,
-        },
-        now,
-      );
-      if (row !== null) created += 1;
+      const row = known.get(key);
+      if (row === undefined) {
+        if ((await seedSystemTemplate(db, input, now)) !== null) created += 1;
+      } else if (row.updatedBy === null && (row.subject !== t.subject || row.html !== t.html || row.text !== t.text)) {
+        await refreshSystemTemplate(db, input, now);
+      }
     } catch (err: unknown) {
       // eslint-disable-next-line no-console -- see loadTemplates
       console.error(

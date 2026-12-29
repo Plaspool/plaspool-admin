@@ -178,23 +178,16 @@ function staffFooterText(): string {
   );
 }
 
-/** The button every order message carries, and the note about what it needs. */
-function viewOrder(): string {
-  return (
-    button('View your order', '{{order_url}}') +
-    small(
-      'The link expires, and the order number on its own will not open it. ' +
-      'If it has expired, reply here and we will send a fresh one.',
-    )
-  );
-}
+const SIGN_IN_NOTE = 'If we ask you to sign in, use the email address we sent this to.';
 
-function viewOrderText(): string {
-  return (
-    `\nView your order: {{order_url}}\n` +
-    `(The link expires; the order number alone will not open it.)\n`
-  );
-}
+/** A button into the shop, and the note about signing in. */
+const signedInButton = (label: string, url: string): string => button(label, url) + small(SIGN_IN_NOTE);
+
+const signedInButtonText = (label: string, url: string): string => `\n${label}: ${url}\n(${SIGN_IN_NOTE})\n`;
+
+const viewOrder = (): string => signedInButton('View your order', '{{order_url}}');
+
+const viewOrderText = (): string => signedInButtonText('View your order', '{{order_url}}');
 
 /** Order lines and totals, then the timeline. Every order message has both. */
 function orderSummary(): string {
@@ -805,6 +798,7 @@ const RETURN_AWARDED_VARS = [
   '{{program_name}}',
   '{{qty_accepted_units}}',
   '{{shortfall_note}}',
+  '{{rewards_url}}',
 ] as const;
 
 const RETURN_AWARDED: SystemTemplate = {
@@ -823,13 +817,15 @@ const RETURN_AWARDED: SystemTemplate = {
       p(
         'We have finished checking your {{program_name}} return: ' +
           '{{qty_accepted_units}} accepted.{{shortfall_note}}',
-      ),
+      ) +
+      signedInButton('See your balance', '{{rewards_url}}'),
     footer: returnFooter(),
   }),
   text:
     `{{award_sentence}}\n\n` +
     `We have finished checking your {{program_name}} return: ` +
-    `{{qty_accepted_units}} accepted.{{shortfall_note}}` +
+    `{{qty_accepted_units}} accepted.{{shortfall_note}}\n` +
+    signedInButtonText('See your balance', '{{rewards_url}}') +
     returnFooterText(),
 };
 
@@ -881,19 +877,6 @@ const RETURN_REJECTED: SystemTemplate = {
 /**
  * THE INVITATION, sent once an order is delivered.
  *
- * IT NAMES THE PRODUCTS AND LINKS TO THE ORDER, not to each product page.
- * That is a deliberate narrowing of what the storefront brief first described,
- * and the reason is that this repository does not know the storefront's product
- * URL shape — `catalog/utils/revalidate-url.ts` knows its purge endpoint and
- * nothing else. Inventing `/products/<slug>` here would put an unagreed
- * external contract in a customer's inbox, where a wrong guess is a 404 for a
- * real buyer. The order page is a link this system already mints, already
- * expires safely, and already knows is correct.
- *
- * `{{order_lines}}` CARRIES THE TITLES, so the message still says what it is
- * about. Per-product deep links are a follow-up for the day the storefront
- * confirms its path — one constant, and this comment is where to start.
- *
  * IT IS THE ONE MESSAGE HERE THAT IS NOT STRICTLY TRANSACTIONAL. A shipment
  * notice is about a contract the reader entered by paying; an invitation to
  * write something is closer to marketing, and a shop that sends it twice is a
@@ -904,7 +887,7 @@ const REVIEW_INVITE: SystemTemplate = {
   key: 'review.invite',
   name: 'Review invitation',
   description: 'Sent after an order is delivered, inviting a review of what was in it.',
-  variables: ORDER_VARS,
+  variables: [...ORDER_VARS, '{{review_url}}'],
   subject: 'How did your order go?',
   html: shell({
     title: 'How did your order go?',
@@ -914,13 +897,13 @@ const REVIEW_INVITE: SystemTemplate = {
       h1('How did it go?') +
       p(
         'Your order <strong>{{order_number}}</strong> has arrived. If you have a ' +
-          'moment, tell other shoppers what you thought — reviews on PlaSpool come ' +
+          'moment, tell other shoppers what you thought. Reviews on PlaSpool come ' +
           'only from people who actually bought the product, so yours carries weight.',
       ) +
       `{{order_lines}}` +
-      viewOrder() +
+      signedInButton('Leave a review', '{{review_url}}') +
       small(
-        'Nothing to say yet? Ignore this — it is the only reminder we will send ' +
+        'Nothing to say yet? Ignore this, it is the only reminder we will send ' +
           'about this order.',
       ),
     footer: orderFooter(),
@@ -929,7 +912,7 @@ const REVIEW_INVITE: SystemTemplate = {
     `Your order {{order_number}} has arrived.
 
 ` +
-    `If you have a moment, tell other shoppers what you thought — reviews on
+    `If you have a moment, tell other shoppers what you thought. Reviews on
 ` +
     `PlaSpool come only from people who actually bought the product, so yours
 ` +
@@ -938,9 +921,9 @@ const REVIEW_INVITE: SystemTemplate = {
 ` +
     `{{order_lines}}
 ` +
-    viewOrderText() +
+    signedInButtonText('Leave a review', '{{review_url}}') +
     `
-Nothing to say yet? Ignore this — it is the only reminder we will send
+Nothing to say yet? Ignore this, it is the only reminder we will send
 ` +
     `about this order.` +
     orderFooterText(),
@@ -965,7 +948,7 @@ const REVIEW_APPROVED: SystemTemplate = {
   key: 'review.approved',
   name: 'Review published',
   description: 'Sent to the reviewer when staff approve their review.',
-  variables: ['{{customer_name}}', '{{order_url}}', '{{support_email}}'],
+  variables: ['{{customer_name}}', '{{review_url}}', '{{order_url}}', '{{support_email}}'],
   subject: 'Your review is live',
   html: shell({
     title: 'Your review is live',
@@ -977,7 +960,7 @@ const REVIEW_APPROVED: SystemTemplate = {
         'Thank you for writing it. Other shoppers can read it now, and it shows the ' +
           'verified-buyer mark because you bought the product.',
       ) +
-      viewOrder() +
+      button('See your review', '{{review_url}}') +
       small(
         'Changed your mind about what you wrote? Reply to this message and we will ' +
           'take it down.',
@@ -992,7 +975,7 @@ const REVIEW_APPROVED: SystemTemplate = {
 ` +
     `verified-buyer mark because you bought the product.
 ` +
-    viewOrderText() +
+    `\nSee your review: {{review_url}}\n` +
     `
 Changed your mind about what you wrote? Reply to this message and we will
 ` +
@@ -1020,7 +1003,7 @@ const REWARDS_CREDIT: SystemTemplate = {
   key: 'rewards.credit',
   name: 'Credit received',
   description: 'Sent when an admin adds to a customer balance by hand.',
-  variables: ['{{points_credited}}', '{{balance}}', '{{support_email}}'],
+  variables: ['{{points_credited}}', '{{balance}}', '{{rewards_url}}', '{{support_email}}'],
   subject: 'You have received {{points_credited}}',
   html: shell({
     title: 'You have received {{points_credited}}',
@@ -1036,13 +1019,16 @@ const REWARDS_CREDIT: SystemTemplate = {
         ],
         'accent',
       ) +
+      signedInButton('See your balance', '{{rewards_url}}') +
       small('Not expecting this? Reply to this message and we will look into it.'),
     footer: rewardsFooter(),
   }),
   text:
     `{{points_credited}} has been added to your balance.\n\n` +
     `  Added:        {{points_credited}}\n` +
-    `  Your balance: {{balance}}\n\n` +
+    `  Your balance: {{balance}}\n` +
+    signedInButtonText('See your balance', '{{rewards_url}}') +
+    `\n` +
     `Not expecting this? Reply to this message and we will look into it.` +
     rewardsFooterText(),
 };

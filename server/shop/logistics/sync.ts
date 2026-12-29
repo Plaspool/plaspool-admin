@@ -103,7 +103,7 @@ export async function syncCourierStatuses(
         now,
         /* No request exists here, so the link is built from the STOREFRONT's
            origin — `accessLinkFor` carries the argument and the shipped bug. */
-        link: order ? accessLinkFor(order, now) : null,
+        link: order ? accessLinkFor() : null,
         templates,
         label: provider.label,
       });
