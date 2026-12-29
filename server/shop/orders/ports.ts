@@ -20,6 +20,8 @@ import type { DiscountCodePort } from '../../../shared/marketing/discounts';
 /** Contract §7's identity. Deliberately the narrowest thing this subsystem needs. */
 export interface ShopCustomer {
   id: string;
+  /** Proved at sign-in, never typed into a form. */
+  email?: string | null;
 }
 
 /**

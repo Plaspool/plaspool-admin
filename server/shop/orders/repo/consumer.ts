@@ -11,7 +11,6 @@ import {
   parsePaymentRefunded,
   parsePaymentRefundFailed,
 } from '../inbound';
-import { mintGuestToken } from '../tokens';
 import type { AccessLink } from '../mailer';
 import { BUILT_IN } from '../../../email/system-templates';
 import type { TemplateSet } from '../../../email/system-templates';
@@ -383,13 +382,8 @@ export async function refundPoints(
   }
 }
 
-function accessLink(read: OrderRead, deps: ConsumerDeps, now: number): AccessLink | null {
-  if (deps.origin === null) return null;
-  return {
-    origin: deps.origin,
-    token: mintGuestToken({ orderNumber: read.order.orderNumber, email: read.order.email }, now),
-  };
-}
+const accessLink = (deps: ConsumerDeps): AccessLink | null =>
+  deps.origin === null ? null : { origin: deps.origin };
 
 async function dispatch(
   db: Db,
@@ -486,7 +480,7 @@ async function dispatch(
         db,
         read.order.id,
         now,
-        accessLink(read, deps, now),
+        accessLink(deps),
         { eventId: row.id },
         parsed.value.intentId,
         deps.templates ?? BUILT_IN,
@@ -586,7 +580,7 @@ async function dispatch(
         {
           reason: 'payment_failed',
           actorId: null,
-          link: accessLink(read, deps, now),
+          link: accessLink(deps),
           intentId: parsed.value.intentId,
           templates: deps.templates ?? BUILT_IN,
         },
@@ -616,7 +610,7 @@ async function dispatch(
         {
           refundedAmount: parsed.value.refundedAmount,
           refundedTotal: parsed.value.refundedTotal,
-          link: accessLink(read, deps, now),
+          link: accessLink(deps),
           eventId: row.id,
           intentId: parsed.value.intentId,
           templates: deps.templates ?? BUILT_IN,
@@ -674,7 +668,7 @@ async function dispatch(
         row.id,
         {
           failedAmount: parsed.value.failedAmount,
-          link: accessLink(read, deps, now),
+          link: accessLink(deps),
           templates: deps.templates ?? BUILT_IN,
         },
         now,

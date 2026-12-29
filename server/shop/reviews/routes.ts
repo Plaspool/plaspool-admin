@@ -42,11 +42,12 @@ import {
 } from './threads';
 import {
   LINKABLE_STATUSES,
-  mintReviewLinkToken,
   reviewLinkOrder,
+  reviewOrderId,
   verifyReviewLinkToken,
 } from './review-link';
 import type { ReviewLinkOrder } from './review-link';
+import { parseReviewCode, reviewCode } from './review-code';
 import {
   MAX_REVIEW_PHOTOS,
   MAX_REVIEW_PHOTO_BYTES,
@@ -126,7 +127,7 @@ const NO_CUSTOMER: ReviewsCustomerResolver = () => Promise.resolve(null);
  */
 export type ReviewApprovedMailer = (
   db: Db,
-  input: { reviewId: string; orderId: string; to: string },
+  input: { reviewId: string; orderId: string; productSlug: string; to: string },
 ) => Promise<boolean>;
 
 const NO_MAIL: ReviewApprovedMailer = () => Promise.resolve(false);
@@ -260,26 +261,34 @@ const PHOTO_IP_LIMIT = 40;
 const PHOTO_UPLOADER_LIMIT = 16;
 
 /**
- * Resolve a review link to its order, or refuse. A link to an order that is
- * unpaid or cancelled is refused the same way as a forged one: there is nothing
- * the holder can do about either, and telling them apart helps nobody.
+ * The order behind a review link. A short code works for whoever signed in; the
+ * same code without its signature works only for the buyer. The long tokens sent
+ * before short links still open until they expire.
  */
-async function requireLinkedOrder(db: Db, token: string): Promise<ReviewLinkOrder> {
-  const grant = verifyReviewLinkToken(token, Date.now());
-  if (!grant) throw new ForbiddenError(REVIEW_LINK_INVALID);
-  const order = await reviewLinkOrder(db, grant.orderId);
+async function requireLinkedOrder(
+  db: Db,
+  token: string,
+  signedIn: () => Promise<ReviewsCustomer | null>,
+): Promise<{ order: ReviewLinkOrder; customer: ReviewsCustomer | null }> {
+  const code = parseReviewCode(token);
+  const customer = code ? await signedIn() : null;
+  if (code && !customer) throw new UnauthenticatedError();
+  const orderId = code
+    ? await reviewOrderId(db, code.orderNumber, code.signed ? null : customer)
+    : (verifyReviewLinkToken(token, Date.now())?.orderId ?? null);
+  const order = orderId === null ? null : await reviewLinkOrder(db, orderId);
   if (!order || !(LINKABLE_STATUSES as readonly string[]).includes(order.status)) {
     throw new ForbiddenError(REVIEW_LINK_INVALID);
   }
-  return order;
+  return { order, customer };
 }
 
 /** The reviewer an order stands for, in the shape the eligibility reads take. */
-function buyerOf(order: ReviewLinkOrder): ReviewsCustomer {
-  /* An empty id matches no customer_id, so a guest order is matched by email alone.
-     A manual order can carry a BLANK email, which must match nothing — '' would
-     otherwise match every other blank-email review in the shop. */
-  return { id: order.customerId ?? '', email: order.email.trim() || null, displayName: null };
+function buyerOf(order: ReviewLinkOrder, customer: ReviewsCustomer | null): ReviewsCustomer {
+  const email = order.email.trim();
+  /* A sale recorded by hand may name nobody, so whoever signed in is the reviewer. */
+  if (email === '' && order.customerId === null && customer) return customer;
+  return { id: order.customerId ?? '', email: email || null, displayName: null };
 }
 
 /**
@@ -587,7 +596,7 @@ export function createReviewRoutes(deps: ReviewsDeps = {}): Hono<AppEnv> {
   ) {
     const ip = clientIp(c);
     const db = currentDb(c);
-    const order = await requireLinkedOrder(db, token);
+    const { order, customer } = await requireLinkedOrder(db, token, () => resolveCustomer(c));
 
     await limit(c, `revsub:${ip}|${order.email.toLowerCase()}`, INTAKE_EMAIL_LIMIT, INTAKE_WINDOW_MS);
 
@@ -597,7 +606,7 @@ export function createReviewRoutes(deps: ReviewsDeps = {}): Hono<AppEnv> {
       throw new ForbiddenError(PURCHASE_REQUIRED);
     }
 
-    const buyer = buyerOf(order);
+    const buyer = buyerOf(order, customer);
     const already = await reviewedProducts(db, buyer, [body.productSlug]);
     if (already.has(body.productSlug)) throw new ForbiddenError(ALREADY_REVIEWED);
 
@@ -613,8 +622,8 @@ export function createReviewRoutes(deps: ReviewsDeps = {}): Hono<AppEnv> {
       title: body.title?.length ? body.title : null,
       body: body.body,
       authorName,
-      authorEmail: order.email,
-      customerId: order.customerId,
+      authorEmail: buyer.email ?? order.email,
+      customerId: buyer.id || null,
       orderId: order.id,
       now: Date.now(),
     });
@@ -648,18 +657,16 @@ export function createReviewRoutes(deps: ReviewsDeps = {}): Hono<AppEnv> {
     const q = readQuery(c, z.object({ token: str().max(500) }).strict());
     await limit(c, `revlink:${clientIp(c)}`, REPLY_IP_LIMIT, INTAKE_WINDOW_MS);
     const db = currentDb(c);
-    const order = await requireLinkedOrder(db, q.token);
-    const grant = verifyReviewLinkToken(q.token, Date.now());
+    const { order, customer } = await requireLinkedOrder(db, q.token, () => resolveCustomer(c));
     const reviewed = await reviewedProducts(
       db,
-      buyerOf(order),
+      buyerOf(order, customer),
       order.products.map((p) => p.slug),
     );
     c.header('cache-control', 'no-store');
     return c.json({
       orderNumber: order.orderNumber,
       firstName: order.firstName,
-      expiresAt: grant?.expiresAt ?? null,
       products: order.products.map((p) => ({ ...p, reviewed: reviewed.has(p.slug) })),
     });
   });
@@ -702,7 +709,7 @@ export function createReviewRoutes(deps: ReviewsDeps = {}): Hono<AppEnv> {
     let uploaderKey: string;
     const link = form.reviewLink;
     if (typeof link === 'string' && link.length > 0) {
-      const order = await requireLinkedOrder(db, link);
+      const { order } = await requireLinkedOrder(db, link, () => resolveCustomer(c));
       uploaderKey = `ord:${order.id}`;
     } else {
       const customer = await resolveCustomer(c);
@@ -754,10 +761,8 @@ export function createReviewRoutes(deps: ReviewsDeps = {}): Hono<AppEnv> {
       throw new BadRequestError('order_not_paid');
     }
     if (order.products.length === 0) throw new BadRequestError('no_products');
-    const { token, expiresAt } = mintReviewLinkToken(order.id, Date.now());
     return c.json({
-      url: `${storefrontOrigin()}/review?token=${encodeURIComponent(token)}`,
-      expiresAt,
+      url: `${storefrontOrigin()}/r/${reviewCode(order.orderNumber)}`,
       productCount: order.products.length,
     });
   });
@@ -921,6 +926,7 @@ export function createReviewRoutes(deps: ReviewsDeps = {}): Hono<AppEnv> {
       await mailApproved(currentDb(c), {
         reviewId: review.id,
         orderId: review.orderId,
+        productSlug: review.productSlug,
         to: review.authorEmail,
       });
     }

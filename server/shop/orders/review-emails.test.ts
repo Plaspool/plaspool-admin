@@ -113,7 +113,7 @@ describe('the review-approved message', () => {
 
     const first = await queueReviewApprovedEmail(
       ctx.db,
-      { reviewId: 'rev_abc', orderId: read.order.id, to: 'reviewer@example.com' },
+      { reviewId: 'rev_abc', orderId: read.order.id, productSlug: 'pla-basic', to: 'reviewer@example.com' },
       NOW,
     );
     expect(first).toBe(true);
@@ -126,7 +126,7 @@ describe('the review-approved message', () => {
      */
     const second = await queueReviewApprovedEmail(
       ctx.db,
-      { reviewId: 'rev_abc', orderId: read.order.id, to: 'reviewer@example.com' },
+      { reviewId: 'rev_abc', orderId: read.order.id, productSlug: 'pla-basic', to: 'reviewer@example.com' },
       NOW + 1,
     );
     expect(second).toBe(false);
@@ -137,7 +137,7 @@ describe('the review-approved message', () => {
     const read = await paidOrder();
     await queueReviewApprovedEmail(
       ctx.db,
-      { reviewId: 'rev_other', orderId: read.order.id, to: 'signed-up-later@example.com' },
+      { reviewId: 'rev_other', orderId: read.order.id, productSlug: 'pla-basic', to: 'signed-up-later@example.com' },
       NOW,
     );
 
@@ -153,7 +153,7 @@ describe('the review-approved message', () => {
     /* Not a failure worth failing a moderator's approval over. */
     const sent = await queueReviewApprovedEmail(
       ctx.db,
-      { reviewId: 'rev_orphan', orderId: 'ord_does_not_exist', to: 'nobody@example.com' },
+      { reviewId: 'rev_orphan', orderId: 'ord_does_not_exist', productSlug: 'pla-basic', to: 'nobody@example.com' },
       NOW,
     );
     expect(sent).toBe(false);

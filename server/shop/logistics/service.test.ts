@@ -12,7 +12,6 @@ import { createFulfillment, readFulfillment } from '../orders/repo/fulfillments'
 import type { Fulfillment } from '../orders/repo/fulfillments';
 import { recordCourierBooking } from '../orders/repo/courier';
 import { listIntents } from '../orders/repo/emails';
-import { mintGuestToken } from '../orders/tokens';
 import { storefrontOrigin } from '../storefront-url';
 import { BUILT_IN } from '../../email/system-templates';
 import { registerLogisticsDeps, resetLogisticsDeps, resolveLogisticsDeps } from './deps';
@@ -1018,17 +1017,8 @@ describe('cancelParcelCourier', () => {
 });
 
 describe('accessLinkFor', () => {
-  it('is the STOREFRONT origin and a guest token for this order, not the admin', async () => {
-    wire({ fez: fakeProvider('fez') });
-    const order = await paidOrder();
-
-    expect(accessLinkFor(order, NOW)).toEqual({
-      origin: storefrontOrigin(),
-      token: mintGuestToken(
-        { orderNumber: order.order.orderNumber, email: order.order.email },
-        NOW,
-      ),
-    });
+  it('is the STOREFRONT origin, not the admin', () => {
+    expect(accessLinkFor()).toEqual({ origin: storefrontOrigin() });
   });
 });
 

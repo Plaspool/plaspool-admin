@@ -168,7 +168,7 @@ describe('the intent is written with the state change, not after it', () => {
         ACTOR,
         NOW,
       );
-      await shipFulfillment(ctx.db, fulfillment.id, NOW, { origin: ORIGIN, token: 'tok' }, ACTOR);
+      await shipFulfillment(ctx.db, fulfillment.id, NOW, { origin: ORIGIN }, ACTOR);
     }
     const shipments = (await listIntents(ctx.db, read.order.id)).filter(
       (intent) => intent.kind === 'shipment',
@@ -398,7 +398,7 @@ describe('what the customer would read', () => {
       grandTotal: 5400,
       lines: [],
     };
-    const link: AccessLink = { origin: ORIGIN, token: 'tok_abc123' };
+    const link: AccessLink = { origin: ORIGIN };
     const rendered = renderConfirmation(view, link);
     const expected = `${ORIGIN}/account/orders/2026-000007-E?token=tok_abc123`;
     expect(rendered.body).toContain(expected);

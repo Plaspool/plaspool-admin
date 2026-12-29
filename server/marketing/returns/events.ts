@@ -1,3 +1,4 @@
+import { rewardsUrl } from '../../shop/storefront-url';
 import { sql } from 'drizzle-orm';
 import { escapeHtml } from '../../email/render';
 import { BUILT_IN } from '../../email/system-templates';
@@ -247,6 +248,7 @@ export function renderReturnAwarded(
       program_name: labels.name,
       qty_accepted_units: fmtUnits(request.qtyAccepted, labels),
       shortfall_note: shortfallNote,
+      rewards_url: rewardsUrl(),
     },
     blocks: {},
   };

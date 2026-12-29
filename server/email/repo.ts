@@ -283,6 +283,18 @@ export async function seedSystemTemplate(
   return res.rows[0] ? rowToTemplate(res.rows[0]) : null;
 }
 
+/** Bring a system template nobody has edited up to the current default. */
+export async function refreshSystemTemplate(
+  db: Db,
+  input: TemplateInput & { systemKey: string },
+  now: number,
+): Promise<void> {
+  await db.execute(sql`
+    UPDATE email_templates
+       SET subject = ${input.subject}, html = ${input.html}, "text" = ${input.text}, updated_at = ${now}
+     WHERE system_key = ${input.systemKey} AND updated_by IS NULL`);
+}
+
 /**
  * Copy a template into a new, ordinary one.
  *

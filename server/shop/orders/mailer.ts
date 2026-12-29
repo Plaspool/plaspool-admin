@@ -56,6 +56,7 @@
 
 import { facts, lineTable, photoGrid, swapPanel, timeline } from '../../mail/brand';
 import { normalizeBlobId, publicImageUrl } from '../../repo/public-projection';
+import { reviewCode } from '../reviews/review-code';
 import { BUILT_IN } from '../../email/system-templates';
 import { render, textLines, textTimeline } from '../../mail/transactional';
 import { CURRENCY_EXPONENT } from '../../../shared/commerce/currencies';
@@ -291,25 +292,10 @@ function chargedSuffix(view: OrderMailView): string {
  */
 export interface AccessLink {
   origin: string;
-  token: string;
 }
 
-/**
- * THE PATH IS `/account/orders/:orderNumber`, NOT `/shop/orders/:orderNumber`.
- * Every order email built the latter until 2026-08-23 — it 404s on the deployed
- * storefront, which serves this page from
- * `apps/storefront/app/(shop)/account/orders/[orderNumber]/page.tsx` and reads
- * `?token=` there. See `server/shop/storefront-url.ts`'s `orderUrl`, which builds
- * the identical shape and carries the same fix; this function is the second of
- * the two places that duplicated the path rather than calling it.
- */
-function accessUrl(view: OrderMailView, link: AccessLink | null): string {
-  if (!link) return '';
-  return (
-    `${link.origin}/account/orders/${encodeURIComponent(view.orderNumber)}` +
-    `?token=${encodeURIComponent(link.token)}`
-  );
-}
+const accessUrl = (view: OrderMailView, link: AccessLink | null): string =>
+  link ? `${link.origin}/o/${encodeURIComponent(view.orderNumber)}` : '';
 
 /**
  * What `{{customer_name}}` becomes.
@@ -502,6 +488,7 @@ function baseValues(
       order_total: total,
       order_date: formatDate(view.placedAt),
       order_url: accessUrl(view, link),
+      review_url: link ? `${link.origin}/r/${reviewCode(view.orderNumber)}` : '',
       support_email: supportEmail(),
     },
     blocks: {
@@ -669,9 +656,12 @@ export function renderReviewInvite(
 export function renderReviewApproved(
   view: OrderMailView,
   link: AccessLink | null,
+  productSlug: string,
   templates: TemplateSet = BUILT_IN,
 ): RenderedEmail {
-  return renderKind('review.approved', view, baseValues(view, link, 'review_approved'), templates);
+  const values = baseValues(view, link, 'review_approved');
+  if (link) values.scalars.review_url = `${link.origin}/store/products/${encodeURIComponent(productSlug)}#product-reviews`;
+  return renderKind('review.approved', view, values, templates);
 }
 
 export function renderCancellation(
