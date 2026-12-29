@@ -573,7 +573,7 @@ routes.post('/promotions/:id/letters', staff, async (c) => {
   const id = pathParam(c, 'id');
   const letters = await queuePromotionLetters(currentDb(c), id, {
     now: Date.now(),
-    shopUrl: storefrontOrigin(),
+    shopUrl: `${storefrontOrigin()}/store`,
   });
   return c.json({ letters });
 });

@@ -6,7 +6,6 @@ import type { RefundIssuer } from '../orders/ports';
 import { cancelOrder, readOrder } from '../orders/repo/orders';
 import { refundPoints } from '../orders/repo/consumer';
 import { restockCancelledOrder } from '../orders/repo/restock';
-import { mintGuestToken } from '../orders/tokens';
 import { productNotOnMain } from './capacity';
 import { BoxRefusedError } from './errors';
 import { assignBuiltBox, listBoxFills, saveBoxFill } from './fills';
@@ -166,12 +165,7 @@ async function cancelAndRefund(
     {
       reason: 'admin',
       actorId: null,
-      link: deps.origin
-        ? {
-            origin: deps.origin,
-            token: mintGuestToken({ orderNumber: read.order.orderNumber, email: read.order.email }, deps.now),
-          }
-        : null,
+      link: deps.origin ? { origin: deps.origin } : null,
       templates: deps.templates,
       refundedAmount: amount,
     },

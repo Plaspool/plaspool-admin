@@ -335,7 +335,7 @@ export function registerAdminTools(
   });
 
   tool(server, 'make_review_link', {
-    description: 'A link for one order that lets that customer review what they bought without signing in. Send it only to them.',
+    description: 'A link for one order that lets that customer review what they bought after they sign in with any email. Send it only to them.',
     input: { orderId: Id },
     hints: WRITE,
     run: ({ orderId }) => call('POST', `/shop/admin/orders/${encodeURIComponent(orderId)}/review-link`),

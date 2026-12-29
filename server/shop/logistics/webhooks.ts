@@ -188,7 +188,7 @@ export function createLogisticsWebhookRoutes(): Hono<AppEnv> {
         now,
         /* No request origin is involved: the customer's link is built from the
            STOREFRONT's origin, never this admin's and never a `Host` header. */
-        link: order ? accessLinkFor(order, now) : null,
+        link: order ? accessLinkFor() : null,
         templates: await loadTemplates(db),
         label: adapter.label,
       });

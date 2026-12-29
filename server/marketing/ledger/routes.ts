@@ -1,3 +1,4 @@
+import { rewardsUrl } from '../../shop/storefront-url';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { pathParam, readJson, readQuery, str } from '../../middleware/errors';
@@ -202,6 +203,7 @@ async function notifyCredit(
       await renderSystem(db, 'rewards.credit', to, {
         points_credited: fmtPoints(delta, labels),
         balance: fmtPoints(balance, labels),
+        rewards_url: rewardsUrl(),
       }),
     );
   } catch (err: unknown) {

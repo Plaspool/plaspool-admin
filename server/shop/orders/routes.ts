@@ -21,7 +21,7 @@ import type { Db } from '../../db/client';
 import { refundPoints, drainCommerceEvents } from './repo/consumer';
 import { assertCronRequest } from '../cart/cron-auth';
 import { requireOrderNumber } from './order-number';
-import { mintGuestToken, verifyGuestToken } from './tokens';
+import { verifyGuestToken } from './tokens';
 import { resolveDeps, type OrdersDeps, type ResolvedDeps } from './ports';
 import type { AccessLink } from './mailer';
 import { storefrontOrigin } from '../storefront-url';
@@ -39,6 +39,7 @@ import {
 import { ensureSystemTemplates, loadTemplates } from '../../email/system-templates';
 import {
   cancelOrder,
+  adoptGuestOrders,
   getOrderForCustomer,
   getOrderForGuest,
   listAllOrders,
@@ -531,6 +532,11 @@ async function authorizeLookup(c: Context<AppEnv>, deps: ResolvedDeps): Promise<
   if (customer) {
     const own = await getOrderForCustomer(db, customer.id, orderNumber);
     if (own) return own;
+    /* Bought as a guest after this session began, so sign-in has not claimed it yet. */
+    if (customer.email && (await adoptGuestOrders(db, customer.id, customer.email)) > 0) {
+      const claimed = await getOrderForCustomer(db, customer.id, orderNumber);
+      if (claimed) return claimed;
+    }
   }
 
   /*
@@ -651,7 +657,7 @@ function registerAdminRoutes(
       read.order.id,
       { ...body, orderLineId: pathParam(c, 'lineId'), note: emptyToNull(body.note), photoIds: body.photoIds ?? [] },
       currentUser(c),
-      { link: linkFor(c, read, deps()), templates: await loadTemplates(db) },
+      { link: linkFor(), templates: await loadTemplates(db) },
       deps().now(),
     );
     return c.json(await orderDetail(db, after, deps()));
@@ -801,7 +807,7 @@ function registerAdminRoutes(
           now,
           actorId,
           await loadTemplates(db),
-          (order) => linkFor(c, order, deps()),
+          linkFor,
         ),
       });
     }
@@ -819,7 +825,7 @@ function registerAdminRoutes(
        * shipment email renders the values the operator just confirmed — see
        * `shipTransition`. Absent fields keep whatever the parcel holds. */
       hasDetails ? { carrier: body.carrier, trackingNumber: body.trackingNumber } : undefined,
-      (order) => linkFor(c, order, deps()),
+      linkFor,
     );
     const settled = existing.fulfillment.shipmentGroupId
       ? (await readOrder(db, existing.fulfillment.orderId))?.order ?? null
@@ -1142,7 +1148,7 @@ function registerAdminRoutes(
       {
         reason: 'admin',
         actorId: currentUser(c).id,
-        link: linkFor(c, read, deps()),
+        link: linkFor(),
         templates: await loadTemplates(db),
         refundedAmount,
       },
@@ -1526,17 +1532,9 @@ async function orderDetail(db: Db, read: OrderRead, deps: ResolvedDeps) {
  * `c` IS NO LONGER READ. The parameter is kept so the origin fix is not tangled up
  * with churn at every call site; it is the next thing to remove.
  */
-function linkFor(c: Context<AppEnv>, read: OrderRead, deps: ResolvedDeps): AccessLink | null {
-  void c;
+function linkFor(): AccessLink | null {
   const origin = storefrontOrigin();
-  if (!origin) return null;
-  return {
-    origin,
-    token: mintGuestToken(
-      { orderNumber: read.order.orderNumber, email: read.order.email },
-      deps.now(),
-    ),
-  };
+  return origin ? { origin } : null;
 }
 
 // ------------------------------------------------------------ manual orders

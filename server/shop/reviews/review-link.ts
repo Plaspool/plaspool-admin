@@ -96,6 +96,21 @@ export interface ReviewLinkOrder {
   products: ReviewLinkProduct[];
 }
 
+/** The order with this number, and for a `buyer` only one that is theirs. */
+export async function reviewOrderId(
+  db: Db,
+  orderNumber: string,
+  buyer: { id: string; email: string | null } | null,
+): Promise<string | null> {
+  const res = await db.execute(sql`
+    SELECT id FROM shop_orders
+     WHERE order_number = ${orderNumber}
+       AND (${buyer === null}
+            OR customer_id = ${buyer?.id ?? null}::text
+            OR lower(email) = lower(${buyer?.email ?? null}::text))`);
+  return res.rows[0] ? String(res.rows[0].id) : null;
+}
+
 /**
  * The order a link points at, with its products. Null when there is no such
  * order. The caller decides what a status means.
