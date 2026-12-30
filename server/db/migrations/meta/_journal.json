@@ -729,6 +729,13 @@
                         "when":  1799260000000,
                         "tag":  "1740_delivery_choice",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  104,
+                        "version":  "7",
+                        "when":  1799270000000,
+                        "tag":  "1750_product_slug_history",
+                        "breakpoints":  true
                     }
                 ]
 }

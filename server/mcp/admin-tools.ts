@@ -28,6 +28,7 @@ export const RESOURCES = {
   tags: '/shop/admin/tags',
   inventory: '/shop/admin/inventory',
   customers: '/shop/admin/customers',
+  customer: '/shop/admin/customers/profile/:id',
   not_bought: '/shop/admin/customers/prospects',
   reviews: '/shop/reviews',
   returns: '/marketing/returns',
@@ -80,7 +81,7 @@ export function registerAdminTools(
 
   tool(server, 'read_store', {
     description:
-      'Read store data. Use order, product and print with an id; order_by_number with an order number. promotion_launch lists everything that goes live when that promotion is turned on, with how many people it reaches. audience_sizes gives the number of people in every rule and saved audience. Useful query keys: orders {status, search, limit, cursor}, products {status, category, limit, cursor}, analytics and discount_analytics {days: 7, 30, 90 or 365, category, product: variant id, source: online or manual, discount: with, without, points, other or code:<CODE>}, heard_from {days}, inventory {belowOnly, threshold}, prints {status: awaiting_file, submitted, quoted, paid, printing, done, shipped, delivered, declined}, returns {view: needs_action, requested, scheduled, collected, received, done or all, q}, returns_analytics {range}, applications {status: pending, approved, rejected, suspended}, not_bought {tab, query}. applications and promotion_history take a promotion id, customer_points and points_history take an email as id. Money is in kobo.',
+      'Read store data. Use order, product and print with an id; order_by_number with an order number. promotion_launch lists everything that goes live when that promotion is turned on, with how many people it reaches. audience_sizes gives the number of people in every rule and saved audience. Useful query keys: orders {status, search, limit, cursor}, products {status, category, limit, cursor}, analytics and discount_analytics {days: 7, 30, 90 or 365, category, product: variant id, source: online or manual, discount: with, without, points, other or code:<CODE>}, heard_from {days}, inventory {belowOnly, threshold}, prints {status: awaiting_file, submitted, quoted, paid, printing, done, shipped, delivered, declined}, returns {view: needs_action, requested, scheduled, collected, received, done or all, q}, returns_analytics {range}, applications {status: pending, approved, rejected, suspended}, not_bought {tab, query}, customers {query, sort: newest, oldest, orders_high, orders_low, spent_high, spent_low, name_az or name_za, reviews: left, waiting or none}. customer takes an email as id and gives their orders and reviews. applications and promotion_history take a promotion id, customer_points and points_history take an email as id. Money is in kobo.',
     input: {
       resource: z.enum(Object.keys(RESOURCES) as [Resource, ...Resource[]]),
       id: Id.optional(),
@@ -332,6 +333,13 @@ export function registerAdminTools(
         body: reply,
         ...(replyingTo ? { parentId: replyingTo } : {}),
       }),
+  });
+
+  tool(server, 'ask_for_review', {
+    description: 'Email one customer to ask for a review of the last order they were sent. At most once a week each; it refuses if they already left one. Get a yes from the user first.',
+    input: { email: z.email().max(320) },
+    hints: WRITE,
+    run: ({ email }) => call('POST', `/shop/admin/customers/profile/${encodeURIComponent(email)}/ask-for-review`),
   });
 
   tool(server, 'make_review_link', {

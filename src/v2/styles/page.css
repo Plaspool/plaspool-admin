@@ -1919,3 +1919,74 @@ a.idcell__title:hover {
   cursor: pointer;
 }
 .photostrip__add > svg { width: 18px; height: 18px; }
+
+/* ═══ CUSTOMER PROFILE ═══ */
+.cust__order {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  padding: var(--s4) 0;
+  border-top: 1px solid var(--border-sub);
+}
+
+.cust__order:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.cust__order:last-child {
+  padding-bottom: 0;
+}
+
+.cust__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.cust__total {
+  margin-left: auto;
+}
+
+.cust__lines {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cust__line {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+}
+
+.cust__review {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.th__sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.th__sort:hover,
+.th__sort.is-on {
+  color: var(--ink-strong);
+}
+
+.th__sort svg {
+  width: 14px;
+  height: 14px;
+}

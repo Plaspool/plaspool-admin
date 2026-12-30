@@ -542,6 +542,7 @@ export interface ShopProductPatch {
   overview?: string | null;
   /** Absent leaves it alone — a boolean has no "clear" spelling. */
   bulkDiscountEnabled?: boolean;
+  slug?: string;
 }
 
 /** One rung of a quantity ladder (migration 0600). 10 000 bps is 100%. */
@@ -1608,7 +1609,47 @@ export interface ShopBuyer {
   lastOrderId: string;
   lastOrderNumber: string;
   lastOrderStatus: OrderStatus;
+  reviewCount: number;
+  /** `none`: nothing has been sent to them yet. */
+  reviewState: 'left' | 'waiting' | 'none';
+  reviewAskedAt: number | null;
 }
+
+export type BuyerSort =
+  | 'newest'
+  | 'oldest'
+  | 'orders_high'
+  | 'orders_low'
+  | 'spent_high'
+  | 'spent_low'
+  | 'name_az'
+  | 'name_za';
+
+export interface ShopBuyerProfile {
+  buyer: ShopBuyer & { phone: string | null; city: string | null; region: string | null; firstOrderAt: number };
+  orders: {
+    id: string;
+    orderNumber: string;
+    status: OrderStatus;
+    placedAt: number;
+    grandTotal: number;
+    currency: string;
+    lines: { title: string; options: string; qty: number; lineTotal: number; imageId: string | null }[];
+  }[];
+  reviews: {
+    id: string;
+    productSlug: string;
+    productTitle: string | null;
+    rating: number;
+    body: string;
+    status: string;
+    createdAt: number;
+  }[];
+}
+
+export type AskForReviewResult =
+  | { sent: true; orderNumber: string; askedAt: number }
+  | { sent: false; reason: 'already_reviewed' | 'nothing_sent' | 'asked_recently'; askedAt: number | null };
 
 /**
  * "Not bought yet" — people with a basket, an account or a subscription who
@@ -3304,10 +3345,30 @@ export const shopApi = {
    * Keyset by last order, like every other list in this codebase.
    */
   async listCustomers(
-    query: { cursor?: string; limit?: number } = {},
+    query: {
+      cursor?: string;
+      limit?: number;
+      sort?: BuyerSort;
+      query?: string;
+      reviews?: 'left' | 'waiting' | 'none';
+    } = {},
     signal?: AbortSignal,
   ): Promise<Page<ShopBuyer>> {
     return shopFetch<Page<ShopBuyer>>(`${BASE}/customers`, { query: { ...query }, signal });
+  },
+
+  async getCustomer(email: string, signal?: AbortSignal): Promise<ShopBuyerProfile> {
+    return shopFetch<ShopBuyerProfile>(`${BASE}/customers/profile/${seg(email)}`, {
+      subject: 'Customer',
+      signal,
+    });
+  },
+
+  async askForReview(email: string): Promise<AskForReviewResult> {
+    return shopFetch<AskForReviewResult>(`${BASE}/customers/profile/${seg(email)}/ask-for-review`, {
+      method: 'POST',
+      subject: 'Customer',
+    });
   },
 
   /**

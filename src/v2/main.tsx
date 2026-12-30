@@ -36,6 +36,7 @@ import Categories from './routes/Categories';
 import AddOns from './routes/AddOns';
 import AddOnDetail from './routes/AddOnDetail';
 import Customers from './routes/Customers';
+import CustomerDetail from './routes/CustomerDetail';
 import NotBought from './routes/NotBought';
 import Featured from './routes/Featured';
 import Banners from './routes/Banners';
@@ -249,6 +250,7 @@ const router = createHashRouter([
       /* ── customers, promotions, discounts ─────────────────────────────── */
       { path: '/customers', element: <Customers /> },
       { path: '/customers/not-bought', element: <NotBought /> },
+      { path: '/customers/:email', element: <CustomerDetail /> },
       /* A promotion is an offer plus a list of people, so the section is four screens:
          the register, the wizard that makes one, what it says, and who is in it.
          `/new` is listed before `:id` for the same reason `/products/new` is. */

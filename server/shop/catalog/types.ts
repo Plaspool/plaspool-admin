@@ -296,6 +296,8 @@ export interface ProductPatch {
   overview?: string | null;
   /** Absent leaves it alone; the column's own default is `true`. */
   bulkDiscountEnabled?: boolean;
+  /** The old one keeps opening the product. */
+  slug?: string | null;
 }
 
 /** The patchable half of a variant. `productId` is absent: a variant does not

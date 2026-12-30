@@ -19,6 +19,8 @@ export const COVERED: Record<string, string[]> = {
     'GET /shop/admin/inventory/categories',
   ],
   'read_store:customers': ['GET /shop/admin/customers'],
+  'read_store:customer': ['GET /shop/admin/customers/profile/:email'],
+  ask_for_review: ['POST /shop/admin/customers/profile/:email/ask-for-review'],
   'read_store:not_bought': [
     'GET /shop/admin/customers/prospects',
     'GET /shop/admin/customers/prospects/:email',
