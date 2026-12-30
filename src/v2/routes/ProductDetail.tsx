@@ -124,6 +124,8 @@ export default function ProductDetail({ create = false }: { create?: boolean }) 
   const [tags, setTags] = useState<string[]>([]);
   const [media, setMedia] = useState<MediaValue>({ coverImageId: null, imageIds: [] });
   const [seoTitle, setSeoTitle] = useState('');
+  const [slug, setSlug] = useState('');
+  const [slugError, setSlugError] = useState<string | null>(null);
   const [seoDescription, setSeoDescription] = useState('');
   const [overview, setOverview] = useState('');
   const [bulkEnabled, setBulkEnabled] = useState(true);
@@ -191,6 +193,8 @@ export default function ProductDetail({ create = false }: { create?: boolean }) 
     setTags(next?.tags ?? []);
     setMedia({ coverImageId: next?.coverImageId ?? null, imageIds: next?.imageIds ?? [] });
     setSeoTitle(next?.seoTitle ?? '');
+    setSlug(next?.slug ?? '');
+    setSlugError(null);
     setSeoDescription(next?.seoDescription ?? '');
     /* `?? ''` — a NULL overview is an EMPTY box, never the derived text. Putting
        the fallback in the value would make every save promote a derived summary
@@ -400,6 +404,7 @@ export default function ProductDetail({ create = false }: { create?: boolean }) 
   }, [load]);
 
   /* ── dirtiness, the v1 way: field-by-field against the loaded product ── */
+  const slugChanged = Boolean(product?.slug) && slug.trim() !== '' && slug !== product?.slug;
   const dirty = create
     ? title.trim() !== '' ||
       category !== '' ||
@@ -421,6 +426,7 @@ export default function ProductDetail({ create = false }: { create?: boolean }) 
         media.coverImageId !== product.coverImageId ||
         media.imageIds.join('\0') !== product.imageIds.join('\0') ||
         seoTitle !== (product.seoTitle ?? '') ||
+        slugChanged ||
         seoDescription !== (product.seoDescription ?? '') ||
         overview !== (product.overview ?? '') ||
         bulkEnabled !== product.bulkDiscountEnabled ||
@@ -441,6 +447,7 @@ export default function ProductDetail({ create = false }: { create?: boolean }) 
        stores as NULL, which means "go back to deriving it". */
     overview,
     bulkDiscountEnabled: bulkEnabled,
+    ...(slugChanged ? { slug } : {}),
     /* `null` is an editor that never mounted or hydrated — omitting the key
        leaves the stored description alone, v1's own rule. */
     ...(description === null ? {} : { description }),
@@ -495,12 +502,18 @@ export default function ProductDetail({ create = false }: { create?: boolean }) 
       setBundle((b) =>
         b && b.product ? { ...b, product: { ...b.product, ...saved, variants: b.product.variants } } : b,
       );
+      setSlug(saved.slug ?? '');
+      setSlugError(null);
       setDescDirty(false);
       setConflict(false);
       toast.show('Saved');
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 409) {
         setConflict(true);
+      } else if (cause instanceof ApiError && cause.detail === 'slug_taken') {
+        setSlugError('Another product uses this link, or used it before. Try a different one.');
+        setSeoOpen(true);
+        toast.show('Not saved: that link is taken', 'critical');
       } else {
         toast.show(messageFor(cause), 'critical');
       }
@@ -680,8 +693,7 @@ export default function ProductDetail({ create = false }: { create?: boolean }) 
               hint={
                 create ? undefined : product!.slug ? (
                   <>
-                    Storefront path: <span className="mono">/products/{product!.slug}</span> — the
-                    slug follows the title and is set by the server on publish.
+Shop link: <span className="mono">/store/products/{product!.slug}</span>
                   </>
                 ) : (
                   'No link name yet — one is created when you first publish the product.'
@@ -1020,17 +1032,24 @@ export default function ProductDetail({ create = false }: { create?: boolean }) 
                 {product?.slug ? (
                   <AffixField
                     label="Link name"
-                    prefix={`${STOREFRONT_HOST}/products/`}
-                    value={product.slug}
-                    readOnly
-                    hint="Made from the title when you first publish. It never changes after that, so links people saved keep working."
+                    prefix={`${STOREFRONT_HOST}/store/products/`}
+                    value={slug}
+                    maxLength={72}
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    error={slugError}
+                    hint={slugChanged ? 'The old link will send people to this one.' : undefined}
+                    onChange={(e) => {
+                      setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-/, ''));
+                      setSlugError(null);
+                    }}
+                    onBlur={() => setSlug((was) => was.replace(/-+$/, '') || (product.slug ?? ''))}
                   />
                 ) : (
                   <div className="field">
                     <span className="field__label">Link name</span>
                     <span className="field__hint">
-                      No link name yet — one is made from the title when the product is
-                      first published. It never changes after that, so saved links keep working.
+                      Made from the title when you first publish. You can change it after.
                     </span>
                   </div>
                 )}

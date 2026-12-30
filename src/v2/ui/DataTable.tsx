@@ -2,7 +2,10 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   CloudOff,
+  ArrowDown,
+  ArrowUp,
   ArrowUpDown,
+  ChevronsUpDown,
   ArrowUpRight,
   Columns3,
   Eye,
@@ -59,6 +62,8 @@ export interface Column<T> {
    *  table's clip can never swallow it — for the per-row ⋯ and lone action
    *  keys, which a row cannot work without. Phones lay these out themselves. */
   pin?: boolean;
+  /** Makes the header a button: the first press sorts by `first`, the next by `second`. */
+  sort?: { first: string; second: string };
   render: (row: T) => ReactNode;
 }
 
@@ -404,7 +409,7 @@ export function DataTable<T, V extends string = string>({
                           .filter(Boolean)
                           .join(' ')}
                       >
-                        {c.header}
+                        {c.sort && sort ? <SortHead by={c.sort} sort={sort}>{c.header}</SortHead> : c.header}
                       </th>
                     ))}
                   </tr>
@@ -527,6 +532,30 @@ export function DataTable<T, V extends string = string>({
         </Modal>
       ) : null}
     </div>
+  );
+}
+
+function SortHead({
+  by,
+  sort,
+  children,
+}: {
+  by: { first: string; second: string };
+  sort: SortConfig;
+  children: ReactNode;
+}) {
+  const on = sort.value === by.first || sort.value === by.second;
+  const Icon = sort.value === by.first ? ArrowDown : sort.value === by.second ? ArrowUp : ChevronsUpDown;
+  return (
+    <button
+      type="button"
+      className={on ? 'th__sort is-on' : 'th__sort'}
+      title={sort.options.find((o) => o.value === (sort.value === by.first ? by.second : by.first))?.label}
+      onClick={() => sort.onChange(sort.value === by.first ? by.second : by.first)}
+    >
+      {children}
+      <Icon aria-hidden="true" />
+    </button>
   );
 }
 

@@ -9,7 +9,7 @@ import type { AppEnv } from '../../app-env';
 import { BadRequestError } from '../../repo/errors';
 import { listAudit } from './audit';
 import { listShopTags } from './tags';
-import { listBuyers } from './customers';
+import { BUYER_SORTS, buyerProfile, listBuyers, nudgeForReview, type BuyerSort } from './customers';
 import { inventoryByCategory, listInventory } from './inventory';
 import { basketFor, listProspects, sendsFor, type ProspectTab } from './prospects';
 import { shopStats } from './stats';
@@ -135,6 +135,12 @@ const InventoryQueryParams = PageQueryParams.extend({
  */
 const DEFAULT_PROSPECT_TAB: ProspectTab = 'basket';
 
+const BuyerQueryParams = PageQueryParams.extend({
+  sort: z.enum(Object.keys(BUYER_SORTS) as [BuyerSort, ...BuyerSort[]]).optional(),
+  query: str().max(200).optional(),
+  reviews: z.enum(['left', 'waiting', 'none']).optional(),
+}).strict();
+
 const ProspectQueryParams = PageQueryParams.extend({
   tab: z.enum(['basket', 'account', 'subscriber', 'all']).optional(),
   query: str().max(200).optional(),
@@ -217,9 +223,17 @@ shopAdminRoutes.get('/admin/stats', auth, async (c) => {
 });
 
 shopAdminRoutes.get('/admin/customers', auth, async (c) => {
-  const q = readQuery(c, PageQueryParams);
+  const q = readQuery(c, BuyerQueryParams);
   return c.json(await listBuyers(currentDb(c), q));
 });
+
+shopAdminRoutes.get('/admin/customers/profile/:email', auth, async (c) =>
+  c.json(await buyerProfile(currentDb(c), pathParam(c, 'email'))),
+);
+
+shopAdminRoutes.post('/admin/customers/profile/:email/ask-for-review', auth, async (c) =>
+  c.json(await nudgeForReview(currentDb(c), pathParam(c, 'email'))),
+);
 
 /**
  * WHO HAS NOT BOUGHT YET, tab by tab, and one person's basket — `prospects.ts`
