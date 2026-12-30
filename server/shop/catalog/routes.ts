@@ -25,6 +25,7 @@ import {
   unpublishProduct,
 } from './products';
 import { listProducts } from './query';
+import { matchVariantPhotos } from './gallery-twins';
 import { PUBLIC_ERA } from '../../../shared/commerce/era';
 import { requestEra } from '../era';
 import { listTiers, replaceTiers, resolveTiers, resolveTiersFor } from './bulk-tiers';
@@ -441,9 +442,12 @@ routes.get('/products/:slug', async (c) => {
   /* Migration 1240: pictures and copy borrowed from the pool until the box has
      its own; 1260: its size and "How it works". */
   const box = product.boxMode !== null ? await loadBoxShop(db) : null;
+  const imageIds = box
+    ? product.imageIds
+    : await matchVariantPhotos(db, product.imageIds, variants.map((v) => v.imageId));
   return c.json({
     product: {
-      ...withBoxFallback(toStorefrontProduct(product, { bulkTiers }), box?.fallback ?? null),
+      ...withBoxFallback(toStorefrontProduct({ ...product, imageIds }, { bulkTiers }), box?.fallback ?? null),
       mysteryBox: box ? boxShopContent(variants, box.page) : null,
       /* A removed box size is retired, not deleted; the shop never offers it. */
       variants: (box ? variants.filter((v) => v.status === 'active') : variants).map(toStorefrontVariant),
