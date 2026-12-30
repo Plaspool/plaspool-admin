@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { Db } from '../db/client';
 import type { Customer } from '../shop/cart/identity/customers';
 import { productsToReview } from '../shop/reviews/eligibility';
+import { CallError, moneyText } from './internal';
 import type { Call, Json } from './internal';
 import { READ, WRITE, tool } from './tool';
 
@@ -174,6 +175,32 @@ export function registerAccountTools(server: McpServer, a: { db: Db; call: Call;
       if (!answer) return { survey };
       if (!survey) throw new Error('There is nothing to answer: they have answered already, or have not bought yet.');
       return call('POST', '/shop/survey', { answer, ...(detail ? { detail } : {}) });
+    },
+  });
+
+  tool(server, 'see_affiliate', {
+    description:
+      "The affiliate programme: the customer's own link, points, history and payouts if they are in it, or how it works if they are not. To join, use apply_to_programme with affiliate. A payout to a bank account is asked for on plaspool.com/affiliates, so never ask for bank details.",
+    input: {},
+    hints: READ,
+    run: async () => {
+      const how = await call('GET', '/public/marketing/affiliates');
+      const member = await call('GET', '/marketing/me/affiliate').catch((cause: unknown) => {
+        if (cause instanceof CallError && cause.status === 404) return null;
+        throw cause;
+      });
+      return member ? { member: true, ...member } : { member: false, how };
+    },
+  });
+
+  tool(server, 'swap_affiliate_points', {
+    description:
+      'Turn affiliate points into a code for money off filament. Read see_affiliate first, tell the customer how much the points are worth, and only call this after they say yes. The points are spent straight away. The code works once, at checkout.',
+    input: { points: z.number().int().min(1).max(10_000_000) },
+    hints: WRITE,
+    run: async ({ points }) => {
+      const { voucher } = await call('POST', '/marketing/me/affiliate/voucher', { points });
+      return { code: voucher.code, worth: moneyText(voucher.amountMinor) };
     },
   });
 }

@@ -7,6 +7,7 @@ import { Task } from '../server/mcp/plans';
 Object.assign(process.env, { DATABASE_URL: 'postgres://unused', SESSION_SECRET: 'unused'.repeat(8), APP_ORIGINS: 'https://unused' });
 const { createApp } = await import('../server/index');
 const { RESOURCES, registerAdminTools } = await import('../server/mcp/admin-tools');
+const { registerFullTools } = await import('../server/mcp/full-tools');
 const { registerAccountTools } = await import('../server/mcp/account-tools');
 const { registerShopTools } = await import('../server/mcp/shop-tools');
 
@@ -20,6 +21,7 @@ const routes = new Set(
 const tools = new Set<string>();
 const recorder = { registerTool: (name: string) => tools.add(name), registerResource: () => undefined } as unknown as McpServer;
 registerAdminTools(recorder, { user: {} } as Parameters<typeof registerAdminTools>[1]);
+registerFullTools(recorder, { user: {} } as Parameters<typeof registerFullTools>[1]);
 registerAccountTools(recorder, { customer: {}, prints: true } as Parameters<typeof registerAccountTools>[1]);
 registerShopTools(recorder, { customer: {}, prints: true } as Parameters<typeof registerShopTools>[1]);
 const known = new Set([
@@ -39,7 +41,7 @@ const problems = [
   ...[...covered, ...notNeeded].filter((r) => NOT_YET.includes(r) || (covered.includes(r) && notNeeded.includes(r))).map((r) => `In more than one list: ${r}`),
   ...Object.keys(COVERED).filter((name) => !known.has(name)).map((name) => `No such MCP tool or guide: ${name}`),
   ...[...known]
-    .filter((name) => !COVERED[name] && !name.includes(':') && name !== 'read_store' && name !== 'guide_money_action')
+    .filter((name) => !COVERED[name] && !name.includes(':') && !['read_store', 'guide_money_action', 'find_action', 'do_action', 'write_post'].includes(name))
     .map((name) => `MCP tool with no route listed: ${name}`),
   ...Object.entries(RESOURCES)
     .filter(([, path]) => !shapes.has(shapeOf(`GET ${path}`)))

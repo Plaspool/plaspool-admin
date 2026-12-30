@@ -1310,7 +1310,7 @@ async function runSweep(c: Context<AppEnv>, d: ResolvedDeps) {
      * allow-list, and building the customer's "view your order" link from it sent
      * every buyer to the dashboard — see `server/shop/storefront-url.ts`.
      */
-    { origin: storefrontOrigin(), redemption: d.redemption, templates },
+    { origin: storefrontOrigin(), redemption: d.redemption, discounts: d.discounts, creditSale: d.creditSale, templates },
     { now, limit: SWEEP_BATCH, passes: RUN_SWEEP_COMMERCE_PASS_CEILING },
   );
   /*

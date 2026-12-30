@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import type { MiddlewareHandler } from 'hono';
 import { toResponse } from '../middleware/errors';
 import { renderMarketingError } from './wire';
+import { createAffiliateRoutes, createCustomerAffiliateRoutes } from './affiliates/routes';
 import { routes as areaRoutes } from './areas/routes';
 import { routes as audienceRoutes } from './audiences/routes';
 import { routes as bannerRoutes } from './banners/routes';
@@ -319,6 +320,8 @@ export function marketingApp(deps: MarketingAppDeps = {}): Hono<AppEnv> {
    * other `/me/*` routers, so the order does not matter here either.
    */
   marketing.route('/', promotionRoutes);
+  marketing.route('/', createAffiliateRoutes());
+  marketing.route('/', createCustomerAffiliateRoutes({ customer: deps.customer, cors: deps.cors }));
 
   /*
    * A SHOPPER APPLYING FOR A PROGRAMME — the customer half of the surface above, on

@@ -150,6 +150,20 @@ export const discountsApi = {
     });
     return res.discount;
   },
+
+  async update(
+    id: string,
+    expectedRevision: number,
+    patch: Partial<Pick<Discount, 'startsAt' | 'endsAt' | 'maxRedemptions' | 'note'>>,
+  ): Promise<Discount> {
+    const res = await apiFetch<{ discount: Discount }>(`${BASE}/discounts/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: { expectedRevision, ...patch },
+      id,
+      subject: 'Discount',
+    });
+    return res.discount;
+  },
 };
 
 /* ─────────────────────────────────────────────────────────── form helpers ── */

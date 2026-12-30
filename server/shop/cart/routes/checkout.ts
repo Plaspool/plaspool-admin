@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { pathParam, readJson, readJsonOrEmpty, str } from '../../../middleware/errors';
 import { requireAuth } from '../../../middleware/session';
@@ -52,6 +53,8 @@ import type { CodeDiscount, FrozenTotals } from '../../../../shared/commerce/por
  * exported function whose caller is the seam contract §6 leaves open — see
  * AMENDMENTS A-007.
  */
+const StartBody = z.object({ referral: str().regex(/^[A-Z0-9]{3,20}$/).optional() });
+
 export function checkoutRoutes(deps: ShopCartDeps): Hono<ShopEnv> {
   const routes = new Hono<ShopEnv>();
 
@@ -100,6 +103,7 @@ export function checkoutRoutes(deps: ShopCartDeps): Hono<ShopEnv> {
   /** Reserve stock. Freezes nothing. */
   routes.post('/checkout/start', async (c) => {
     const db = shopDb(c);
+    const { referral } = await readJsonOrEmpty(c, StartBody);
     const cart = await requireCart(c, db);
     await shopLimit(
       c,
@@ -108,6 +112,9 @@ export function checkoutRoutes(deps: ShopCartDeps): Hono<ShopEnv> {
       CHECKOUT_START_WINDOW_MS,
     );
 
+    if (referral) {
+      await db.execute(sql`UPDATE shop_carts SET referral_code = ${referral} WHERE id = ${cart.id}`).catch(() => undefined);
+    }
     const result = await startCheckout(db, deps.catalog, { cartId: cart.id });
     if (!result.ok) {
       if (result.reason === 'empty_cart') {

@@ -736,6 +736,13 @@
                         "when":  1799270000000,
                         "tag":  "1750_product_slug_history",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  105,
+                        "version":  "7",
+                        "when":  1799280000000,
+                        "tag":  "1760_affiliates",
+                        "breakpoints":  true
                     }
                 ]
 }
