@@ -138,6 +138,7 @@ const ProductPatchBody = z
     overview: str().max(500).nullable(),
     /** Migration 0600. Absent leaves it alone; there is no "clear". */
     bulkDiscountEnabled: z.boolean(),
+    slug: str().trim().min(1).max(200),
   })
   .partial()
   .strict();
@@ -718,16 +719,7 @@ routes.patch('/admin/products/:id', auth, async (c) => {
     baseRevision,
     note,
   });
-  /*
-   * ONE SLUG, AND THE BRIEF'S "SEND THE OLD ONE TOO" CASE CANNOT ARISE HERE.
-   * `saveProduct` assigns a slug once — when a product that has none first gets
-   * a title — and never rewrites a non-null one (`products.ts`: `if (!slug &&
-   * next.title)`). So the slug before this write is either the same string or
-   * `null`, and neither is a page cached under a name that is now wrong. The
-   * day a slug becomes editable, read the old one before the save and pass
-   * `revalidateProducts(before, product.slug)`; the helper is variadic and
-   * de-duplicates for exactly that.
-   */
+  /* Every product page carries the catalogue tag, so an older link is purged too. */
   revalidateProducts(product.slug);
   return c.json({ product });
 });

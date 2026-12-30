@@ -9,10 +9,11 @@ import { ProductPreconditionFailedError, StaleProductWriteError } from './errors
 import { docToText, slugify, summarise } from '../../../shared/doc';
 import { checkPostMeta, validateDoc } from '../../../shared/validate';
 import type { AuthUser, DocNode } from '../../../shared/types';
-import { SLUG_ATTEMPTS, isProductSlugCollision, uniqueProductSlug } from './slug';
+import { SLUG_ATTEMPTS, isProductSlugCollision, slugTaken, uniqueProductSlug } from './slug';
 import { canonicalCategory, canonicalTags } from './fold';
 import { emitEvent, jsonbObject } from './events';
 import { eraScope, type Era } from '../era';
+import { eraOf } from '../../../shared/commerce/era';
 import {
   PRODUCT_COLUMNS,
   newCatalogId,
@@ -68,7 +69,14 @@ export async function getActiveProductBySlug(
      WHERE p.slug = ${slug} AND p.id <> ${CUSTOM_PRINT_PRODUCT_ID} AND p.deleted_at IS NULL AND p.status = 'active'
        AND ${eraScope('p.created_at', era)}`);
   const row = res.rows[0];
-  return row ? rowToProduct(row) : null;
+  if (row) return rowToProduct(row);
+  const moved = await db.execute(sql`
+    SELECT ${sql.raw(productColumns('p'))}
+      FROM shop_product_slugs h JOIN shop_products p ON p.id = h.product_id
+     WHERE h.slug = ${slug} AND p.id <> ${CUSTOM_PRINT_PRODUCT_ID} AND p.deleted_at IS NULL AND p.status = 'active'
+       AND ${eraScope('p.created_at', era)}
+     ORDER BY h.created_at DESC LIMIT 1`);
+  return moved.rows[0] ? rowToProduct(moved.rows[0]) : null;
 }
 
 /**
@@ -285,9 +293,16 @@ export async function saveProduct(
   const now = Date.now();
   const revId = newCatalogId('prv_');
 
+  const wanted = patch.slug == null ? null : slugify(patch.slug);
+  if (wanted === 'untitled') throw new BadRequestError('slug');
+  const renamed = wanted !== null && wanted !== current.slug;
+  if (renamed && (await slugTaken(db, wanted, current))) throw new BadRequestError('slug_taken');
+  /* Reviews are filed under the link, and an earlier shop may have used the same one. */
+  const movesReviews = eraOf(current.createdAt) === eraOf(now);
+
   const rows = await withSlugRetry(async (attempt) => {
     /*
-     * Slugs are derived, never supplied — `ProductPatch` has no `slug` key.
+     * Derived unless the patch names one.
      * Assigned on the first save that has a title and never rewritten
      * afterwards: a published URL is a promise, not a value that follows the
      * heading around.
@@ -298,7 +313,7 @@ export async function saveProduct(
      * the authority. The index is what makes the NEXT candidate different
      * rather than the same one every racer just lost.
      */
-    let slug = current.slug;
+    let slug = wanted ?? current.slug;
     if (!slug && next.title) slug = await uniqueProductSlug(db, slugify(next.title), id, attempt);
 
     const res = await db.execute(sql`
@@ -330,10 +345,28 @@ export async function saveProduct(
                upd.title, upd.description, upd.status, 'edit', ${opts.note ?? null}
           FROM upd
         RETURNING 1
-      )
+      )${
+        renamed
+          ? sql`, kept AS (
+        INSERT INTO shop_product_slugs (slug, product_id, created_at)
+        SELECT ${current.slug}::text, upd.id, ${now} FROM upd WHERE ${current.slug}::text IS NOT NULL
+        ON CONFLICT DO NOTHING
+        RETURNING 1
+      ), back AS (
+        DELETE FROM shop_product_slugs h USING upd
+         WHERE h.product_id = upd.id AND h.slug = upd.slug
+        RETURNING 1
+      ), moved AS (
+        UPDATE shop_reviews r SET product_slug = upd.slug FROM upd
+         WHERE ${movesReviews} AND r.product_slug = ${current.slug}::text
+        RETURNING 1
+      )`
+          : sql``
+      }
       SELECT ${sql.raw(PRODUCT_COLUMNS.join(', '))} FROM upd`);
     return res.rows;
   }).catch(async (err: unknown) => {
+    if (renamed && isProductSlugCollision(err)) throw new BadRequestError('slug_taken');
     /*
      * The `UNIQUE (product_id, revision)` backstop. Unreachable through the CAS
      * as written — the revision row is inserted by `SELECT … FROM upd`, so a

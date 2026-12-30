@@ -4,6 +4,7 @@ import { uniqueViolation } from '../../db/client';
 import type { Db } from '../../db/client';
 import { SLUG_ATTEMPTS } from '../../domain/slug';
 import { writeEraBounds } from '../era';
+import { eraBounds, eraOf } from '../../../shared/commerce/era';
 
 /**
  * The four-rung slug ladder, over `shop_products`.
@@ -125,7 +126,12 @@ export async function uniqueProductSlug(
   const res = await db.execute(sql`
     SELECT id, slug FROM shop_products
      WHERE (slug = ${base} OR starts_with(slug, ${`${base}-`}))
-       AND created_at >= ${bounds.from} AND created_at < ${bounds.to}`);
+       AND created_at >= ${bounds.from} AND created_at < ${bounds.to}
+    UNION ALL
+    SELECT h.product_id AS id, h.slug
+      FROM shop_product_slugs h JOIN shop_products p ON p.id = h.product_id
+     WHERE (h.slug = ${base} OR starts_with(h.slug, ${`${base}-`}))
+       AND p.created_at >= ${bounds.from} AND p.created_at < ${bounds.to}`);
 
   const owners = new Map<string, string>();
   for (const row of res.rows) owners.set(String(row.slug), String(row.id));
@@ -160,3 +166,21 @@ export async function uniqueProductSlug(
 /** Re-exported so a caller bounds its retry loop by the ladder's real length
  *  rather than by a second copy of the number. */
 export { SLUG_ATTEMPTS };
+
+/** Taken now, or an older link of another product. */
+export async function slugTaken(
+  db: Db,
+  slug: string,
+  self: { id: string; createdAt: number },
+): Promise<boolean> {
+  const bounds = eraBounds(eraOf(self.createdAt));
+  const res = await db.execute(sql`
+    SELECT 1 FROM shop_products p
+     WHERE p.id <> ${self.id}
+       AND p.created_at >= ${bounds.from} AND p.created_at < ${bounds.to}
+       AND (p.slug = ${slug}
+            OR EXISTS (SELECT 1 FROM shop_product_slugs h
+                        WHERE h.product_id = p.id AND h.slug = ${slug}))
+     LIMIT 1`);
+  return res.rows.length > 0;
+}

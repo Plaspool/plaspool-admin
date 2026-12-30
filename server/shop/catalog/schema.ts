@@ -7,6 +7,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   uniqueIndex,
   uuid,
@@ -626,3 +627,16 @@ export type DbVariant = typeof shopVariants.$inferSelect;
 export type DbPrice = typeof shopPrices.$inferSelect;
 export type DbInventory = typeof shopInventory.$inferSelect;
 export type DbInventoryHold = typeof shopInventoryHolds.$inferSelect;
+
+/** Links a product used before; each one still opens it and no other product may take it. */
+export const shopProductSlugs = pgTable(
+  'shop_product_slugs',
+  {
+    slug: text('slug').notNull(),
+    productId: text('product_id')
+      .notNull()
+      .references(() => shopProducts.id, { onDelete: 'cascade' }),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+  },
+  (t) => [primaryKey({ name: 'shop_product_slugs_pk', columns: [t.slug, t.productId] })],
+);
