@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { MAX_PROMOTION_CANDIDATES } from '../../../shared/marketing/promotions';
+import { affiliateCandidates } from '../affiliates/repo';
 import { comboCandidates } from '../discounts/combo';
 import { codeTextList, discountRule } from '../discounts/port';
 import { audienceMatch } from '../audiences/membership';
@@ -65,7 +66,12 @@ export function promotionPort(db: Db): PromotionPort {
          covered both halves; `signed_in` is judged from the account, and refusing it
          because the cart predates the contact step would be the support burden this
          file's header already rules out. */
-      const combos = await comboCandidates(db, { viewer: { customerId, email: address }, currency, now });
+      const combos = (
+        await Promise.all([
+          affiliateCandidates(db, { customerId, currency, now }),
+          comboCandidates(db, { viewer: { customerId, email: address }, currency, now }),
+        ])
+      ).flat();
       if (address === null && customerId === null) {
         return combos.length > 0 ? { ok: true, candidates: combos } : { ok: false, reason: 'no_identity' };
       }

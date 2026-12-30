@@ -65,6 +65,8 @@ export const RESOURCES = {
   blog_categories: '/categories',
   collection_areas: '/marketing/areas',
   bulk_discount: '/shop/admin/bulk-tiers',
+  affiliates: '/marketing/affiliates',
+  affiliate: '/marketing/affiliates/people/:id',
 } as const;
 type Resource = keyof typeof RESOURCES;
 
@@ -81,7 +83,7 @@ export function registerAdminTools(
 
   tool(server, 'read_store', {
     description:
-      'Read store data. Use order, product and print with an id; order_by_number with an order number. promotion_launch lists everything that goes live when that promotion is turned on, with how many people it reaches. audience_sizes gives the number of people in every rule and saved audience. Useful query keys: orders {status, search, limit, cursor}, products {status, category, limit, cursor}, analytics and discount_analytics {days: 7, 30, 90 or 365, category, product: variant id, source: online or manual, discount: with, without, points, other or code:<CODE>}, heard_from {days}, inventory {belowOnly, threshold}, prints {status: awaiting_file, submitted, quoted, paid, printing, done, shipped, delivered, declined}, returns {view: needs_action, requested, scheduled, collected, received, done or all, q}, returns_analytics {range}, applications {status: pending, approved, rejected, suspended}, not_bought {tab, query}, customers {query, sort: newest, oldest, orders_high, orders_low, spent_high, spent_low, name_az or name_za, reviews: left, waiting or none}. customer takes an email as id and gives their orders and reviews. applications and promotion_history take a promotion id, customer_points and points_history take an email as id. Money is in kobo.',
+      'Read store data. Use order, product and print with an id; order_by_number with an order number. promotion_launch lists everything that goes live when that promotion is turned on, with how many people it reaches. audience_sizes gives the number of people in every rule and saved audience. Useful query keys: orders {status, search, limit, cursor}, products {status, category, limit, cursor}, analytics and discount_analytics {days: 7, 30, 90 or 365, category, product: variant id, source: online or manual, discount: with, without, points, other or code:<CODE>}, heard_from {days}, inventory {belowOnly, threshold}, prints {status: awaiting_file, submitted, quoted, paid, printing, done, shipped, delivered, declined}, returns {view: needs_action, requested, scheduled, collected, received, done or all, q}, returns_analytics {range}, applications {status: pending, approved, rejected, suspended}, not_bought {tab, query}, customers {query, sort: newest, oldest, orders_high, orders_low, spent_high, spent_low, name_az or name_za, reviews: left, waiting or none}. affiliates gives everyone in the affiliate programme, their points, payout requests and the programme settings; affiliate takes an email as id. customer takes an email as id and gives their orders and reviews. applications and promotion_history take a promotion id, customer_points and points_history take an email as id. Money is in kobo.',
     input: {
       resource: z.enum(Object.keys(RESOURCES) as [Resource, ...Resource[]]),
       id: Id.optional(),

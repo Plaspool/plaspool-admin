@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ChevronRight, Layers, Percent, Receipt, TicketPercent, Truck } from 'lucide-react';
+import { ChevronRight, Layers, Pencil, Percent, Receipt, TicketPercent, Truck } from 'lucide-react';
 import type { Discount } from '../../data/api-marketing';
 import { APPLY_WORDS, comboWords } from '../data/combo-words';
 import { discountsApi, scopeWords } from '../data/discounts';
@@ -15,6 +15,7 @@ import { DataTable, IdCell, type Column } from '../ui/DataTable';
 import { Modal } from '../ui/Modal';
 import { Menu, MenuItem } from '../ui/Menu';
 import { useToast } from '../ui/Toast';
+import { DiscountEdit } from './DiscountEdit';
 
 /**
  * DISCOUNTS — the feature this build adds, and the screen v1 replaced with a
@@ -140,6 +141,7 @@ export default function Discounts() {
   const [tab, setTab] = useState<Tab>('all');
   const [search, setSearch] = useState('');
   const [picking, setPicking] = useState(false);
+  const [editing, setEditing] = useState<Discount | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const { data, error, loading, reload } = useAsync((signal) => discountsApi.list(signal), []);
@@ -304,6 +306,17 @@ export default function Discounts() {
           <Menu tone="plain" label={busyId === d.id ? '…' : '⋯'}>
             {(close) => (
               <>
+                {owner?.role === 'template' ? null : (
+                  <MenuItem
+                    icon={<Pencil aria-hidden="true" />}
+                    onSelect={() => {
+                      close();
+                      setEditing(d);
+                    }}
+                  >
+                    Edit
+                  </MenuItem>
+                )}
                 <MenuItem
                   critical={d.status === 'active'}
                   onSelect={() => {
@@ -399,6 +412,18 @@ export default function Discounts() {
           )
         }
       />
+
+      {editing ? (
+        <DiscountEdit
+          discount={editing}
+          promotion={gatedBy.get(editing.id)}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null);
+            reload();
+          }}
+        />
+      ) : null}
 
       {picking ? (
         <TypePicker

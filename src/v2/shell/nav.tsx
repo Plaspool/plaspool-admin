@@ -87,6 +87,7 @@ export const NAV: NavEntry[] = [
     icon: <Megaphone />,
     children: [
       { to: '/promotions/discounts', label: 'Discount codes' },
+      { to: '/promotions/affiliates', label: 'Affiliates' },
       { to: '/promotions/audiences', label: 'Audiences' },
       { to: '/promotions/banners', label: 'Banners' },
       { to: '/promotions/points', label: 'Points' },

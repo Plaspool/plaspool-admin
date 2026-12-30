@@ -69,6 +69,7 @@ import Analytics from './routes/Analytics';
 import { AnalyticsArea } from './assistant/LoopyEverywhere';
 import AnalyticsProducts from './routes/AnalyticsProducts';
 import AnalyticsProduct from './routes/AnalyticsProduct';
+import Affiliates from './routes/Affiliates';
 import AnalyticsDiscounts from './routes/AnalyticsDiscounts';
 import AnalyticsHeardFrom from './routes/AnalyticsHeardFrom';
 import Discounts from './routes/Discounts';
@@ -262,6 +263,7 @@ const router = createHashRouter([
       { path: '/promotions/discounts', element: <Discounts /> },
       { path: '/promotions/discounts/new', element: <DiscountNew /> },
       { path: '/promotions/discounts/combined', element: <DiscountCombined /> },
+      { path: '/promotions/affiliates', element: <Affiliates /> },
       { path: '/promotions/audiences', element: <Audiences /> },
       { path: '/promotions/banners', element: <Banners /> },
       { path: '/promotions/banners/new', element: <BannerPage /> },

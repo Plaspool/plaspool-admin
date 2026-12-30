@@ -12,7 +12,7 @@ import type { Db } from '../db/client';
 import { getEnv } from '../env';
 import { UnauthenticatedError, readJson, str } from '../middleware/errors';
 import { clientIp, limit } from '../middleware/ratelimit';
-import { requireAuth } from '../middleware/session';
+import { requireAdmin, requireAuth } from '../middleware/session';
 import { BadRequestError, NotFoundError } from '../repo/errors';
 import { rowToAuthUser } from '../repo/users';
 import { shopCors, shopPreflight } from '../shop/cart/cors';
@@ -20,6 +20,7 @@ import { getCustomer, resolveShopCustomer } from '../shop/cart/identity/customer
 import type { ShopEnv } from '../shop/cart/shop-env';
 import { storefrontOrigin } from '../shop/storefront-url';
 import type { InternalIdentity } from './identity';
+import { getFullWrite, setFullWrite } from './settings';
 
 export type Audience = 'admin' | 'shop';
 
@@ -367,6 +368,12 @@ async function shopperId(c: Context<AppEnv>): Promise<string> {
 export function createConsentRoutes(): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
   app.post('/mcp-consent/admin', requireAuth(), (c) => approve(c, 'admin', currentUser(c).id));
+  app.get('/mcp-settings', requireAuth(), async (c) => c.json({ fullWrite: await getFullWrite(currentDb(c)) }));
+  app.put('/mcp-settings', requireAdmin(), async (c) => {
+    const { fullWrite } = await readJson(c, z.object({ fullWrite: z.boolean() }).strict());
+    await setFullWrite(currentDb(c), fullWrite, currentUser(c).id);
+    return c.json({ fullWrite });
+  });
   app.get('/mcp-connections/admin', requireAuth(), (c) => listConnections(c, 'admin', currentUser(c).id));
   app.delete('/mcp-connections/admin/:clientId', requireAuth(), (c) => disconnect(c, 'admin', currentUser(c).id));
 

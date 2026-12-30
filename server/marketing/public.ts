@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { readQuery, toResponse } from '../middleware/errors';
 import { currentDb } from '../app-env';
+import { getAffiliateSettings } from './affiliates/repo';
 import { listPublicBanners } from './banners/repo';
 import { heldShopPosts } from './promotions/launch';
 import { publicAreas } from './areas/repo';
@@ -258,6 +259,11 @@ export function createMarketingPublicRoutes(deps: MarketingPublicDeps = {}): Hon
    * on a config screen, which is the same kind of deliberate act as renaming a
    * programme — not a scheduled event an operator is waiting to see appear.
    */
+  routes.get(`${PREFIX}/affiliates`, async (c) => {
+    const { open, pointsPerOrder, pointValueMinor, minItems, tiers } = await getAffiliateSettings(currentDb(c));
+    return send({ open, pointsPerOrder, pointValueMinor, minItems, tiers }, MARKETING_CACHE.rewards);
+  });
+
   routes.get(`${PREFIX}/areas`, async (c) => {
     const areas = await publicAreas(currentDb(c));
     return send({ areas }, MARKETING_CACHE.rewards);

@@ -124,6 +124,8 @@ export interface ConsumerDeps {
    */
   discounts?: (db: Db) => DiscountCodePort;
 
+  creditSale?: (db: Db, orderId: string, now: number) => Promise<void>;
+
   /**
    * The system templates in force, loaded ONCE per sweep by the caller.
    *
@@ -558,6 +560,9 @@ async function dispatch(
        * neither.
        */
       const counted = await countDiscountUse(db, deps, read.order.id);
+      await deps.creditSale?.(db, read.order.id, now).catch((err: unknown) =>
+        console.error('[shop/orders/consumer] could not credit the affiliate', err instanceof Error ? err.message : err),
+      );
       const details = [redeemed, counted].filter((d): d is string => d !== null);
       return details.length === 0
         ? { kind: 'applied' }
