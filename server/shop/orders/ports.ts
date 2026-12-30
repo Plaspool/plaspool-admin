@@ -261,6 +261,7 @@ export interface OrdersDeps {
    * whose checkout fails.
    */
   discounts?: (db: Db) => DiscountCodePort;
+  creditSale?: (db: Db, orderId: string, now: number) => Promise<void>;
   /**
    * ISSUE A REFUND (task-d3). Wired at the composition root to the real
    * `createRefund`. `null` when absent — NOT a silent no-op like `drainPayments`
@@ -305,6 +306,8 @@ export interface OrdersDeps {
 }
 
 export interface ResolvedDeps {
+  discounts: OrdersDeps['discounts'];
+  creditSale: OrdersDeps['creditSale'];
   customer: CustomerResolver;
   payments: PaymentPort<Db> | null;
   now: () => number;
@@ -406,6 +409,8 @@ export function resolveDeps(deps: OrdersDeps = {}): ResolvedDeps {
     mailer: merged.mailer ?? DEFAULT_MAILER,
     drainPayments: merged.drainPayments ?? NO_PAYMENT_DRAIN,
     redemption: merged.redemption,
+    discounts: merged.discounts,
+    creditSale: merged.creditSale,
     refund: merged.refund ?? null,
     syncCouriers: merged.syncCouriers ?? null,
     syncIntents: merged.syncIntents ?? null,

@@ -1313,6 +1313,7 @@ async function priceCart(
   const comboFacts = {
     subtotalMinor: undiscounted.ok ? undiscounted.totals.subtotal.amount : 0,
     itemCount: lines.reduce((n, line) => n + line.qty, 0),
+    items: totalsLines.map((line) => ({ category: line.category ?? '', qty: line.qty })),
     region: address?.region ?? null,
     now,
   };

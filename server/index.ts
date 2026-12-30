@@ -56,6 +56,7 @@ import {
   providerKeyPresence,
 } from './shop/payments/config';
 import { redemptionPort } from './marketing/redemption/port';
+import { creditSale } from './marketing/affiliates/repo';
 import { discountPort } from './marketing/discounts/port';
 import { promotionPort } from './marketing/promotions/port';
 import type { Mailer } from './mail/port';
@@ -309,6 +310,7 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
     /* Discount codes. Orders only COUNTS a use, at the capture — it never
        decides whether a code applies; the freeze settled that (admin#100). */
     discounts: (db) => discountPort(db),
+    creditSale,
     /*
      * THE FIFTH SEAM (task-d3): ISSUE A REFUND. `POST /admin/orders/:id/cancel`
      * calls this, through `RefundIssuer` (`shop/orders/ports.ts`), to refund a
@@ -545,6 +547,7 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
                whether a campaign's tally moves does not depend on which drain
                reached the capture first. */
             discounts: (handle) => discountPort(handle),
+            creditSale,
           },
           { limit: 10, passes: 2, budgetMs: 5_000 },
         ),
@@ -978,6 +981,7 @@ export function createApp(deps: AppDeps = {}): Hono<AppEnv> {
                whether a campaign's tally moves does not depend on which drain
                reached the capture first. */
             discounts: (handle) => discountPort(handle),
+            creditSale,
           },
           { limit: 10, passes: 2, budgetMs: 5_000 },
         ),

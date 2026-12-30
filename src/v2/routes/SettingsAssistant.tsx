@@ -8,6 +8,7 @@ import { Card } from '../ui/Card';
 import { McpMark } from '../ui/McpMark';
 import { Modal } from '../ui/Modal';
 import { PageHeader } from '../ui/Page';
+import { Checkbox } from '../ui/Field';
 import { Banner, Button } from '../ui/primitives';
 import { useToast } from '../ui/Toast';
 
@@ -93,6 +94,42 @@ function Connections() {
   );
 }
 
+function Changes() {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const { data, reload } = useAsync((signal) => apiFetch<{ fullWrite: boolean }>('/mcp-settings', { signal }), []);
+
+  async function change(fullWrite: boolean) {
+    setBusy(true);
+    try {
+      await apiFetch('/mcp-settings', { method: 'PUT', body: { fullWrite } });
+      toast.show(fullWrite ? 'It can now make changes' : 'It now gives you a link instead');
+      reload();
+    } catch {
+      toast.show('Couldn’t change that. Only an admin can.', 'critical');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!data) return null;
+  return (
+    <Card title="Making changes">
+      <Checkbox
+        label="Let it make changes itself"
+        hint={
+          data.fullWrite
+            ? 'It can write and publish posts, change prices and codes, refund and delete. It asks you first every time.'
+            : 'Now, it gives you a link that shows you where to press.'
+        }
+        checked={data.fullWrite}
+        disabled={busy}
+        onChange={(next) => void change(next)}
+      />
+    </Card>
+  );
+}
+
 function SetupModal({ app, onClose }: { app: AssistantApp; onClose: () => void }) {
   return (
     <Modal
@@ -141,6 +178,7 @@ export default function SettingsAssistant() {
         subtitle="Ask about orders and stock from the assistant you already use. You approve anything that moves money."
       />
       <Connections />
+      <Changes />
       <Card>
         <div className="mcp__apps">
           {apps.map((a) => (

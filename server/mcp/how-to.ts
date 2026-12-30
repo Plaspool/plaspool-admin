@@ -233,6 +233,24 @@ export const HOW_TO = {
     domain: 'content',
     steps: [look('Open the template', 'Check the preview before you save.')],
   },
+  affiliates: {
+    title: 'Run the affiliate programme',
+    path: '/promotions/affiliates',
+    domain: 'marketing',
+    steps: [look('Affiliates', 'Settings has the discounts and points. Payout requests are at the top, and pressing a name lets you give or take points.')],
+  },
+  assistant_changes: {
+    title: 'Let the assistant make changes itself',
+    path: '/settings/assistant',
+    domain: 'marketing',
+    steps: [look('Making changes', 'Turn on Let it make changes itself. An admin has to do this.')],
+  },
+  edit_discount: {
+    title: 'Change a discount code',
+    path: '/promotions/discounts',
+    domain: 'marketing',
+    steps: [look('Find the code', 'Open the menu at the end of its row and press Edit to change its dates or limit.')],
+  },
   sent_emails: {
     title: 'Resend a failed email',
     path: '/emails/outbox',

@@ -18,6 +18,14 @@ function approved(promotion: Promotion, email: string): Letter {
     promotion.status === 'active' &&
     (promotion.startsAt === null || promotion.startsAt <= now) &&
     (promotion.endsAt === null || promotion.endsAt > now);
+  if (promotion.purpose === 'affiliate') {
+    return {
+      subject: 'You are a PlaSpool affiliate',
+      lines: ['Good news. We read your application and said yes.', `Sign in with ${email} to get your link and see your points.`],
+      label: 'Get your link',
+      path: '/affiliates',
+    };
+  }
   if (promotion.purpose === 'educator') {
     return {
       subject: 'You are approved for the educator discount',

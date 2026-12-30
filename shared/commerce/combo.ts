@@ -33,6 +33,8 @@ export interface ComboConditions {
   perCustomerLimit: number | null;
   /** Stops once it has given away this much in total. */
   budgetMinor: number | null;
+  /** Which categories minItems and maxItems count. Absent means every item. */
+  countIn?: string[];
 }
 
 export interface ComboRule {
@@ -60,6 +62,7 @@ const LAGOS_OFFSET_MS = 3_600_000;
 export interface ComboCartFacts {
   subtotalMinor: number;
   itemCount: number;
+  items?: readonly { category: string; qty: number }[];
   region: string | null;
   now: number;
 }
@@ -75,8 +78,11 @@ export function comboFitsCart(rule: ComboRule, facts: ComboCartFacts): boolean {
   const c = rule.conditions;
   if (c.minSpendMinor !== null && facts.subtotalMinor < c.minSpendMinor) return false;
   if (c.maxSpendMinor !== null && facts.subtotalMinor > c.maxSpendMinor) return false;
-  if (c.minItems !== null && facts.itemCount < c.minItems) return false;
-  if (c.maxItems !== null && facts.itemCount > c.maxItems) return false;
+  const counted = c.countIn?.length
+    ? (facts.items ?? []).reduce((n, i) => (c.countIn!.some((name) => fold(name) === fold(i.category)) ? n + i.qty : n), 0)
+    : facts.itemCount;
+  if (c.minItems !== null && counted < c.minItems) return false;
+  if (c.maxItems !== null && counted > c.maxItems) return false;
   if (c.regions.length > 0) {
     const here = fold(facts.region ?? '');
     if (!c.regions.some((r) => fold(r) === here)) return false;
@@ -137,6 +143,7 @@ export function readCombo(value: unknown): ComboRule | null {
       audienceId: typeof c.audienceId === 'string' && c.audienceId !== '' ? c.audienceId : null,
       perCustomerLimit: num(c.perCustomerLimit),
       budgetMinor: num(c.budgetMinor),
+      ...(names(c.countIn).length > 0 ? { countIn: names(c.countIn) } : {}),
     },
   };
 }
