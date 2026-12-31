@@ -207,6 +207,7 @@ export async function refreshPlaces(
   db: Db,
   deps: ResolvedLogisticsDeps,
   country: string,
+  asked?: ProviderId,
 ): Promise<PlacesRefreshed | PlacesUnsupported> {
   /* The route's Zod already refuses this, so it is a precondition rather than a
      path — and a 400 naming the field is the honest answer to a caller that
@@ -214,15 +215,14 @@ export async function refreshPlaces(
   const code = normaliseCountry(country);
   if (code === null) throw new BadRequestError('country');
 
-  const settings = await getLogisticsSettings(db);
-  if (settings.provider === 'manual') {
+  const provider = asked ?? (await getLogisticsSettings(db)).provider;
+  if (provider === 'manual') {
     throw new LogisticsError(
       'not_configured',
       'The shop ships by hand, so there is no courier to ask for a place list',
     );
   }
 
-  const provider = settings.provider;
   const adapter = deps.providerFor(provider);
   if (!adapter) {
     throw new LogisticsError('not_configured', `${provider} has no credentials in this deployment`);

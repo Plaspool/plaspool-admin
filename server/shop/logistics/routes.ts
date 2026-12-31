@@ -254,7 +254,18 @@ async function settingsView(
         environment: environmentOf(env.gigl?.baseUrl ?? '', GIGL_LIVE_URL),
         webhookUrl: `${base}${webhookPath('gigl')}`,
       },
-    }).filter(([id]) => isOffered(id))),
+    }).filter(([id]) => isOffered(id)).map(([id, status]) => {
+      const adapter = deps.providerFor(id as ProviderId);
+      return [id, {
+        ...status,
+        can: {
+          listPlaces: adapter?.places !== undefined,
+          listCountries: adapter?.exports !== undefined,
+          usePostalCode: id === 'terminal',
+          connectWebhook: id !== 'gigl',
+        },
+      }];
+    })),
     variantsMissingWeight: coverage.missing,
     variantsTotal: coverage.total,
     recentWebhooks,
@@ -462,9 +473,11 @@ logisticsRoutes.post('/admin/logistics/diagnostics', requireAdmin(), async (c) =
  * Two letters is `shop_logistics_places_country_ck`, spelled where a bad value
  * costs a 400 rather than a 500 out of Postgres.
  */
+const Courier = z.enum(PROVIDER_IDS).optional();
 const PlacesRefreshBody = z
-  .object({ country: str().regex(/^[A-Za-z]{2}$/).optional() })
+  .object({ country: str().regex(/^[A-Za-z]{2}$/).optional(), provider: Courier })
   .strict();
+const ExportsRefreshBody = z.object({ provider: Courier }).strict();
 
 /**
  * REFRESH THE COURIER'S PLACE LISTS — the one button in this file that makes
@@ -500,9 +513,10 @@ const PlacesRefreshBody = z
  * this, and a 502 would invite a retry for a verdict that cannot change.
  */
 logisticsRoutes.post('/admin/logistics/exports/refresh', requireAdmin(), async (c) => {
+  const body = await readJsonOrEmpty(c, ExportsRefreshBody);
   const deps = resolveLogisticsDeps();
   try {
-    const out = await refreshExports(currentDb(c), deps);
+    const out = await refreshExports(currentDb(c), deps, body.provider);
     if ('refused' in out) return c.json({ error: out.refused, provider: out.provider }, 409);
     return c.json(out);
   } catch (err) {
@@ -514,7 +528,7 @@ logisticsRoutes.post('/admin/logistics/places/refresh', requireAdmin(), async (c
   const body = await readJsonOrEmpty(c, PlacesRefreshBody);
   const deps = resolveLogisticsDeps();
   try {
-    const out = await refreshPlaces(currentDb(c), deps, body.country ?? PLACES_DEFAULT_COUNTRY);
+    const out = await refreshPlaces(currentDb(c), deps, body.country ?? PLACES_DEFAULT_COUNTRY, body.provider);
     if ('refused' in out) return c.json({ error: out.refused, provider: out.provider }, 409);
     return c.json(out);
   } catch (err) {
@@ -699,7 +713,6 @@ const Empty = z.object({}).strict();
  */
 const RoutingCity = str().min(1).max(ADDRESS_MAX_LENGTHS.routingCity).optional();
 
-const Courier = z.enum(PROVIDER_IDS).optional();
 const QuoteBody = z.object({ routingCity: RoutingCity, provider: Courier }).strict();
 const BookBody = z
   .object({

@@ -792,6 +792,8 @@ export interface ShopCourierProviderStatus {
    */
   environment: 'sandbox' | 'live' | 'unknown';
   webhookUrl: string;
+  /** What this courier can do. The page leaves out anything it can't. */
+  can?: { listPlaces: boolean; listCountries: boolean; usePostalCode: boolean; connectWebhook: boolean };
 }
 export interface ShopCourierWebhookRow {
   id: string; provider: CourierActiveId; providerRef: string | null; rawStatus: string | null;
@@ -2773,18 +2775,17 @@ export const shopApi = {
    * here) and 409 `places_unsupported` (that courier publishes no list —
    * nothing is broken, and retrying cannot change it).
    */
-  async refreshCourierExports(): Promise<ShopCourierExports> {
-    /* NO BODY: a courier publishes its whole export catalogue in one call, so
-       there is no country to ask about - unlike places, which is per country. */
+  async refreshCourierExports(provider: CourierActiveId): Promise<ShopCourierExports> {
     return shopFetch<ShopCourierExports>(`${BASE}/logistics/exports/refresh`, {
       method: 'POST',
+      body: { provider },
     });
   },
 
-  async refreshCourierPlaces(country?: string): Promise<ShopCourierPlaces> {
+  async refreshCourierPlaces(provider: CourierActiveId): Promise<ShopCourierPlaces> {
     return shopFetch<ShopCourierPlaces>(`${BASE}/logistics/places/refresh`, {
       method: 'POST',
-      body: country ? { country } : {},
+      body: { provider },
       subject: 'Delivery courier',
     });
   },
