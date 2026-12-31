@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
-import { checkoutCouriers, courierShippingOptions, DEFAULT_ITEM_GRAMS, ROUND_UP_TO_MINOR } from '../../cart/checkout/courier-rates';
-import { DEFAULT_SHIPPING_ZONES, zoneFor } from '../../cart/checkout/shipping';
+import { basketGrams, checkoutCouriers, courierShippingOptions, DEFAULT_ITEM_GRAMS, ROUND_UP_TO_MINOR } from '../../cart/checkout/courier-rates';
+import { DEFAULT_SHIPPING_ZONES, shippingOptionsFor, zoneFor } from '../../cart/checkout/shipping';
 import { loadShippingZonesForCheckout } from '../../cart/checkout/shipping-zones-repo';
 import type { CatalogPort } from '../../cart/catalog-port';
 import { SHOP_CURRENCY } from '../../currency';
@@ -54,7 +54,9 @@ export async function deliveryPrice(db: Db, place: string, basket: Basket): Prom
   const packagingKg = courier === 'terminal' ? (settings?.packaging.weightKg ?? 0) : 0;
   const grams = (basket.grams ?? DEFAULT_ITEM_GRAMS) * basket.qty + Math.round(packagingKg * 1000);
   const billed = courier === 'fez' ? `${Math.max(1, Math.ceil(grams / 1000))} kg` : kilos(grams);
-  const fixed = zone.options.map((o) => ({ label: o.label, amount: naira(byArea && area?.rateMinor != null ? area.rateMinor : o.amountMinor) }));
+  const goods = basketGrams([{ id: 'loopy', variantId: 'loopy', qty: basket.qty }], new Map([['loopy', basket.grams]]), 0);
+  const fixed = shippingOptionsFor(zone, SHOP_CURRENCY, goods, byArea ? area?.rateMinor ?? null : null).map((o) => ({ label: o.label, amount: naira(o.amount.amount) }));
+  const byWeight = zone.options.filter((o) => o.perKgMinor).map((o) => `${zone.options.length > 1 ? `${o.label}: ` : ''}the fixed price covers ${o.includedKg} kg, then each extra kilogram, rounded up, adds ${naira(o.perKgMinor!)}.`);
   const fixedWords = fixed.length === 1 ? fixed[0]!.amount : fixed.map((o) => `${o.label} ${o.amount}`).join(', ') || 'Not set';
 
   const name = choosing ? 'your couriers' : PROVIDER_LABEL[courier];
@@ -76,10 +78,11 @@ export async function deliveryPrice(db: Db, place: string, basket: Basket): Prom
   const how = [
     refused && 'The shop is set not to deliver here, so checkout refuses the address.',
     courier === 'manual'
-      ? `No courier is switched on, so checkout charges the fixed price for the ${zone.label} zone, whatever the order weighs.`
+      ? `No courier is switched on, so checkout charges the fixed price for the ${zone.label} zone.`
       : choosing
       ? `Customers choose their courier at checkout. Each of ${choices.map((id) => PROVIDER_LABEL[id]).join(', ')} is asked for a price by where it goes and the weight, rounded up to the next ${naira(ROUND_UP_TO_MINOR)}.`
       : `${name} is switched on, so checkout asks ${name} for the price by the state it goes to and the weight, then rounds it up to the next ${naira(ROUND_UP_TO_MINOR)}.`,
+    byWeight.length > 0 ? byWeight.join(' ') : 'The fixed price is the same whatever the order weighs.',
     courier !== 'manual' && `The weight is all the items added up${packagingKg ? ` plus ${kilos(packagingKg * 1000)} of packaging` : ', without the packaging'}. An item with no weight saved counts as ${kilos(DEFAULT_ITEM_GRAMS)}.`,
     courier !== 'manual' && `If ${name} ${choosing ? 'give' : 'gives'} no price in time, checkout charges the fixed price instead.`,
     charges && `${choosing ? 'One of your couriers' : name} charges the shop for every price check, so it was not asked just now. Unless checkout prices were switched on for it, customers pay the fixed price.`,

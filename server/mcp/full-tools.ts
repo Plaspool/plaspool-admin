@@ -28,6 +28,8 @@ const BODIES: Record<string, string> = {
   'POST /marketing/discounts':
     '{code, kind: percent, percentBps: 1000 is 10%, scopeCategories?, startsAt?, endsAt?, maxRedemptions?, note?} or {code, kind: fixed_amount, amountMinor, currency: NGN}',
   'PATCH /marketing/promotions/:id': '{expectedRevision, status?: draft|active|paused|archived, name?, startsAt?, endsAt?}',
+  'PATCH /shop/admin/shipping-options/:id':
+    '{label?, amountMinor?, includedKg?: whole kg the price covers, perKgMinor?: added for each kg above that, estimate?}',
   'PUT /shop/admin/variants/:id/price': '{amount, currency: NGN, reason?}',
   'PATCH /shop/admin/products/:id': '{patch: {title?, overview?, tags?, seoTitle?, seoDescription?}}',
   'POST /shop/admin/payments/intents/:id/refunds': '{amount, reason?, idempotencyKey: any new text of 8 letters or more}',

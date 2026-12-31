@@ -142,7 +142,7 @@ type RateLine = Pick<CartLine, 'id' | 'variantId' | 'qty'>;
  * Grams for the whole basket, with `DEFAULT_ITEM_GRAMS` standing in for every
  * unit the catalogue cannot weigh. The box itself is added once.
  */
-function basketGrams(
+export function basketGrams(
   lines: readonly RateLine[],
   weights: Map<string, number | null>,
   packagingKg: number,
