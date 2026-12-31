@@ -81,6 +81,15 @@ const automaticOf = (s: ShopCourierSettings): AutomaticDraft => ({
   autoBookWaitMinutes: s.autoBookWaitMinutes,
 });
 
+const OTHER_CITY = '__other__';
+const CAPITAL = /abuja|fct|federal capital/i;
+
+/** The courier's own entry for a state, whatever name the shop uses for the capital. */
+function listedState<T extends { name: string }>(states: T[], region: string): T | undefined {
+  const want = region.trim().toLowerCase();
+  return states.find((state) => state.name.toLowerCase() === want || (CAPITAL.test(want) && CAPITAL.test(state.name)));
+}
+
 function AutomaticCard({
   settings,
   draft,
@@ -449,6 +458,7 @@ export default function SettingsDeliveryCourier() {
   const [diagTo, setDiagTo] = useState<{ line1: string; city: string; region: string | null; postalCode: string; weightGrams: string }>(
     { line1: '', city: '', region: null, postalCode: '', weightGrams: '' },
   );
+  const [otherCity, setOtherCity] = useState(false);
   /** Terminal's draft from the last price that produced one — `provider_simulate`'s only input. */
   const [draftId, setDraftId] = useState<string | null>(null);
   /* Refreshing the place lists is not one of the four checks — it WRITES a
@@ -529,6 +539,15 @@ export default function SettingsDeliveryCourier() {
     void load(controller.signal);
     return () => controller.abort();
   }, [load, scoped]);
+
+  const open = provider === 'manual' ? undefined : settings?.providers[provider];
+  const needsPlaces = provider !== 'manual' && open?.configured && open.can?.listPlaces && open.places === null ? provider : null;
+  const asked = useRef<CourierProviderId | null>(null);
+  useEffect(() => {
+    if (needsPlaces === null || asked.current === needsPlaces) return;
+    asked.current = needsPlaces;
+    shopApi.refreshCourierPlaces(needsPlaces).then(refreshWebhookLog, () => undefined);
+  }, [needsPlaces, refreshWebhookLog]);
 
   if (!scoped) {
     return (
@@ -705,6 +724,7 @@ export default function SettingsDeliveryCourier() {
         ok: true,
         summary: D.placesRefreshed(PROVIDER_LABEL[p], out.regions, out.cities),
       });
+      void refreshWebhookLog();
     } catch (cause) {
       setPlacesOut({ ok: false, summary: describeCheckFailure(cause, p) });
     } finally {
@@ -718,7 +738,7 @@ export default function SettingsDeliveryCourier() {
     const to = {
       line1: diagTo.line1.trim(),
       city: diagTo.city.trim(),
-      region: (diagTo.region ?? shipFrom.region).trim(),
+      region: testRegion.trim(),
     };
     const postalCode = can?.usePostalCode ? diagTo.postalCode.trim() : '';
     const grams = diagTo.weightGrams.trim();
@@ -743,6 +763,12 @@ export default function SettingsDeliveryCourier() {
     provider !== 'manual' && settings !== null && statusOf(settings, provider).configured ? provider : null;
 
   const can = testable === null ? undefined : settings?.providers[testable]?.can;
+
+  const states = (testable === null ? null : settings?.providers[testable]?.places) ?? [];
+  const testRegion = states.length === 0
+    ? diagTo.region ?? shipFrom.region
+    : listedState(states, diagTo.region ?? shipFrom.region)?.name ?? '';
+  const cities = states.find((state) => state.name === testRegion)?.cities ?? [];
 
   const field = (
     key: keyof ShipFromDraft,
@@ -1027,18 +1053,50 @@ export default function SettingsDeliveryCourier() {
                     />
                   </div>
                   <div style={{ flex: 1, minWidth: '8rem' }}>
-                    <TextField
-                      label={D.city}
-                      value={diagTo.city}
-                      onChange={(e) => setDiagTo((d) => ({ ...d, city: e.target.value }))}
-                    />
+                    {states.length > 0 ? (
+                      <SelectField
+                        label={D.region}
+                        value={testRegion}
+                        onChange={(e) => {
+                          const region = e.currentTarget.value;
+                          setOtherCity(false);
+                          setDiagTo((d) => ({ ...d, region, city: '' }));
+                        }}
+                      >
+                        <option value="">{D.pickState}</option>
+                        {states.map((state) => <option key={state.name} value={state.name}>{state.name}</option>)}
+                      </SelectField>
+                    ) : (
+                      <TextField
+                        label={D.region}
+                        value={testRegion}
+                        onChange={(e) => setDiagTo((d) => ({ ...d, region: e.target.value }))}
+                      />
+                    )}
                   </div>
-                  <div style={{ flex: 1, minWidth: '8rem' }}>
-                    <TextField
-                      label={D.region}
-                      value={diagTo.region ?? shipFrom.region}
-                      onChange={(e) => setDiagTo((d) => ({ ...d, region: e.target.value }))}
-                    />
+                  <div className="stack stack--tight" style={{ flex: 1, minWidth: '8rem' }}>
+                    {cities.length > 0 ? (
+                      <SelectField
+                        label={D.city}
+                        value={otherCity ? OTHER_CITY : diagTo.city}
+                        onChange={(e) => {
+                          const city = e.currentTarget.value;
+                          setOtherCity(city === OTHER_CITY);
+                          setDiagTo((d) => ({ ...d, city: city === OTHER_CITY ? '' : city }));
+                        }}
+                      >
+                        <option value="">{D.pickCity}</option>
+                        {cities.map((city) => <option key={city} value={city}>{city}</option>)}
+                        <option value={OTHER_CITY}>{D.otherCity}</option>
+                      </SelectField>
+                    ) : null}
+                    {cities.length === 0 || otherCity ? (
+                      <TextField
+                        label={cities.length === 0 ? D.city : D.otherCityName}
+                        value={diagTo.city}
+                        onChange={(e) => setDiagTo((d) => ({ ...d, city: e.target.value }))}
+                      />
+                    ) : null}
                   </div>
                   {can?.usePostalCode ? (
                   <div style={{ flex: 1, minWidth: '8rem' }}>

@@ -17,7 +17,7 @@ import { canQuote, checkoutCouriers } from '../cart/checkout/courier-rates';
 import { DiagnosticsBody, acceptedNames, runDiagnostic } from './diagnostics';
 import { refreshExports } from './exports';
 import { packingSlip, parcelLabel } from './label';
-import { PLACES_DEFAULT_COUNTRY, refreshPlaces } from './places';
+import { PLACES_DEFAULT_COUNTRY, readPlaces, refreshPlaces } from './places';
 import { isOffered, LogisticsError, NEEDS_SHIP_FROM, OFFERED_PROVIDER_IDS, PROVIDER_IDS, PROVIDER_LABEL, SETTINGS_PROVIDER_IDS } from './port';
 import type { ProviderId } from './port';
 import { activeCourier, getLogisticsSettings, listRecentWebhooks, patchLogisticsSettings } from './repo';
@@ -216,6 +216,15 @@ async function settingsView(
    */
   const travellaConfigured = deps.providerFor('travella') !== null;
 
+  const listing = OFFERED_PROVIDER_IDS.filter((id) => deps.providerFor(id)?.places !== undefined);
+  const cached = await Promise.all(listing.map((id) => readPlaces(db, id, PLACES_DEFAULT_COUNTRY)));
+  const places = new Map<ProviderId, { name: string; cities: string[] }[]>(
+    cached.flatMap((list) => list === null ? [] : [[
+      list.provider,
+      list.regions.map((x) => ({ name: x.name, cities: (list.cities?.[x.code ?? x.name] ?? []).map((city) => city.name) })),
+    ]]),
+  );
+
   return {
     provider: settings.provider,
     shipFrom: companyShipFrom(settings.shipFrom, supportEmail()),
@@ -258,6 +267,7 @@ async function settingsView(
       const adapter = deps.providerFor(id as ProviderId);
       return [id, {
         ...status,
+        places: places.get(id as ProviderId) ?? null,
         can: {
           listPlaces: adapter?.places !== undefined,
           listCountries: adapter?.exports !== undefined,
@@ -676,16 +686,6 @@ function providerFailure(c: Context<AppEnv>, err: unknown): Response {
         { error: 'address_incomplete', message: err.message, missing: err.detail ?? [] },
         422,
       );
-    /* CANCEL HAS NO SUCH ROUTE. `cancelParcelCourier` is the only path that can
-       produce this today, because Travella publishes no cancel endpoint — proven
-       against every plausible route name, and against `GET /profile`'s own
-       `allowedEndpoints` list, rather than assumed from absent docs.
-
-       409 RATHER THAN 422 OR 502, for the reason `not_configured` already gives
-       above: 422 tells an operator to change the request and re-send it, 502
-       tells the client to retry it five times, and this answer cannot change on
-       either. 409 is a verdict, and the message is the only action there is —
-       telephone Travella. */
     case 'not_supported':
       return c.json({ error: 'not_supported', message: err.message }, 409);
     default:
@@ -809,7 +809,7 @@ logisticsRoutes.post('/admin/fulfillments/:id/courier/cancel', auth, async (c) =
     /* `already_shipped` — the parcel outran the cancel. A refusal about state,
        answered as the same 409 the other conflicts get. */
     if ('refused' in out) return refusal(c, out);
-    return c.json({ fulfillment: out });
+    return c.json(out);
   } catch (err) {
     return providerFailure(c, err);
   }
