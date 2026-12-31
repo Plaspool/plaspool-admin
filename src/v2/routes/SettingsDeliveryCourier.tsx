@@ -90,7 +90,7 @@ function AutomaticCard({
   draft: AutomaticDraft;
   onChange: (next: AutomaticDraft) => void;
 }) {
-  const connected = (Object.keys(settings.providers) as CourierActiveId[]).filter((p) => settings.providers[p].configured);
+  const connected = (Object.keys(settings.providers) as CourierActiveId[]).filter((p) => settings.providers[p]?.configured);
   const ready = settings.canPriceCheckout;
   const shown = draft.choiceCouriers ?? ready;
   const waits = WAITS.some((w) => w.minutes === draft.autoBookWaitMinutes)
@@ -790,7 +790,7 @@ export default function SettingsDeliveryCourier() {
         <>
           <Card title={C.choiceLegend}>
             <div className="stack stack--tight" role="radiogroup" aria-label={C.choiceLegend}>
-              {PROVIDERS.map((p) => {
+              {PROVIDERS.filter((p) => p === 'manual' || settings.providers[p]).map((p) => {
                 /* ONE OBJECT, not two parallel maybes. The courier's id and its
                    status exist together — `manual` has no status — and pairing
                    them is what lets the two sentences below name the right

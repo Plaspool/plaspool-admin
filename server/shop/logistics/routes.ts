@@ -18,7 +18,7 @@ import { DiagnosticsBody, acceptedNames, runDiagnostic } from './diagnostics';
 import { refreshExports } from './exports';
 import { packingSlip, parcelLabel } from './label';
 import { PLACES_DEFAULT_COUNTRY, refreshPlaces } from './places';
-import { LogisticsError, NEEDS_SHIP_FROM, PROVIDER_IDS, PROVIDER_LABEL, SETTINGS_PROVIDER_IDS } from './port';
+import { isOffered, LogisticsError, NEEDS_SHIP_FROM, OFFERED_PROVIDER_IDS, PROVIDER_IDS, PROVIDER_LABEL, SETTINGS_PROVIDER_IDS } from './port';
 import type { ProviderId } from './port';
 import { activeCourier, getLogisticsSettings, listRecentWebhooks, patchLogisticsSettings } from './repo';
 import type { LogisticsSettings } from './repo';
@@ -226,10 +226,10 @@ async function settingsView(
     autoBook: settings.autoBookFrom !== null,
     autoBookWaitMinutes: settings.autoBookWaitMinutes,
     /** Couriers whose prices can be shown at checkout right now. */
-    canPriceCheckout: PROVIDER_IDS.filter((id) => canQuote(settings, id)),
+    canPriceCheckout: OFFERED_PROVIDER_IDS.filter((id) => canQuote(settings, id)),
     revision: settings.revision,
     updatedAt: settings.updatedAt,
-    providers: {
+    providers: Object.fromEntries(Object.entries({
       fez: {
         configured: deps.providerFor('fez') !== null,
         webhookReady: env.fez?.secretKey != null,
@@ -254,7 +254,7 @@ async function settingsView(
         environment: environmentOf(env.gigl?.baseUrl ?? '', GIGL_LIVE_URL),
         webhookUrl: `${base}${webhookPath('gigl')}`,
       },
-    },
+    }).filter(([id]) => isOffered(id))),
     variantsMissingWeight: coverage.missing,
     variantsTotal: coverage.total,
     recentWebhooks,
@@ -275,7 +275,7 @@ logisticsRoutes.get('/logistics/provider', auth, async (c) => {
   return c.json({
     provider: settings.provider,
     label: PROVIDER_LABEL[settings.provider],
-    couriers: PROVIDER_IDS.filter((id) => deps.providerFor(id) !== null).map((id) => ({ id, label: PROVIDER_LABEL[id] })),
+    couriers: OFFERED_PROVIDER_IDS.filter((id) => deps.providerFor(id) !== null).map((id) => ({ id, label: PROVIDER_LABEL[id] })),
   });
 });
 
@@ -311,7 +311,7 @@ logisticsRoutes.patch('/admin/logistics/settings', requireAdmin(), async (c) => 
 
   /* Switching a courier on that this deployment has no credentials for would
      save a setting whose only effect is a 500 on the next booking. */
-  if (nextProvider !== 'manual' && deps.providerFor(nextProvider) === null) {
+  if (nextProvider !== 'manual' && (!isOffered(nextProvider) || deps.providerFor(nextProvider) === null)) {
     return c.json({ error: 'provider_not_configured', provider: nextProvider }, 409);
   }
 

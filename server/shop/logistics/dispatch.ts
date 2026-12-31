@@ -10,7 +10,7 @@ import { queueShipByHandEmail } from '../orders/staff-mail';
 import { joinEarlierOrder, travelsTogether, unbooked } from '../orders/waiting';
 import type { ResolvedLogisticsDeps } from './deps';
 import { carrierKey } from './option-id';
-import { LogisticsError, PROVIDER_IDS, PROVIDER_LABEL } from './port';
+import { isOffered, LogisticsError, PROVIDER_IDS, PROVIDER_LABEL } from './port';
 import type { ProviderId } from './port';
 import { getLogisticsSettings } from './repo';
 import type { LogisticsSettings } from './repo';
@@ -506,7 +506,7 @@ async function bookOne(
   if (named.size > 1) return stop('couriers_differ', 'The orders in this parcel were priced with different couriers.');
   if (!provider) return stop('no_courier', 'The delivery price did not come from a courier, so there is nothing to book.');
   const label = PROVIDER_LABEL[provider];
-  if (!deps.providerFor(provider)) return stop('courier_off', `${label} is not connected any more.`);
+  if (!isOffered(provider) || !deps.providerFor(provider)) return stop('courier_off', `${label} is not connected any more.`);
 
   let booking = false;
   try {

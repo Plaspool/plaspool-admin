@@ -66,7 +66,7 @@ const DOORS: SettingsDoor[] = [
        identical icons side by side make the pair unreadable at a glance. */
     icon: <Send />,
     title: 'Delivery courier',
-    body: 'Who carries parcels to customers — by hand, Fez Delivery or Terminal Africa.',
+    body: 'Who carries parcels to customers — by hand or with a courier.',
   },
   {
     to: '/settings/prints',

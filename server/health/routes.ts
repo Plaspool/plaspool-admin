@@ -6,6 +6,7 @@ import { logisticsEnv } from '../shop/logistics/config';
 import { resolveLogisticsDeps } from '../shop/logistics/deps';
 import type { AppEnv } from '../app-env';
 import type { Db } from '../db/client';
+import { isOffered, PROVIDER_IDS } from '../shop/logistics/port';
 import type { LogisticsProvider, ProviderId } from '../shop/logistics/port';
 
 /**
@@ -691,6 +692,7 @@ async function build(c: Ctx, deps: HealthDeps): Promise<ServiceReport[]> {
 
   const services: ServiceReport[] = [];
   for (const [name, check] of checks) {
+    if ((PROVIDER_IDS as readonly string[]).includes(name) && !isOffered(name)) continue;
     const secrets: Record<string, SecretPresence> = {};
     for (const key of SECRET_NAMES[name]) {
       secrets[key] = (SHAPE[key] ?? blank)(await secret(c, key));
