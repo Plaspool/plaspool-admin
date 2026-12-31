@@ -792,6 +792,8 @@ export interface ShopCourierProviderStatus {
    */
   environment: 'sandbox' | 'live' | 'unknown';
   webhookUrl: string;
+  /** The states and cities this courier lists, once fetched. */
+  places?: { name: string; cities: string[] }[] | null;
   /** What this courier can do. The page leaves out anything it can't. */
   can?: { listPlaces: boolean; listCountries: boolean; usePostalCode: boolean; connectWebhook: boolean };
 }
@@ -3221,12 +3223,11 @@ export const shopApi = {
     );
   },
 
-  async cancelCourier(fulfillmentId: string, reason?: string): Promise<ShopFulfillment> {
-    const res = await shopFetch<{ fulfillment: ShopFulfillment }>(
+  async cancelCourier(fulfillmentId: string, reason?: string): Promise<{ fulfillment: ShopFulfillment; requested: boolean; refundedMinor: number | null }> {
+    return shopFetch(
       `${BASE}/fulfillments/${seg(fulfillmentId)}/courier/cancel`,
       { method: 'POST', body: reason ? { reason } : {}, id: fulfillmentId, subject: 'Parcel' },
     );
-    return res.fulfillment;
   },
 
   /**

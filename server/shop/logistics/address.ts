@@ -86,7 +86,7 @@ export function toE164(raw: string): string | null {
   return null;
 }
 
-const FCT = /^(abuja|fct|federal capital territory|abuja fct|fct abuja|abuja \(fct\))$/i;
+export const FCT = /^(abuja|fct|federal capital territory|abuja fct|fct abuja|abuja \(fct\))$/i;
 /**
  * Fez wants exactly one of its 37 state names; Abuja is FCT there.
  *

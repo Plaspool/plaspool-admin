@@ -1,8 +1,10 @@
 import type { TravellaEnv } from '../config';
-import { oneLine, toE164 } from '../address';
+import { FCT, oneLine, toE164 } from '../address';
 import {
   LogisticsError,
   QUOTE_IS_CHARGED,
+  type CancelResult,
+  type PlaceList,
   type BookingResult,
   type LogisticsProvider,
   type ParcelInput,
@@ -33,12 +35,39 @@ const toMinor = (v: unknown): number | null => {
 /** Travella prices in Naira on both modes and publishes no other currency; this only tolerates a response that omits the field. */
 const currencyOf = (v: unknown): string => str(v) ?? 'NGN';
 
+/** `refundedAmount` is null until Travella has sent money back. */
+const refundOf = (data: Record<string, unknown>): { costMinor?: number; refundedMinor: number | null } => {
+  const refundedMinor = toMinor(data.refundedAmount);
+  const cost = toMinor(data.cost);
+  return { refundedMinor, ...(refundedMinor !== null && cost !== null ? { costMinor: Math.max(0, cost - refundedMinor) } : {}) };
+};
+
+async function readLocations(client: TravellaClient): Promise<PlaceList> {
+  const res = await client.call('GET', '/locations');
+  const countries = Array.isArray(res.body.countries) ? res.body.countries.map(rec) : [];
+  const states = countries.filter((c) => str(c.name)?.toLowerCase() === 'nigeria').flatMap((c) => (Array.isArray(c.states) ? c.states.map(rec) : []));
+  const cities: Record<string, { name: string }[]> = {};
+  for (const state of states) {
+    const name = str(state.name);
+    if (name) cities[name] = (Array.isArray(state.cities) ? state.cities : []).flatMap((c) => (str(c) ? [{ name: str(c)! }] : []));
+  }
+  if (Object.keys(cities).length === 0) throw new LogisticsError('bad_response', 'Travella returned no locations', { status: res.status });
+  return { regions: Object.keys(cities).map((name) => ({ name, code: null })), cities };
+}
+
+/* Travella wants state names as it lists them, and the capital is the one state with several names. */
+let capitalName: string | null = null;
+async function capital(client: TravellaClient): Promise<string | null> {
+  capitalName ??= await readLocations(client).then((l) => l.regions.find((x) => FCT.test(x.name))?.name ?? null, () => null);
+  return capitalName;
+}
+
 /**
  * The pickup profile at Travella is EMPTY and cannot be filled with an API key
  * (`PATCH /pickup-info` is bearer-only, measured 2026-12-17), so every quote has
  * to carry the ship-from address itself. `ParcelInput.from` already holds it.
  */
-function quoteBody(input: ParcelInput): Record<string, unknown> {
+function quoteBody(input: ParcelInput, capitalAs: string | null): Record<string, unknown> {
   const from = input.from;
   if (!from) throw new LogisticsError('address_incomplete', 'Travella needs a ship-from address', { detail: ['shipFrom'] });
   if (input.to.countryCode.toUpperCase() !== 'NG' || from.countryCode.toUpperCase() !== 'NG') {
@@ -61,16 +90,17 @@ function quoteBody(input: ParcelInput): Record<string, unknown> {
      priced (§3.9) — so `region` goes through as ours rather than through a
      courier-specific spelling, and `pricingSource: "fallback"` is the only
      answer they give to an unknown place. */
+  const state = (region: string) => (capitalAs !== null && FCT.test(region.trim()) ? capitalAs : region);
   const quantity = input.items.reduce((sum, i) => sum + i.qty, 0);
   return {
     pickupAddress: oneLine(from),
     pickupCity: from.city,
-    pickupState: from.region || from.city,
+    pickupState: state(from.region || from.city),
     pickupCountry: 'NG',
     pickupContactNumber: fromPhone,
     deliveryAddress: oneLine(input.to),
     deliveryCity: input.to.routingCity ?? input.to.city,
-    deliveryState: input.to.region || input.to.city,
+    deliveryState: state(input.to.region || input.to.city),
     deliveryCountry: 'NG',
     deliveryContactNumber: toPhone,
     packageDescription: `Order ${input.orderNumber}`,
@@ -155,6 +185,7 @@ export function createTravellaProvider(env: TravellaEnv, opts: TravellaClientOpt
 
   return {
     id: 'travella', label: TRAVELLA_LABEL, diagnostics,
+    places: { list: () => readLocations(client) },
 
     async quote(input: ParcelInput): Promise<QuoteResult> {
       /* THE IDEMPOTENCY KEY is the fulfillment id, and it is what makes a
@@ -162,7 +193,9 @@ export function createTravellaProvider(env: TravellaEnv, opts: TravellaClientOpt
          simultaneous posts sharing a key produced one quoteId and ONE ₦100
          debit. Without it, a worker that retries on a timeout is a second
          invoice, which is the one thing on this path that costs real money. */
-      const res = await client.call('POST', '/pricing/quote', { body: quoteBody(input), idempotencyKey: input.fulfillmentId });
+      const inCapital = [input.from?.region || input.from?.city, input.to.region || input.to.city].some((x) => FCT.test((x ?? '').trim()));
+      const body = quoteBody(input, inCapital ? await capital(client) : null);
+      const res = await client.call('POST', '/pricing/quote', { body, idempotencyKey: input.fulfillmentId });
       const quote = rec(res.body.quote);
       const quoteId = str(quote.quoteId) ?? str(quote.quoteCode) ?? (quote.id != null ? String(quote.id) : null);
       if (!quoteId) throw new LogisticsError('bad_response', 'Travella returned no quote id', { status: res.status });
@@ -276,28 +309,29 @@ export function createTravellaProvider(env: TravellaEnv, opts: TravellaClientOpt
         trackingUrl: null,
         labelUrl: null,
         carrier: TRAVELLA_LABEL,
+        costMinor: refundOf(data).costMinor,
       };
     },
 
-    /**
-     * THERE IS NO CANCEL. Not "we have not found it" — it was looked for against
-     * every plausible shape: `POST` and `PATCH /packages/{id}/cancel` are 404,
-     * `DELETE /packages/{id}` is 405 allowing only `GET, HEAD`, and
-     * `GET /profile`'s own `allowedEndpoints` list (16 entries, §4.1) names no
-     * cancel route.
-     *
-     * `not_supported` RATHER THAN `provider_rejected`, because the difference is
-     * the action. `provider_rejected` says Travella said no to THIS parcel, which
-     * sends an operator to argue with a courier; the truth is that nobody can
-     * un-book a Travella shipment through this API, and what changes a booking is
-     * a phone call to Travella. `routes.ts#providerFailure` answers 409 for this
-     * code — a verdict that will not change on a retry.
-     */
-    async cancel(): Promise<void> {
-      throw new LogisticsError(
-        'not_supported',
-        'Travella has no cancellation endpoint — a booked package must be stopped by contacting Travella.',
-      );
+    async cancel(providerRef, reason): Promise<CancelResult> {
+      const outcome = (data: Record<string, unknown>): CancelResult | null => {
+        const rawStatus = str(data.status) ?? '';
+        if (rawStatus !== 'cancelled' && rawStatus !== 'cancel_requested') return null;
+        return { requested: rawStatus === 'cancel_requested', rawStatus, ...refundOf(data) };
+      };
+      const path = `/packages/${encodeURIComponent(providerRef)}`;
+      try {
+        const res = await client.call('POST', `${path}/cancel`, { body: reason.trim() ? { reason: reason.trim() } : {} });
+        const done = outcome(rec(res.body.package));
+        if (!done) throw new LogisticsError('bad_response', 'Travella did not say whether the parcel was cancelled', { status: res.status });
+        return done;
+      } catch (err) {
+        if (!(err instanceof LogisticsError) || (err.status !== 409 && err.status !== 404)) throw err;
+        /* 409 also means it was cancelled or asked for already, so read where the parcel stands. */
+        const now = err.status === 409 ? await client.call('GET', path).then((res) => outcome(rec(res.body.package)), () => null) : null;
+        if (now) return now;
+        throw new LogisticsError('provider_rejected', err.message, { status: err.status, detail: err.detail });
+      }
     },
 
     /**
@@ -346,6 +380,7 @@ export function createTravellaProvider(env: TravellaEnv, opts: TravellaClientOpt
           .join(' ') || null,
         trackingNumber: ref,
         carrier: TRAVELLA_LABEL,
+        costMinor: refundOf(data).costMinor,
       };
     },
   };

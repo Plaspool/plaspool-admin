@@ -18,6 +18,7 @@ import {
   CourierConflictError,
   recordCourierBooking,
   recordCourierCancelled,
+  recordCourierCost,
   recordCourierDraft,
   recordCourierSnapshot,
   recordCourierSyncError,
@@ -25,7 +26,7 @@ import {
 } from '../orders/repo/courier';
 import { companyShipFrom, readShippingAddress } from './address';
 import type { ResolvedLogisticsDeps } from './deps';
-import { LogisticsError, PROVIDER_LABEL } from './port';
+import { CANCELS_IN_TRANSIT, LogisticsError, PROVIDER_LABEL } from './port';
 import type { SameUnion } from './port';
 import {
   BOOKS_FROM_QUOTE,
@@ -675,6 +676,8 @@ export async function applyCourierUpdate(
     message,
   });
 
+  if (u.costMinor !== undefined) await recordCourierCost(db, f, u.costMinor);
+
   let current = snap.fulfillment;
   let transitioned: CourierUpdateOutcome['transitioned'] = null;
 
@@ -806,15 +809,16 @@ export async function cancelParcelCourier(
   deps: ResolvedLogisticsDeps,
   fulfillmentId: string,
   a: { reason: string; actorId: string; now: number },
-): Promise<Fulfillment | Refusal | null> {
+): Promise<{ fulfillment: Fulfillment; requested: boolean; refundedMinor: number | null } | Refusal | null> {
   const ctx = await load(db, fulfillmentId);
   /* No booking to call off is a 404, not a refusal: nobody promised there
      would be a courier on this parcel. */
   if (!ctx || !ctx.f.provider || !ctx.f.providerRef) return null;
 
   /* Asked from a FRESH read (`load` above), and asked before the courier is. */
-  if (ctx.f.status !== 'pending') return { refused: 'already_shipped' };
-  if (ctx.f.shipmentGroupId) {
+  const late = CANCELS_IN_TRANSIT[ctx.f.provider];
+  if (ctx.f.status !== 'pending' && !(late && ctx.f.status === 'shipped')) return { refused: 'already_shipped' };
+  if (ctx.f.shipmentGroupId && !late) {
     const members = await listShipmentGroupMembers(db, ctx.f.shipmentGroupId);
     if (members.some((member) => member.fulfillment.status !== 'pending')) {
       return { refused: 'already_shipped' };
@@ -829,15 +833,28 @@ export async function cancelParcelCourier(
     );
   }
 
-  await provider.cancel(ctx.f.providerRef, a.reason);
+  const answer = await provider.cancel(ctx.f.providerRef, a.reason);
+  const refundedMinor = answer?.refundedMinor ?? null;
+  if (answer?.costMinor !== undefined) await recordCourierCost(db, ctx.f, answer.costMinor);
+  /* A shipped parcel keeps its shipped status, as it does when the courier reports the cancellation itself. */
+  if (answer && (answer.requested || ctx.f.status === 'shipped')) {
+    const snap = await recordCourierSnapshot(db, ctx.f.id, {
+      rawStatus: answer.rawStatus,
+      state: answer.requested ? 'booked' : 'cancelled',
+      now: a.now,
+      message: answer.requested ? `${provider.label}: cancellation requested` : `${provider.label}: cancelled`,
+    });
+    return { fulfillment: snap.fulfillment, requested: answer.requested, refundedMinor };
+  }
   try {
-    return await recordCourierCancelled(db, ctx.f.id, {
+    const fulfillment = await recordCourierCancelled(db, ctx.f.id, {
       now: a.now,
       actorId: a.actorId,
       /* The reason is optional here as everywhere else in this admin (owner's
          call, 2026-09-03), so a blank one must still read as a sentence. */
       message: `Courier cancelled${a.reason ? `: ${a.reason}` : ''}`,
     });
+    return { fulfillment, requested: false, refundedMinor };
   } catch (err) {
     if (!(err instanceof CourierConflictError)) throw err;
     /*

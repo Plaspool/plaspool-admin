@@ -139,6 +139,16 @@ export const REQUOTES_AT_BOOK: Record<ProviderId, boolean> = {
   fez: true, terminal: false, travella: false, gigl: false,
 };
 
+/** Couriers that take a cancellation after collection. */
+export const CANCELS_IN_TRANSIT: Record<ProviderId, boolean> = {
+  fez: false, terminal: false, travella: true, gigl: false,
+};
+
+/** Couriers that refuse a city missing from their list. The others only suggest cities. */
+export const ENFORCES_CITIES: Record<ProviderId, boolean> = {
+  fez: false, terminal: true, travella: false, gigl: false,
+};
+
 export interface ShipFrom {
   name: string; phone: string; email?: string; line1: string; line2?: string;
   city: string; region: string; postalCode: string; countryCode: 'NG';
@@ -184,7 +194,11 @@ export interface BookingResult {
 export interface TrackResult {
   rawStatus: string; state: CourierState; description: string | null;
   trackingNumber?: string | null; trackingUrl?: string | null; labelUrl?: string | null; carrier?: string | null;
+  /** What the parcel cost after a refund. Only sent once the courier has refunded something. */
+  costMinor?: number;
 }
+/** Nothing returned means cancelled. `requested` means the courier has yet to decide. */
+export interface CancelResult { requested: boolean; rawStatus: string; costMinor?: number; refundedMinor: number | null }
 export interface WebhookEvent extends TrackResult { providerRef: string }
 
 /** One half of a `provider_simulate`: what the courier said, without a throw. */
@@ -344,7 +358,7 @@ export interface LogisticsProvider {
   quote(input: ParcelInput): Promise<QuoteResult>;
   book(input: ParcelInput, optionId: string, quoteRef: string | null, chosen: QuoteOption | null): Promise<BookingResult>;
   track(providerRef: string): Promise<TrackResult>;
-  cancel(providerRef: string, reason: string): Promise<void>;
+  cancel(providerRef: string, reason: string): Promise<CancelResult | void>;
   registerWebhook(url: string): Promise<void>;
   /** Verify the signature and parse the body. Throws LogisticsError('bad_signature') when it does not verify. */
   parseWebhook(rawBody: Uint8Array, headers: Headers, now: number): WebhookEvent | null;

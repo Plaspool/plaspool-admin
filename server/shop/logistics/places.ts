@@ -3,7 +3,7 @@ import type { Db } from '../../db/client';
 import { toEpochMs } from '../../db/client';
 import { BadRequestError } from '../../repo/errors';
 import type { ResolvedLogisticsDeps } from './deps';
-import { LogisticsError } from './port';
+import { ENFORCES_CITIES, LogisticsError } from './port';
 import type { PlaceCity, PlaceRegion, ProviderId } from './port';
 import { activeCourier, getLogisticsSettings } from './repo';
 import type { ProviderSetting } from './repo';
@@ -175,7 +175,7 @@ export async function publicPlaces(db: Db, country: string): Promise<PublicPlace
     provider,
     updatedAt: cached?.fetchedAt ?? null,
     regions: cached?.regions ?? [],
-    cities: cached?.cities ?? null,
+    cities: provider !== 'manual' && ENFORCES_CITIES[provider] ? cached?.cities ?? null : null,
   };
 }
 
