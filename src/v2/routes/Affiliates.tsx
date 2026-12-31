@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { DOUBT_WORDS } from '../../../shared/marketing/affiliate-earn';
 import { Copy, HandCoins, Settings, Share2, ShieldAlert } from 'lucide-react';
 import { affiliatesApi, type Affiliate, type AffiliateEntry, type Payout, type SaleToCheck } from '../data/affiliates';
 import { naira, points, reason, whole } from '../lib/affiliates';
@@ -14,14 +15,6 @@ import { PageHeader } from '../ui/Page';
 import { Badge, Banner, Button, ButtonLink, EmptyState } from '../ui/primitives';
 import { useToast } from '../ui/Toast';
 import { SettingsModal } from './AffiliateSettings';
-
-const DOUBT: Record<SaleToCheck['reason'], string> = {
-  affiliate_phone: 'The delivery phone number is the affiliate’s own.',
-  affiliate_browser: 'Same kind of phone or computer, on the same network, as the affiliate.',
-  repeat_browser: 'Looks like someone who already used an affiliate link.',
-  busy_network: 'Several orders for this affiliate came from one network in a day.',
-  no_device: 'We could not tell which device this came from.',
-};
 
 export default function Affiliates() {
   const { data, error, loading, reload } = useAsync((signal) => affiliatesApi.list(signal), []);
@@ -250,7 +243,7 @@ function CheckSale({ sale, onDone }: { sale: SaleToCheck; onDone: () => void }) 
         <div className="pick__title">
           <Link to={`/orders/${sale.orderId}`}>Order {sale.orderNumber}</Link>, {naira(sale.totalMinor)}
         </div>
-        <div>{DOUBT[sale.reason]}</div>
+        <div>{DOUBT_WORDS[sale.reason]}</div>
         <div className="muted">
           {points(sale.points)} for {sale.affiliate}. Buyer: {sale.buyer ?? 'no email'}, {shortDate(sale.createdAt)}
         </div>

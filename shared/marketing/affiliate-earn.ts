@@ -29,3 +29,14 @@ export function friendSaving(r: FriendRules, goodsMinor: number): number {
   if (goodsMinor < r.friendMinOrderMinor) return 0;
   return Math.min(Math.round((goodsMinor * r.friendPercentBps) / 10_000), r.friendMaxOffMinor ?? Number.MAX_SAFE_INTEGER);
 }
+
+export type Doubt = 'affiliate_phone' | 'affiliate_browser' | 'repeat_browser' | 'busy_network' | 'no_device';
+
+/** Why a sale waits for a person, in plain words. */
+export const DOUBT_WORDS: Record<Doubt, string> = {
+  affiliate_phone: 'The delivery phone number is the affiliate’s own.',
+  affiliate_browser: 'Same kind of phone or computer, on the same network, as the affiliate.',
+  repeat_browser: 'Looks like someone who already used an affiliate link.',
+  busy_network: 'Several orders for this affiliate came from one network in a day.',
+  no_device: 'We could not tell which device this came from.',
+};

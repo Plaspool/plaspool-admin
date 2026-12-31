@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { GUIDE_ANCHOR_IDS } from '../../shared/guides';
 import type { GuideStep } from '../../shared/guides';
+import { AffiliateChange, guideFor } from '../marketing/affiliates/change';
 import { HOW_TO, HOW_TO_IDS } from './how-to';
 import { moneyText } from './internal';
 import type { Call, Json } from './internal';
@@ -33,6 +34,7 @@ export const Task = z.discriminatedUnion('task', [
   z.object({ task: z.literal('change_stock'), productId: Id, variantId: Id, newStock: z.number().int().min(0).max(1_000_000) }),
   z.object({ task: z.literal('edit_product'), productId: Id, what: What }),
   z.object({ task: z.literal('send_order'), orderNumber: Id }),
+  z.object({ task: z.literal('change_affiliate_rules'), change: AffiliateChange }),
   z.object({ task: z.literal('email_promotion'), promotionId: Id }),
   z.object({ task: z.literal('how_to'), what: z.enum(HOW_TO_IDS), note: z.string().max(300).optional().describe('The values to enter, in plain words') }),
   z.object({
@@ -282,6 +284,8 @@ export async function plan(call: Call, t: Task): Promise<Plan> {
         ],
       };
     }
+    case 'change_affiliate_rules':
+      return guideFor((await call('GET', '/marketing/affiliates')).settings, t.change);
     case 'email_promotion': {
       const { promotion } = await call('GET', `/marketing/promotions/${encodeURIComponent(t.promotionId)}`);
       if (promotion.status !== 'active') throw new Error('Turn the promotion on first.');

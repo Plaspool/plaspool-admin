@@ -4,7 +4,9 @@ import { z } from 'zod';
 import { PAYMENT_METHODS } from '../shop/orders/repo/manual';
 import { OFFERED_PROVIDER_IDS } from '../shop/logistics/port';
 import { isAdminRole } from '../../shared/roles';
+import { DOUBT_WORDS, type Doubt } from '../../shared/marketing/affiliate-earn';
 import type { AuthUser } from '../../shared/types';
+import { AffiliateChange, differences, examplesFor, rulesInWords, withChange } from '../marketing/affiliates/change';
 import { moneyText } from './internal';
 import type { Call, Json } from './internal';
 import { WRITE, tool } from './tool';
@@ -364,6 +366,40 @@ export function registerConfirmedTools(server: McpServer, a: { call: Call; user:
       const words = (list: Json[]) => list.map((x) => `${x.minQty} or more: ${x.percentBps / 100}% off`);
       return confirmed(confirm, ['bulk', tiers, next], { now: words(tiers), after: words(next), does: 'Customers see it straight away.' }, () =>
         call('PUT', '/shop/admin/bulk-tiers', { tiers: next }),
+      );
+    },
+  });
+
+  tool(server, 'change_affiliate_rules', {
+    description: `Change how the affiliate programme works: on or off, points for each order or for money spent (step, smallest order, most points), what a point is worth, the payout minimum, the discount for people who buy through a link, and the discount on affiliates' own orders. Pass every change the user asked for in one call; anything left out stays. The answer lists each change and works out real orders with it, so show both.${ASK}`,
+    input: { ...AffiliateChange.shape, confirm: Confirm },
+    hints: HINTS,
+    run: async ({ confirm, ...change }) => {
+      adminOnly();
+      const { settings: now } = await call('GET', '/marketing/affiliates');
+      const next = withChange(now, change);
+      const changes = differences(now, next);
+      if (changes.length === 0) return { nothingToChange: true, rules: rulesInWords(now) };
+      const { revision, ...body } = next;
+      const does = next.open ? 'New orders use it straight away, and the shop pages explain the new rules.' : 'The programme is off, so customers do not see it until it is turned on.';
+      return confirmed(confirm, ['affiliate-rules', revision, body], { changes, examples: examplesFor(next), does }, async () => {
+        const { settings } = await call('PUT', '/marketing/affiliates/settings', { ...body, expectedRevision: revision });
+        return { saved: true, rules: rulesInWords(settings) };
+      });
+    },
+  });
+
+  tool(server, 'decide_affiliate_sale', {
+    description: `Settle a sale that is held because it may be the same person again. counted gives the affiliate the points, refused does not. It cannot be undone, and the buyer is not affected either way. Get saleId from checks in read_store affiliates and tell the user why it is held.${ASK}`,
+    input: { saleId: Id, decision: z.enum(['counted', 'refused']), confirm: Confirm },
+    hints: HINTS,
+    run: async ({ saleId, decision, confirm }) => {
+      adminOnly();
+      const sale = ((await call('GET', '/marketing/affiliates')).checks as Json[]).find((s) => s.id === saleId);
+      if (!sale) throw new Error('That sale is not waiting for a decision.');
+      const about = { order: sale.orderNumber, affiliate: sale.affiliate, buyer: sale.buyer, points: sale.points, whyHeld: DOUBT_WORDS[sale.reason as Doubt] };
+      return confirmed(confirm, ['affiliate-sale', saleId, decision], { ...about, does: decision === 'counted' ? 'The affiliate gets the points.' : 'The affiliate gets no points for it.' }, () =>
+        call('POST', `/marketing/affiliates/sales/${seg(saleId)}/decision`, { decision }),
       );
     },
   });

@@ -1,3 +1,4 @@
+import type { Doubt } from '../../../shared/marketing/affiliate-earn';
 import { createHmac } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -30,7 +31,6 @@ export interface Device {
   network: string | null;
 }
 
-export type Doubt = 'affiliate_phone' | 'affiliate_browser' | 'repeat_browser' | 'busy_network' | 'no_device';
 
 const mark = (kind: string, value: string) =>
   createHmac('sha256', getEnv().SESSION_SECRET).update(`affiliate-${kind}:${value}`).digest('hex').slice(0, 32);

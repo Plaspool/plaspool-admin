@@ -239,6 +239,18 @@ export const HOW_TO = {
     domain: 'marketing',
     steps: [look('Affiliates', 'Settings has how affiliates earn, the discount for people they invite, and a discount on their own orders, which is off until you turn it on. Payout requests and sales to check are at the top, and pressing a name lets you give or take points.')],
   },
+  affiliate_sales: {
+    title: 'Check held affiliate sales',
+    path: '/promotions/affiliates',
+    domain: 'marketing',
+    steps: [look('Sales to check', 'Read why each one is held, then press Count it or Don’t count. The buyer is not affected.', 'section', 'Sales to check')],
+  },
+  affiliate_payouts: {
+    title: 'Pay an affiliate',
+    path: '/promotions/affiliates',
+    domain: 'marketing',
+    steps: [look('Payout requests', 'Send the money from your bank first, then mark it paid here.', 'section', 'Payout requests')],
+  },
   assistant_changes: {
     title: 'Let the assistant make changes itself',
     path: '/settings/assistant',
