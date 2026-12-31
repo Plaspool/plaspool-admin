@@ -14,6 +14,8 @@ export function useStarters(): string[] {
         ? [orders && 'Which orders are paid but not sent?', orders && 'Show me how to record a sale']
         : at('/products')
           ? [products && 'Which products have no cost price?', products && 'Show me how to add a product', analytics && 'What is running out of stock?']
+          : at('/promotions/affiliates')
+            ? [marketing && 'Explain how affiliates earn now', marketing && 'Give affiliates 10 points for every ₦10,000 spent']
           : at('/promotions')
             ? [marketing && 'Which promotions are on now?', marketing && 'Show me how to make a discount code', analytics && 'Are discounts hurting my profit?']
             : at('/content')

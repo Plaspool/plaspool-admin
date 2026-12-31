@@ -72,8 +72,9 @@ export const COVERED: Record<string, string[]> = {
   'guide_money_action:create_discount': ['POST /marketing/discounts'],
   'read_store:affiliates': ['GET /marketing/affiliates'],
   'read_store:affiliate': ['GET /marketing/affiliates/people/:email'],
+  change_affiliate_rules: ['PUT /marketing/affiliates/settings'],
+  decide_affiliate_sale: ['POST /marketing/affiliates/sales/:id/decision'],
   'how_to:affiliates': [
-    'PUT /marketing/affiliates/settings',
     'POST /marketing/affiliates/payouts/:id/decision',
     'POST /marketing/affiliates/people/:email/points',
   ],
@@ -507,6 +508,7 @@ export const NOT_NEEDED: Record<string, string[]> = {
   ],
   'Bank details stay on the website': ['POST /marketing/me/affiliate/payout'],
   'Small page actions with nothing for an assistant to add': [
+    'POST /marketing/me/affiliate/device',
     'POST /marketing/me/banners/:id/seen',
     'GET /revisions/:revId',
     'PUT /shop/reviews/:id/reactions',

@@ -3,6 +3,9 @@ import { sql } from 'drizzle-orm';
 import { BadRequestError, NotFoundError } from '../../repo/errors';
 import { MarketingConflictError, StaleMarketingWriteError } from '../errors';
 import { newId } from '../ids';
+import { pointsFor, type Doubt } from '../../../shared/marketing/affiliate-earn';
+import { doubtAbout, readReferral, recordUse } from './referral';
+import type { EarnRules, FriendRules } from '../../../shared/marketing/affiliate-earn';
 import type { Db } from '../../db/client';
 import type { ComboRule } from '../../../shared/commerce/combo';
 import type { PromotionCandidate } from '../../../shared/marketing/promotions';
@@ -17,15 +20,14 @@ export interface Tier {
   percentBps: number;
 }
 
-export interface AffiliateSettings {
+export interface AffiliateSettings extends EarnRules, FriendRules {
   open: boolean;
-  pointsPerOrder: number;
   pointValueMinor: number;
-  minOrderMinor: number;
   minPayoutPoints: number;
+  /** Whether affiliates get money off their own orders. The levels are kept while it is off. */
+  ownDiscount: boolean;
   minItems: number;
   tiers: Tier[];
-  onBulk: boolean;
   revision: number;
 }
 
@@ -46,11 +48,18 @@ function toSettings(row: Record<string, unknown>): AffiliateSettings {
     pointValueMinor: Number(row.point_value_minor),
     minOrderMinor: Number(row.min_order_minor),
     minPayoutPoints: Number(row.min_payout_points),
+    ownDiscount: row.own_discount === true,
     minItems: Number(row.min_items),
     tiers: tiers
       .map((t) => ({ fromMinor: Number(t.fromMinor), percentBps: Number(t.percentBps) }))
       .sort((a, b) => a.fromMinor - b.fromMinor),
-    onBulk: row.on_bulk === true,
+    earnBy: row.earn_by === 'spend' ? 'spend' : 'order',
+    stepMinor: Number(row.step_minor),
+    pointsPerStep: Number(row.points_per_step),
+    maxPoints: row.max_points == null ? null : Number(row.max_points),
+    friendPercentBps: Number(row.friend_percent_bps),
+    friendMinOrderMinor: Number(row.friend_min_order_minor),
+    friendMaxOffMinor: row.friend_max_off_minor == null ? null : Number(row.friend_max_off_minor),
     revision: Number(row.revision),
   };
 }
@@ -62,6 +71,9 @@ export async function getAffiliateSettings(db: Db, now = Date.now()): Promise<Af
   if (!res.rows[0]) throw new NotFoundError('affiliate settings');
   return toSettings(res.rows[0]);
 }
+
+/** What the shop may see: no levels while affiliates get nothing off their own orders. */
+export const shownSettings = (s: AffiliateSettings): AffiliateSettings => (s.ownDiscount ? s : { ...s, tiers: [] });
 
 export async function saveAffiliateSettings(
   db: Db,
@@ -75,7 +87,10 @@ export async function saveAffiliateSettings(
       UPDATE marketing_affiliate_settings
          SET points_per_order = ${next.pointsPerOrder}, point_value_minor = ${next.pointValueMinor},
              min_order_minor = ${next.minOrderMinor}, min_payout_points = ${next.minPayoutPoints},
-             min_items = ${next.minItems}, tiers = ${JSON.stringify(next.tiers)}::jsonb, on_bulk = ${next.onBulk},
+             own_discount = ${next.ownDiscount}, min_items = ${next.minItems}, tiers = ${JSON.stringify(next.tiers)}::jsonb,
+             earn_by = ${next.earnBy}, step_minor = ${next.stepMinor}, points_per_step = ${next.pointsPerStep},
+             max_points = ${next.maxPoints}::int, friend_percent_bps = ${next.friendPercentBps},
+             friend_min_order_minor = ${next.friendMinOrderMinor}, friend_max_off_minor = ${next.friendMaxOffMinor}::bigint,
              revision = revision + 1, updated_at = ${a.now}
        WHERE id = 'main' AND revision = ${a.expectedRevision}
       RETURNING revision
@@ -105,68 +120,157 @@ export async function affiliateCandidates(
       JOIN marketing_promotions p ON p.id = ${PROGRAMME_ID} AND ${live(a.now)}
       JOIN marketing_promotion_grants g ON g.promotion_id = p.id AND g.status = 'approved'
       JOIN shop_customers c ON c.id = ${a.customerId} AND lower(btrim(c.email)) = g.customer_email
-     WHERE s.id = 'main'`);
+     WHERE s.id = 'main' AND s.own_discount`);
   if (!res.rows[0]) return [];
   const settings = toSettings(res.rows[0]);
   return settings.tiers.map((tier, i) => {
-    const label = `${tier.percentBps / 100}% affiliate discount`;
     const above = settings.tiers[i + 1];
-    const combo: ComboRule = {
-      label,
-      delivery: null,
-      parts: [{ kind: 'percent', percentBps: tier.percentBps, amountMinor: null, capMinor: null, categories: [], tags: [] }],
-      overlap: 'best',
+    return candidate({
+      label: `${tier.percentBps / 100}% affiliate discount`,
+      percentBps: tier.percentBps,
       maxOffMinor: null,
-      maxCountsVat: true,
-      minPayMinor: null,
-      skipBulk: !settings.onBulk,
-      allowPoints: true,
-      conditions: {
-        minSpendMinor: tier.fromMinor,
-        maxSpendMinor: above ? above.fromMinor - 1 : null,
-        minItems: settings.minItems,
-        maxItems: null,
-        countIn: ['Filament'],
-        regions: [],
-        days: [],
-        fromHour: null,
-        toHour: null,
-        signedInOnly: true,
-        firstOrderOnly: false,
-        audienceId: null,
-        perCustomerLimit: null,
-        budgetMinor: null,
-      },
-    };
-    return {
-      promotionId: PROGRAMME_ID,
-      promotionKey: 'affiliate',
-      purpose: 'affiliate',
-      discountId: DISCOUNT_ID,
-      code: DISCOUNT_CODE,
-      discount: { code: DISCOUNT_CODE, label, kind: 'combo', currency: CURRENCY, combo },
-    };
+      minSpendMinor: tier.fromMinor,
+      maxSpendMinor: above ? above.fromMinor - 1 : null,
+      minItems: settings.minItems,
+      signedInOnly: true,
+    });
   });
+}
+
+/** The buyer's discount for coming through an affiliate's link, once for each person and device. */
+export async function friendCandidates(db: Db, a: { cartId: string; currency: string; now: number }): Promise<PromotionCandidate[]> {
+  if (a.currency !== CURRENCY) return [];
+  const tagged = await db.execute(sql`SELECT 1 FROM shop_carts WHERE id = ${a.cartId} AND referral_code IS NOT NULL`);
+  if (tagged.rows.length === 0) return [];
+  const settings = await getAffiliateSettings(db, a.now);
+  if (!settings.open || settings.friendPercentBps === 0 || !(await readReferral(db, { cartId: a.cartId }))) return [];
+  return [
+    candidate({
+      label: `${settings.friendPercentBps / 100}% off from a friend’s link`,
+      percentBps: settings.friendPercentBps,
+      maxOffMinor: settings.friendMaxOffMinor,
+      minSpendMinor: settings.friendMinOrderMinor || null,
+      maxSpendMinor: null,
+      minItems: null,
+      signedInOnly: false,
+    }),
+  ];
+}
+
+/** Always worked out on top of the bulk price, and never beside another discount. */
+function candidate(a: {
+  label: string;
+  percentBps: number;
+  maxOffMinor: number | null;
+  minSpendMinor: number | null;
+  maxSpendMinor: number | null;
+  minItems: number | null;
+  signedInOnly: boolean;
+}): PromotionCandidate {
+  const combo: ComboRule = {
+    label: a.label,
+    delivery: null,
+    parts: [{ kind: 'percent', percentBps: a.percentBps, amountMinor: null, capMinor: null, categories: [], tags: [] }],
+    overlap: 'best',
+    maxOffMinor: a.maxOffMinor,
+    maxCountsVat: false,
+    minPayMinor: null,
+    skipBulk: false,
+    allowPoints: true,
+    conditions: {
+      minSpendMinor: a.minSpendMinor,
+      maxSpendMinor: a.maxSpendMinor,
+      minItems: a.minItems,
+      maxItems: null,
+      ...(a.minItems === null ? {} : { countIn: ['Filament'] }),
+      regions: [],
+      days: [],
+      fromHour: null,
+      toHour: null,
+      signedInOnly: a.signedInOnly,
+      firstOrderOnly: false,
+      audienceId: null,
+      perCustomerLimit: null,
+      budgetMinor: null,
+    },
+  };
+  return {
+    promotionId: PROGRAMME_ID,
+    promotionKey: 'affiliate',
+    purpose: 'affiliate',
+    discountId: DISCOUNT_ID,
+    code: DISCOUNT_CODE,
+    discount: { code: DISCOUNT_CODE, label: a.label, kind: 'combo', currency: CURRENCY, combo },
+  };
 }
 
 /** Pays the affiliate whose link brought a paid order. Safe to run twice: one entry per order. */
 export async function creditSale(db: Db, orderId: string, now: number): Promise<void> {
+  const res = await db.execute(sql`
+    SELECT o.checkout_id, o.email, o.customer_id, o.currency, o.discount_code,
+           o.subtotal - COALESCE(o.discount_amount_minor, 0) AS spent
+      FROM shop_orders o JOIN shop_carts c ON c.id = o.checkout_id
+     WHERE o.id = ${orderId} AND c.referral_code IS NOT NULL`);
+  const order = res.rows[0];
+  if (!order) return;
+  const settings = await getAffiliateSettings(db, now);
+  if (!settings.open) return;
+  const referral = await readReferral(db, {
+    cartId: String(order.checkout_id),
+    orderId,
+    email: order.email == null ? null : String(order.email),
+    customerId: order.customer_id == null ? null : String(order.customer_id),
+  });
+  if (!referral) return;
+
+  const points =
+    order.currency === CURRENCY ? pointsFor(settings, Number(order.spent)) : settings.earnBy === 'order' ? settings.pointsPerOrder : 0;
+  if (points === 0 && order.discount_code !== DISCOUNT_CODE) return;
+  const doubt = points > 0 ? await doubtAbout(db, referral, orderId, now) : null;
+  await recordUse(db, referral, orderId, now);
+  if (points === 0) return;
   await db.execute(sql`
-    INSERT INTO marketing_affiliate_entries (id, email, kind, points, order_id, created_at)
-    SELECT ${newId('afe_')}, a.email, 'sale', s.points_per_order, o.id, ${now}
-      FROM shop_orders o
-      JOIN shop_carts c ON c.id = o.checkout_id
-      JOIN marketing_affiliates a ON a.code = c.referral_code
-      JOIN marketing_promotion_grants g
-        ON g.promotion_id = ${PROGRAMME_ID} AND g.customer_email = a.email AND g.status = 'approved'
-      JOIN marketing_promotions p ON p.id = g.promotion_id AND ${live(now)}
-      JOIN marketing_affiliate_settings s ON s.id = 'main' AND s.points_per_order > 0
-      LEFT JOIN shop_customers buyer ON buyer.id = o.customer_id
-     WHERE o.id = ${orderId}
-       AND lower(btrim(o.email)) <> a.email
-       AND lower(btrim(COALESCE(buyer.email, ''))) <> a.email
-       AND (o.currency <> ${CURRENCY} OR o.subtotal - COALESCE(o.discount_amount_minor, 0) >= s.min_order_minor)
+    INSERT INTO marketing_affiliate_entries (id, email, kind, points, order_id, created_at, review, review_reason)
+    VALUES (${newId('afe_')}, ${referral.affiliate}, 'sale', ${points}, ${orderId}, ${now},
+            ${doubt === null ? null : 'waiting'}::text, ${doubt}::text)
     ON CONFLICT (order_id) DO NOTHING`);
+}
+
+/** Sales that look like the same person again, for staff to decide. */
+export async function salesToCheck(db: Db) {
+  const res = await db.execute(sql`
+    SELECT e.id, e.email, e.points, e.review_reason, e.created_at, a.name, o.id AS order_id, o.order_number, o.email AS buyer,
+           o.grand_total
+      FROM marketing_affiliate_entries e
+      JOIN marketing_affiliates a ON a.email = e.email
+      JOIN shop_orders o ON o.id = e.order_id
+     WHERE e.review = 'waiting' AND o.status NOT IN ('cancelled', 'refunded')
+     ORDER BY e.created_at LIMIT 50`);
+  return res.rows.map((row) => ({
+    id: String(row.id),
+    affiliate: String(row.name ?? row.email),
+    points: Number(row.points),
+    reason: String(row.review_reason) as Doubt,
+    orderId: String(row.order_id),
+    orderNumber: String(row.order_number),
+    buyer: row.buyer == null ? null : String(row.buyer),
+    totalMinor: Number(row.grand_total),
+    createdAt: Number(row.created_at),
+  }));
+}
+
+export async function decideSale(
+  db: Db,
+  a: { id: string; decision: 'counted' | 'refused'; actorId: string; now: number },
+): Promise<void> {
+  const res = await db.execute(sql`
+    UPDATE marketing_affiliate_entries
+       SET review = ${a.decision}, reviewed_at = ${a.now}, reviewed_by = ${a.actorId}::uuid
+     WHERE id = ${a.id} AND review = 'waiting' RETURNING id`);
+  if (res.rows[0]) return;
+  const there = await db.execute(sql`SELECT 1 FROM marketing_affiliate_entries WHERE id = ${a.id} AND review IS NOT NULL`);
+  if (there.rows.length === 0) throw new NotFoundError(a.id);
+  throw new AffiliateRefusal('already_decided');
 }
 
 /*
@@ -174,10 +278,12 @@ export async function creditSale(db: Db, orderId: string, now: number): Promise<
  * A one-use code can be paid with on two open checkouts, so a voucher costs its points per use.
  */
 const LEDGER = sql`
-  SELECT e.id, e.email, e.kind, e.note, e.created_at, o.order_number, d.code AS voucher_code,
+  SELECT e.id, e.email, e.kind, e.note, e.created_at, e.review, o.order_number, d.code AS voucher_code,
          COALESCE(d.redeemed_count, 0) AS voucher_used,
          CASE WHEN e.kind = 'voucher' THEN e.points * GREATEST(1, COALESCE(d.redeemed_count, 1)) ELSE e.points END AS points,
-         CASE WHEN e.kind <> 'sale' OR o.status IN ('fulfilled', 'partially_refunded') THEN 'ready'
+         CASE WHEN e.review = 'refused' THEN 'cancelled'
+              WHEN e.review = 'waiting' AND o.status NOT IN ('cancelled', 'refunded') THEN 'waiting'
+              WHEN e.kind <> 'sale' OR o.status IN ('fulfilled', 'partially_refunded') THEN 'ready'
               WHEN o.status IN ('pending', 'paid') THEN 'waiting'
               ELSE 'cancelled' END AS state
     FROM marketing_affiliate_entries e
@@ -279,6 +385,7 @@ export async function affiliateHistory(db: Db, email: string) {
       kind: String(row.kind) as 'sale' | 'voucher' | 'payout' | 'payout_return' | 'manual',
       points: Number(row.points),
       state: String(row.state) as 'ready' | 'waiting' | 'cancelled',
+      review: row.review == null ? null : (String(row.review) as 'waiting' | 'counted' | 'refused'),
       note: row.note == null ? null : String(row.note),
       orderNumber: row.order_number == null ? null : String(row.order_number),
       voucherCode: row.voucher_code == null ? null : String(row.voucher_code),
@@ -384,7 +491,7 @@ export async function adjustPoints(db: Db, a: { email: string; points: number; n
 }
 
 export async function listAffiliates(db: Db) {
-  const [people, payouts, pending] = await Promise.all([
+  const [people, payouts, pending, checks] = await Promise.all([
     db.execute(sql`
       SELECT g.customer_email AS email, g.status, g.created_at, a.code, COALESCE(a.name, c.name) AS name, ${SUMS}
         FROM marketing_promotion_grants g
@@ -400,6 +507,7 @@ export async function listAffiliates(db: Db) {
     db.execute(sql`
       SELECT count(*)::int AS n FROM marketing_promotion_grants
        WHERE promotion_id = ${PROGRAMME_ID} AND status = 'pending'`),
+    salesToCheck(db),
   ]);
   return {
     affiliates: people.rows.map((row) => ({
@@ -411,6 +519,7 @@ export async function listAffiliates(db: Db) {
       ...sums(row),
     })),
     payouts: payouts.rows.map(toPayout),
+    checks,
     applications: Number(pending.rows[0]?.n ?? 0),
   };
 }
