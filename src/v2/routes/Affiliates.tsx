@@ -3,6 +3,7 @@ import { Copy, HandCoins, Plus, Settings, Share2, Trash2 } from 'lucide-react';
 import { affiliatesApi, type Affiliate, type AffiliateEntry, type AffiliateSettings, type Payout } from '../data/affiliates';
 import { money, shortDate } from '../lib/format';
 import { useAsync } from '../lib/useAsync';
+import { Answers } from '../ui/Answers';
 import { Card } from '../ui/Card';
 import { DataTable, IdCell, type Column } from '../ui/DataTable';
 import { AffixField, Checkbox, MoneyField, Segmented, TextField } from '../ui/Field';
@@ -87,10 +88,10 @@ export default function Affiliates() {
       ) : null}
       {data && data.applications > 0 ? (
         <Banner
-          title={`${data.applications} waiting to join`}
+          title={`${data.applications} ${data.applications === 1 ? 'person wants' : 'people want'} to join`}
           action={<ButtonLink to="/promotions/prm_affiliate/members?tab=pending">Review</ButtonLink>}
         >
-          Read what they wrote and decide.
+          See their page and decide.
         </Banner>
       ) : null}
 
@@ -294,6 +295,7 @@ function PersonModal({ person, onClose, onSaved }: { person: Affiliate; onClose:
               <strong>{points(data.affiliate.balance)}</strong>
               {data.affiliate.waiting > 0 ? <span className="muted"> and {data.affiliate.waiting} waiting for orders to be sent</span> : null}
             </p>
+            <Answers questions={data.application.questions} answers={data.application.answers} />
             <CopyLine label="Their link" text={data.link} />
             {data.entries.slice(0, 8).map((e) => (
               <div key={e.id} className="mcp__conn">

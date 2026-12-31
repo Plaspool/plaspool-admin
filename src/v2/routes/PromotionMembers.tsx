@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
-import { Ban, Check, MessageSquarePlus, Plus, RotateCcw, Search, ThumbsDown, Users } from 'lucide-react';
+import { Ban, Check, MessageSquarePlus, MoreHorizontal, Plus, RotateCcw, Search, ThumbsDown, Users } from 'lucide-react';
 import { ApiError, serverWords } from '../../data/errors';
 import {
   promotionsApi,
@@ -16,6 +16,7 @@ import { Badge, Banner, Button, EmptyState, Loading } from '../ui/primitives';
 import { Card } from '../ui/Card';
 import { Modal } from '../ui/Modal';
 import { Menu, MenuItem } from '../ui/Menu';
+import { Answers } from '../ui/Answers';
 import { TextArea, TextField } from '../ui/Field';
 import { useToast } from '../ui/Toast';
 
@@ -283,7 +284,7 @@ export default function PromotionMembers() {
         icon={<Users />}
         title="Members"
         titleBadge={counts.pending > 0 ? <Badge tone="warn">{counts.pending} waiting</Badge> : undefined}
-        backTo={`/promotions/${promotion.id}`}
+        backTo={promotion.purpose === 'affiliate' ? '/promotions/affiliates' : `/promotions/${promotion.id}`}
         backLabel={promotion.name}
         actions={
           canAdd ? (
@@ -421,24 +422,10 @@ export default function PromotionMembers() {
                             {g.decidedAt ? ` · answered ${dateTime(g.decidedAt)}` : ''}
                           </span>
                         </span>
-                        <Badge tone={STATUS_TONE[g.status]}>{STATUS_LABEL[g.status]}</Badge>
+                        {tab === 'all' ? <Badge tone={STATUS_TONE[g.status]}>{STATUS_LABEL[g.status]}</Badge> : null}
                       </div>
 
-                      {Object.keys(g.evidence).length > 0 ? (
-                        <ul className="po__proof">
-                          {Object.entries(g.evidence).map(([key, value]) => (
-                            <li key={key}>
-                              <span className="po__proof-key">
-                                {questions.find((q) => q.key === key)?.label ?? key}
-                              </span>
-                              {/* Deliberately not an `<a>`: the value is a string a stranger
-                                  typed, and rendering it as a link hands them a click target
-                                  inside the admin. Read it, then decide. */}
-                              <span className="po__proof-val">{value}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      ) : null}
+                      <Answers questions={questions} answers={g.evidence} />
 
                       {g.decisionNote ? (
                         <p className="po__gsub" style={{ marginTop: 'var(--s2)' }}>
@@ -458,7 +445,15 @@ export default function PromotionMembers() {
                             {a.label}
                           </Button>
                         ))}
-                        <Menu tone="plain" label="⋯">
+                        <Menu
+                          chrome="bare"
+                          buttonLabel={`More for ${g.customerEmail}`}
+                          label={
+                            <span className="btn btn--plain btn--icon" style={{ display: 'inline-grid', placeItems: 'center' }}>
+                              <MoreHorizontal aria-hidden="true" />
+                            </span>
+                          }
+                        >
                           {(close) => (
                             <>
                               {SECONDARY[g.status].map((a) => (
@@ -514,7 +509,7 @@ export default function PromotionMembers() {
                       <span className="po__log-when">{dateTime(e.occurredAt)}</span>
                     </div>
                     <p className="po__log-body">
-                      {e.customerEmail ? <span className="mono">{e.customerEmail}</span> : 'This promotion'}
+                      {e.customerEmail ? e.customerEmail : 'This promotion'}
                       {e.note ? `: ${e.note}` : ''}
                     </p>
                   </li>

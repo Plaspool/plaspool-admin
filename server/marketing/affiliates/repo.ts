@@ -202,6 +202,19 @@ const codeFrom = (name: string | null) => {
   return `${word || 'SPOOL'}${(1000 + (randomBytes(2).readUInt16BE() % 9000)).toString()}`;
 };
 
+/** The questions this person was asked, and what they answered. */
+export async function affiliateApplication(
+  db: Db,
+  email: string,
+): Promise<{ questions: { key: string; label: string; kind: string }[]; answers: Record<string, string> }> {
+  const res = await db.execute(sql`
+    SELECT p.evidence_fields AS questions, g.evidence AS answers
+      FROM marketing_promotion_grants g JOIN marketing_promotions p ON p.id = g.promotion_id
+     WHERE g.promotion_id = ${PROGRAMME_ID} AND g.customer_email = ${email}`);
+  const row = res.rows[0] as { questions: { key: string; label: string; kind: string }[]; answers: Record<string, string> } | undefined;
+  return row ?? { questions: [], answers: {} };
+}
+
 export async function isAffiliate(db: Db, email: string): Promise<boolean> {
   const res = await db.execute(sql`
     SELECT 1 FROM marketing_promotion_grants
