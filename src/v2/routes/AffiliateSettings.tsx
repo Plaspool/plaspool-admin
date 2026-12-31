@@ -32,6 +32,7 @@ export function SettingsModal({ settings, onClose, onSaved }: { settings: Affili
   const [friendPercent, setFriendPercent] = useState(String(settings.friendPercentBps / 100));
   const [friendMin, setFriendMin] = useState(major(settings.friendMinOrderMinor));
   const [friendMost, setFriendMost] = useState(major(settings.friendMaxOffMinor));
+  const [ownDiscount, setOwnDiscount] = useState(settings.ownDiscount);
   const [minItems, setMinItems] = useState(String(settings.minItems));
   const [tiers, setTiers] = useState(settings.tiers.map((t) => ({ from: major(t.fromMinor), percent: String(t.percentBps / 100) })));
   const [busy, setBusy] = useState(false);
@@ -49,7 +50,9 @@ export function SettingsModal({ settings, onClose, onSaved }: { settings: Affili
   };
   const friends = { friendPercentBps: bps(friendPercent), friendMinOrderMinor: friendMin.trim() === '' ? 0 : kobo(friendMin) };
   const own = tiers.map((t) => ({ fromMinor: kobo(t.from), percentBps: bps(t.percent) }));
-  const tierError = own.some((t) => t.fromMinor === null || !t.percentBps)
+  const tierError = own.length === 0
+    ? 'Add at least one level.'
+    : own.some((t) => t.fromMinor === null || !t.percentBps)
     ? 'Each line needs an amount and a percent up to 90.'
     : new Set(own.map((t) => t.fromMinor)).size !== own.length
       ? 'Two lines start at the same amount.'
@@ -58,7 +61,7 @@ export function SettingsModal({ settings, onClose, onSaved }: { settings: Affili
   const wrong: Record<Tab, boolean> = {
     earn: !good(earn) || !cap.ok,
     friends: !good(friends) || !friendCap.ok,
-    own: tierError !== null || whole(minItems, 1) === null,
+    own: ownDiscount && (tierError !== null || whole(minItems, 1) === null),
   };
   const names: Record<Tab, string> = { earn: 'Earning', friends: 'Friends', own: 'Own orders' };
   const stuck = (Object.keys(names) as Tab[]).filter((t) => wrong[t]);
@@ -70,8 +73,8 @@ export function SettingsModal({ settings, onClose, onSaved }: { settings: Affili
     earnBy,
     maxPoints: cap.value,
     friendMaxOffMinor: friendCap.value,
-    minItems: whole(minItems, 1),
-    tiers: own,
+    ownDiscount,
+    ...(wrong.own || !ownDiscount ? { minItems: settings.minItems, tiers: settings.tiers } : { minItems: whole(minItems, 1), tiers: own }),
     revision: settings.revision,
   } as AffiliateSettings;
   const payoutWorth = earn.minPayoutPoints && earn.pointValueMinor ? naira(earn.minPayoutPoints * earn.pointValueMinor) : null;
@@ -173,35 +176,44 @@ export function SettingsModal({ settings, onClose, onSaved }: { settings: Affili
 
         {tab === 'own' ? (
           <>
-            <p className="muted">Money off when affiliates buy for themselves. It adds to the bulk discount.</p>
-            <TextField label="Fewest filaments" inputMode="numeric" value={minItems} onChange={(e) => setMinItems(e.target.value)} />
-            {tiers.map((t, i) => {
-              const set = (patch: Partial<typeof t>) => setTiers((now) => now.map((x, j) => (j === i ? { ...x, ...patch } : x)));
-              return (
-                <div key={i} style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-end' }}>
-                  <div style={{ flex: 3, minWidth: 0 }}>
-                    <MoneyField label="Orders from" currency="NGN" value={t.from} onChange={(e) => set({ from: e.target.value })} />
-                  </div>
-                  <div style={{ flex: 2, minWidth: 0 }}>
-                    <AffixField label="Discount" suffix="%" inputMode="decimal" value={t.percent} onChange={(e) => set({ percent: e.target.value })} />
-                  </div>
-                  <Button iconOnly tone="plain" aria-label="Remove this line" onClick={() => setTiers((now) => now.filter((_, j) => j !== i))}>
-                    <Trash2 aria-hidden="true" />
+            <Checkbox
+              label="Give affiliates money off their own orders"
+              hint="It adds to the bulk discount."
+              checked={ownDiscount}
+              onChange={setOwnDiscount}
+            />
+            {ownDiscount ? (
+              <>
+                <TextField label="Fewest filaments" inputMode="numeric" value={minItems} onChange={(e) => setMinItems(e.target.value)} />
+                {tiers.map((t, i) => {
+                  const set = (patch: Partial<typeof t>) => setTiers((now) => now.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+                  return (
+                    <div key={i} style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-end' }}>
+                      <div style={{ flex: 3, minWidth: 0 }}>
+                        <MoneyField label="Orders from" currency="NGN" value={t.from} onChange={(e) => set({ from: e.target.value })} />
+                      </div>
+                      <div style={{ flex: 2, minWidth: 0 }}>
+                        <AffixField label="Discount" suffix="%" inputMode="decimal" value={t.percent} onChange={(e) => set({ percent: e.target.value })} />
+                      </div>
+                      <Button iconOnly tone="plain" aria-label="Remove this line" onClick={() => setTiers((now) => now.filter((_, j) => j !== i))}>
+                        <Trash2 aria-hidden="true" />
+                      </Button>
+                    </div>
+                  );
+                })}
+                {tierError ? <span className="field__error">{tierError}</span> : null}
+                {tiers.length < 6 ? (
+                  <Button onClick={() => setTiers((now) => [...now, { from: '', percent: '' }])}>
+                    <Plus aria-hidden="true" />
+                    Add a level
                   </Button>
-                </div>
-              );
-            })}
-            {tierError ? <span className="field__error">{tierError}</span> : null}
-            {tiers.length < 6 ? (
-              <Button onClick={() => setTiers((now) => [...now, { from: '', percent: '' }])}>
-                <Plus aria-hidden="true" />
-                Add a level
-              </Button>
+                ) : null}
+              </>
             ) : null}
           </>
         ) : null}
 
-        {stuck.length > 0 && !(tab === 'own' && tierError) ? (
+        {stuck.length > 0 && !(tab === 'own' && ownDiscount && tierError) ? (
           <span className="field__error">Check the numbers in {stuck.map((t) => names[t]).join(' and ')}.</span>
         ) : null}
       </div>

@@ -5,6 +5,7 @@ export interface AffiliateSettings extends EarnRules, FriendRules {
   open: boolean;
   pointValueMinor: number;
   minPayoutPoints: number;
+  ownDiscount: boolean;
   minItems: number;
   tiers: { fromMinor: number; percentBps: number }[];
   revision: number;

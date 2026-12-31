@@ -25,6 +25,8 @@ export interface AffiliateSettings extends EarnRules, FriendRules {
   open: boolean;
   pointValueMinor: number;
   minPayoutPoints: number;
+  /** Whether affiliates get money off their own orders. The levels are kept while it is off. */
+  ownDiscount: boolean;
   minItems: number;
   tiers: Tier[];
   revision: number;
@@ -47,6 +49,7 @@ function toSettings(row: Record<string, unknown>): AffiliateSettings {
     pointValueMinor: Number(row.point_value_minor),
     minOrderMinor: Number(row.min_order_minor),
     minPayoutPoints: Number(row.min_payout_points),
+    ownDiscount: row.own_discount === true,
     minItems: Number(row.min_items),
     tiers: tiers
       .map((t) => ({ fromMinor: Number(t.fromMinor), percentBps: Number(t.percentBps) }))
@@ -70,6 +73,9 @@ export async function getAffiliateSettings(db: Db, now = Date.now()): Promise<Af
   return toSettings(res.rows[0]);
 }
 
+/** What the shop may see: no levels while affiliates get nothing off their own orders. */
+export const shownSettings = (s: AffiliateSettings): AffiliateSettings => (s.ownDiscount ? s : { ...s, tiers: [] });
+
 export async function saveAffiliateSettings(
   db: Db,
   next: Omit<AffiliateSettings, 'revision'>,
@@ -82,7 +88,7 @@ export async function saveAffiliateSettings(
       UPDATE marketing_affiliate_settings
          SET points_per_order = ${next.pointsPerOrder}, point_value_minor = ${next.pointValueMinor},
              min_order_minor = ${next.minOrderMinor}, min_payout_points = ${next.minPayoutPoints},
-             min_items = ${next.minItems}, tiers = ${JSON.stringify(next.tiers)}::jsonb,
+             own_discount = ${next.ownDiscount}, min_items = ${next.minItems}, tiers = ${JSON.stringify(next.tiers)}::jsonb,
              earn_by = ${next.earnBy}, step_minor = ${next.stepMinor}, points_per_step = ${next.pointsPerStep},
              max_points = ${next.maxPoints}::int, friend_percent_bps = ${next.friendPercentBps},
              friend_min_order_minor = ${next.friendMinOrderMinor}, friend_max_off_minor = ${next.friendMaxOffMinor}::bigint,
@@ -115,7 +121,7 @@ export async function affiliateCandidates(
       JOIN marketing_promotions p ON p.id = ${PROGRAMME_ID} AND ${live(a.now)}
       JOIN marketing_promotion_grants g ON g.promotion_id = p.id AND g.status = 'approved'
       JOIN shop_customers c ON c.id = ${a.customerId} AND lower(btrim(c.email)) = g.customer_email
-     WHERE s.id = 'main'`);
+     WHERE s.id = 'main' AND s.own_discount`);
   if (!res.rows[0]) return [];
   const settings = toSettings(res.rows[0]);
   return settings.tiers.map((tier, i) => {

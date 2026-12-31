@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { readQuery, toResponse } from '../middleware/errors';
 import { currentDb } from '../app-env';
-import { getAffiliateSettings } from './affiliates/repo';
+import { getAffiliateSettings, shownSettings } from './affiliates/repo';
 import { listPublicBanners } from './banners/repo';
 import { heldShopPosts } from './promotions/launch';
 import { publicAreas } from './areas/repo';
@@ -260,7 +260,7 @@ export function createMarketingPublicRoutes(deps: MarketingPublicDeps = {}): Hon
    * programme — not a scheduled event an operator is waiting to see appear.
    */
   routes.get(`${PREFIX}/affiliates`, async (c) => {
-    const { revision: _, ...settings } = await getAffiliateSettings(currentDb(c));
+    const { revision: _, ...settings } = shownSettings(await getAffiliateSettings(currentDb(c)));
     return send(settings, MARKETING_CACHE.rewards);
   });
 

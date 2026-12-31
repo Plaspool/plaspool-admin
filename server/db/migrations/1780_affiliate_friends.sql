@@ -1,4 +1,5 @@
 ALTER TABLE marketing_affiliate_settings
+  ADD COLUMN IF NOT EXISTS own_discount boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS earn_by text NOT NULL DEFAULT 'order'
     CONSTRAINT marketing_affiliate_settings_earn_ck CHECK (earn_by IN ('order', 'spend')),
   ADD COLUMN IF NOT EXISTS step_minor bigint NOT NULL DEFAULT 1000000

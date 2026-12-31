@@ -18,6 +18,7 @@ import {
   decideSale,
   ensureAffiliate,
   getAffiliateSettings,
+  shownSettings,
   isAffiliate,
   listAffiliates,
   makeVoucher,
@@ -37,6 +38,7 @@ const SettingsBody = z
     pointValueMinor: z.number().int().min(1).max(10_000_000),
     minOrderMinor: z.number().int().min(0).max(2_000_000_000),
     minPayoutPoints: Points,
+    ownDiscount: z.boolean(),
     minItems: z.number().int().min(1).max(1000),
     tiers: z
       .array(z.object({ fromMinor: z.number().int().min(0).max(2_000_000_000), percentBps: z.number().int().min(1).max(9000) }).strict())
@@ -143,7 +145,7 @@ export function createCustomerAffiliateRoutes(deps: {
     ]);
     c.header('cache-control', 'private, no-store');
     return c.json({
-      settings,
+      settings: shownSettings(settings),
       affiliate,
       link: shareLink(affiliate.code),
       entries: history.entries.map(({ review: _, ...entry }) => entry),
