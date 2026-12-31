@@ -260,8 +260,8 @@ export function createMarketingPublicRoutes(deps: MarketingPublicDeps = {}): Hon
    * programme — not a scheduled event an operator is waiting to see appear.
    */
   routes.get(`${PREFIX}/affiliates`, async (c) => {
-    const { open, pointsPerOrder, pointValueMinor, minItems, tiers } = await getAffiliateSettings(currentDb(c));
-    return send({ open, pointsPerOrder, pointValueMinor, minItems, tiers }, MARKETING_CACHE.rewards);
+    const { open, pointsPerOrder, pointValueMinor, minOrderMinor, minItems, tiers } = await getAffiliateSettings(currentDb(c));
+    return send({ open, pointsPerOrder, pointValueMinor, minOrderMinor, minItems, tiers }, MARKETING_CACHE.rewards);
   });
 
   routes.get(`${PREFIX}/areas`, async (c) => {
