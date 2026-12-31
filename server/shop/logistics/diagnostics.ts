@@ -192,9 +192,10 @@ async function connectionCheck(
     };
   }
 
-  const environment = diagnostics.environment;
   try {
     const response = await diagnostics.ping();
+    /* Read after the ping: Travella only says which mode a key is in when it answers. */
+    const environment = diagnostics.environment;
     return {
       check: 'connection',
       ok: true,
@@ -207,7 +208,7 @@ async function connectionCheck(
       check: 'connection',
       ok: false,
       summary: err.message,
-      detail: { provider, environment, ...failureDetail(err) },
+      detail: { provider, environment: diagnostics.environment, ...failureDetail(err) },
     };
   }
 }
