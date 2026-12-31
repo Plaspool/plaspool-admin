@@ -688,7 +688,7 @@ export default function SettingsDeliveryCourier() {
   async function refreshExports(p: CourierActiveId) {
     setExportsBusy(true);
     try {
-      const out = await shopApi.refreshCourierExports();
+      const out = await shopApi.refreshCourierExports(p);
       setExportsOut({ ok: true, summary: D.exportsRefreshed(PROVIDER_LABEL[p], out.destinations, out.maxKg, out.unmapped.length) });
     } catch (cause) {
       setExportsOut({ ok: false, summary: describeCheckFailure(cause, p) });
@@ -700,7 +700,7 @@ export default function SettingsDeliveryCourier() {
   async function refreshPlaces(p: CourierActiveId) {
     setPlacesBusy(true);
     try {
-      const out = await shopApi.refreshCourierPlaces();
+      const out = await shopApi.refreshCourierPlaces(p);
       setPlacesOut({
         ok: true,
         summary: D.placesRefreshed(PROVIDER_LABEL[p], out.regions, out.cities),
@@ -720,7 +720,7 @@ export default function SettingsDeliveryCourier() {
       city: diagTo.city.trim(),
       region: (diagTo.region ?? shipFrom.region).trim(),
     };
-    const postalCode = diagTo.postalCode.trim();
+    const postalCode = can?.usePostalCode ? diagTo.postalCode.trim() : '';
     const grams = diagTo.weightGrams.trim();
     if (!to.line1 || !to.city || !to.region) {
       setDiagOut((o) => ({ ...o, quote: { ok: false, summary: D.addressIncomplete } }));
@@ -741,6 +741,8 @@ export default function SettingsDeliveryCourier() {
   /** The courier the four checks would ask, or `null` when there is nobody to ask. */
   const testable: CourierActiveId | null =
     provider !== 'manual' && settings !== null && statusOf(settings, provider).configured ? provider : null;
+
+  const can = testable === null ? undefined : settings?.providers[testable]?.can;
 
   const field = (
     key: keyof ShipFromDraft,
@@ -910,6 +912,7 @@ export default function SettingsDeliveryCourier() {
                     <div style={{ fontWeight: 'var(--w-medium)' }}>{PROVIDER_LABEL[p]}</div>
                     <div className="muted mono" style={{ fontSize: 'var(--t-sm)', wordBreak: 'break-all' }}>{status.webhookUrl}</div>
                   </div>
+                  {status.can?.connectWebhook === false ? null : (
                   <Button
                     aria-label={`${C.connect} for ${PROVIDER_LABEL[p]}`}
                     title={deaf ? C.webhookNotReady(p) : undefined}
@@ -919,6 +922,7 @@ export default function SettingsDeliveryCourier() {
                   >
                     {C.connect}
                   </Button>
+                  )}
                 </div>
               );
             })}
@@ -984,6 +988,7 @@ export default function SettingsDeliveryCourier() {
 
               {/* Before the price check on purpose: the list this fills is
                   where the city below is supposed to come from. */}
+              {can?.listPlaces ? (
               <div className="stack stack--tight">
                 <div className="row" style={{ gap: 'var(--s3)', alignItems: 'center', flexWrap: 'wrap' }}>
                   <Button busy={placesBusy} onClick={() => void refreshPlaces(testable)}>
@@ -993,11 +998,13 @@ export default function SettingsDeliveryCourier() {
                 </div>
                 <Outcome name={D.refreshPlaces} result={placesOut} />
               </div>
+              ) : null}
 
               {/* Beside the places button because it is the same kind of act -
                   ask the courier what it accepts and cache the answer - and
                   because an owner thinking about reach is thinking about both
                   at once. */}
+              {can?.listCountries ? (
               <div className="stack stack--tight">
                 <div className="row" style={{ gap: 'var(--s3)', alignItems: 'center', flexWrap: 'wrap' }}>
                   <Button busy={exportsBusy} onClick={() => void refreshExports(testable)}>
@@ -1007,6 +1014,7 @@ export default function SettingsDeliveryCourier() {
                 </div>
                 <Outcome name={D.refreshExports} result={exportsOut} />
               </div>
+              ) : null}
 
               <div className="stack stack--tight">
                 <p className="muted" style={{ fontSize: 'var(--t-sm)', margin: 0 }}>{D.quoteHint(testable)}</p>
@@ -1032,6 +1040,7 @@ export default function SettingsDeliveryCourier() {
                       onChange={(e) => setDiagTo((d) => ({ ...d, region: e.target.value }))}
                     />
                   </div>
+                  {can?.usePostalCode ? (
                   <div style={{ flex: 1, minWidth: '8rem' }}>
                     <TextField
                       label={D.postalCode}
@@ -1039,6 +1048,7 @@ export default function SettingsDeliveryCourier() {
                       onChange={(e) => setDiagTo((d) => ({ ...d, postalCode: e.target.value }))}
                     />
                   </div>
+                  ) : null}
                   <div style={{ flex: 1, minWidth: '8rem' }}>
                     <TextField
                       label={D.weight}
