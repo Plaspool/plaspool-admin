@@ -817,7 +817,7 @@ export interface ShopCourierSettings {
    * this is the webhook loop, and a courier the server reports but this type
    * never mentioned used to be invisible here permanently.
    */
-  providers: Record<CourierActiveId, ShopCourierProviderStatus>;
+  providers: Partial<Record<CourierActiveId, ShopCourierProviderStatus>>;
   variantsMissingWeight: number;
   variantsTotal: number;
   recentWebhooks: ShopCourierWebhookRow[];

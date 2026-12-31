@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import type { Db } from '../../db/client';
 import { toEpochMs } from '../../db/client';
 import type { ResolvedLogisticsDeps } from './deps';
+import { loadShippingZonesForCheckout } from '../cart/checkout/shipping-zones-repo';
 import { LogisticsError } from './port';
 import type { ExportDestination, ExportWeight, ProviderId } from './port';
 import { getLogisticsSettings } from './repo';
@@ -62,11 +63,10 @@ export async function readExports(db: Db, provider: ProviderId): Promise<CachedE
  * "no opinion", which is what every caller must read as "do not narrow anything".
  *
  * `null` AND `[]` ARE OPPOSITE ANSWERS AND THE DIFFERENCE IS THE WHOLE SHOP.
- * `null` means nobody has asked the courier yet, so the owner's own list stands
- * unchanged — which is what makes this feature additive, and what stops a
- * deployment that has never pressed refresh from silently losing every country
- * it used to sell to. `[]` means the courier was asked and carries nowhere
- * abroad, and the list narrows to Nigeria alone.
+ * `null` means the read failed, so the owner's own list stands unchanged. `[]`
+ * means nothing prices delivery abroad, and the list narrows to Nigeria alone.
+ * Without a courier's export list the answer is the countries that have a
+ * delivery zone of their own.
  *
  * NEVER THROWS. It is on the path of a page load.
  */
@@ -74,12 +74,11 @@ export async function exportCountries(
   db: Db,
   provider: ProviderId | 'manual',
 ): Promise<string[] | null> {
-  /* Shipping by hand means the owner's list IS the answer; there is no courier
-     whose reach could narrow it. */
-  if (provider === 'manual') return null;
+  /* With no courier pricing abroad, a country needs its own delivery zone:
+     otherwise it is sold at the Nigerian fallback rate. */
   try {
-    const cached = await readExports(db, provider);
-    if (cached === null) return null;
+    const cached = provider === 'manual' ? null : await readExports(db, provider);
+    if (cached === null) return [...new Set((await loadShippingZonesForCheckout(db)).flatMap((z) => z.countries))];
     return [...new Set(cached.destinations.flatMap((d) => d.countryCodes))];
   } catch {
     return null;

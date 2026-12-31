@@ -18,7 +18,9 @@ import {
   startCheckout,
   thawCheckout,
 } from '../checkout/repo';
+import { exportCountries } from '../../logistics/exports';
 import { OPTION_ID_MAX } from '../../logistics/option-id';
+import { activeCourier } from '../../logistics/repo';
 import { setAddOnChoice } from '../checkout/add-ons';
 import { loadShippingZonesForCheckout } from '../checkout/shipping-zones-repo';
 import { loadDeliveryRules } from '../../settings/repo';
@@ -72,16 +74,19 @@ export function checkoutRoutes(deps: ShopCartDeps): Hono<ShopEnv> {
      * and freeze call, so serialising them would add a round trip to the
      * checkout's hottest path for nothing.
      */
-    const [dbZones, rules] = await Promise.all([
+    const [dbZones, rules, reach] = await Promise.all([
       loadShippingZonesForCheckout(db),
       loadDeliveryRules(db),
+      activeCourier(db).then((courier) => exportCountries(db, courier)),
     ]);
     return {
       zones: dbZones.length > 0 ? dbZones : deps.zones,
       /* How addresses are collected and which regions are served (migration
        * 0760). Read live for the same reason the zones are: a switch the owner
        * flips must reach the next checkout call, not the next deploy. */
-      rules,
+      rules: reach && rules.servedCountries
+        ? { ...rules, servedCountries: rules.servedCountries.filter((code, i) => i === 0 || reach.includes(code)) }
+        : rules,
       storeCurrency: deps.storeCurrency,
       /* SpoolPoints, when this deployment wired them (admin#2). Passed straight
        * through: the route decides nothing about redemption, `freezeCheckout`

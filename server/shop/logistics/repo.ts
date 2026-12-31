@@ -3,6 +3,7 @@ import type { Db } from '../../db/client';
 import { toEpochMs, toEpochMsOrNull } from '../../db/client';
 import { NotFoundError, StaleWriteError } from '../../repo/errors';
 import { LID, newLogisticsId } from './ids';
+import { isOffered, OFFERED_PROVIDER_IDS } from './port';
 import type { Packaging, ProviderId, ShipFrom } from './port';
 
 /**
@@ -83,17 +84,20 @@ const asJson = <T>(value: unknown): T =>
   (typeof value === 'string' ? (JSON.parse(value) as T) : (value as T));
 
 function rowToSettings(row: Record<string, unknown>): LogisticsSettings {
+  const provider = String(row.provider) as ProviderSetting;
+  const chosen = row.choice_couriers == null ? null : asJson<ProviderId[]>(row.choice_couriers);
+  const choice = chosen?.filter(isOffered) ?? null;
   const packaging =
     row.packaging == null ? DEFAULT_PACKAGING : asJson<Partial<Packaging>>(row.packaging);
   return {
     // The CHECK constrains this to the three values; a cast is honest here.
-    provider: String(row.provider) as ProviderSetting,
+    provider: isOffered(provider) ? provider : 'manual',
     shipFrom: row.ship_from == null ? null : asJson<ShipFrom>(row.ship_from),
     packaging: { ...DEFAULT_PACKAGING, ...packaging },
     terminalPackagingId:
       row.terminal_packaging_id == null ? null : String(row.terminal_packaging_id),
-    courierChoice: row.courier_choice === true,
-    choiceCouriers: row.choice_couriers == null ? null : asJson<ProviderId[]>(row.choice_couriers),
+    courierChoice: row.courier_choice === true && choice?.length !== 0,
+    choiceCouriers: choice?.length === 0 ? null : choice,
     combineShipping: row.combine_shipping === true,
     autoBookFrom: toEpochMsOrNull(row.auto_book_from),
     autoBookWaitMinutes: Number(row.auto_book_wait_minutes),
@@ -319,6 +323,7 @@ export async function listRecentWebhooks(db: Db, limit = 10): Promise<WebhookRow
   const res = await db.execute(sql`
     SELECT id, provider, provider_ref, raw_status, verified, applied, received_at
       FROM shop_logistics_webhooks
+     WHERE provider IN (${sql.join(OFFERED_PROVIDER_IDS.map((id) => sql`${id}`), sql`, `)})
      ORDER BY received_at DESC, id ASC
      LIMIT ${limit}`);
 

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { PAYMENT_METHODS } from '../shop/orders/repo/manual';
-import { PROVIDER_IDS } from '../shop/logistics/port';
+import { OFFERED_PROVIDER_IDS } from '../shop/logistics/port';
 import { isAdminRole } from '../../shared/roles';
 import type { AuthUser } from '../../shared/types';
 import { moneyText } from './internal';
@@ -165,7 +165,7 @@ export function registerConfirmedTools(server: McpServer, a: { call: Call; user:
       parcelId: Id.optional(),
       orderId: Id.optional(),
       step: z.enum(['prices', 'book', 'refresh', 'cancel', 'by_hand']),
-      courier: z.enum(PROVIDER_IDS).optional(),
+      courier: z.enum(OFFERED_PROVIDER_IDS).optional(),
       optionId: z.string().min(1).max(200).optional(),
       quoteRef: z.string().max(200).optional(),
       city: z.string().max(120).optional().describe('Only if the courier does not know the city on the order'),

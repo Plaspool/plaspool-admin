@@ -30,6 +30,7 @@ import type { SameUnion } from './port';
 import {
   BOOKS_FROM_QUOTE,
   PRICES_BY_WEIGHT,
+  isOffered,
   PROVIDER_IDS,
   QUOTE_IS_CHARGED,
   REQUOTES_AT_BOOK,
@@ -386,9 +387,9 @@ async function preflight(
   if (!ctx) return null;
   /* The courier the customer's price came from, unless staff pick another. */
   const priced = followsOrder(settings) ? PROVIDER_IDS.find((id) => id === ctx.order.order.courierProvider) : undefined;
-  const providerId = wanted ?? (priced && deps.providerFor(priced) ? priced : settings.provider);
+  const providerId = wanted ?? (priced && isOffered(priced) && deps.providerFor(priced) ? priced : settings.provider);
   if (providerId === 'manual') return { refused: 'provider_manual' };
-  const provider = deps.providerFor(providerId);
+  const provider = isOffered(providerId) ? deps.providerFor(providerId) : null;
   if (!provider) return { refused: 'provider_not_configured' };
   if (ctx.f.status !== 'pending' || !REBOOKABLE.has(ctx.f.courierState)) {
     return { refused: 'already_booked' };
