@@ -1,27 +1,26 @@
 import { useState } from 'react';
-import { Copy, HandCoins, Plus, Settings, Share2, Trash2 } from 'lucide-react';
-import { affiliatesApi, type Affiliate, type AffiliateEntry, type AffiliateSettings, type Payout } from '../data/affiliates';
-import { money, shortDate } from '../lib/format';
+import { Link } from 'react-router-dom';
+import { Copy, HandCoins, Settings, Share2, ShieldAlert } from 'lucide-react';
+import { affiliatesApi, type Affiliate, type AffiliateEntry, type Payout, type SaleToCheck } from '../data/affiliates';
+import { naira, points, reason, whole } from '../lib/affiliates';
+import { shortDate } from '../lib/format';
 import { useAsync } from '../lib/useAsync';
 import { Answers } from '../ui/Answers';
 import { Card } from '../ui/Card';
 import { DataTable, IdCell, type Column } from '../ui/DataTable';
-import { AffixField, Checkbox, MoneyField, Segmented, TextField } from '../ui/Field';
+import { Segmented, TextField } from '../ui/Field';
 import { Modal } from '../ui/Modal';
 import { PageHeader } from '../ui/Page';
 import { Badge, Banner, Button, ButtonLink, EmptyState } from '../ui/primitives';
 import { useToast } from '../ui/Toast';
+import { SettingsModal } from './AffiliateSettings';
 
-const points = (n: number) => `${n.toLocaleString('en-NG')} ${Math.abs(n) === 1 ? 'point' : 'points'}`;
-const naira = (minor: number) => money(minor, 'NGN');
-const reason = (cause: unknown) => (cause instanceof Error && cause.message ? cause.message : 'Check your connection and try again.');
-const kobo = (text: string) => {
-  const n = Number(text.replace(/,/g, ''));
-  return text.trim() !== '' && Number.isFinite(n) && n >= 0 ? Math.round(n * 100) : null;
-};
-const whole = (text: string, min: number) => {
-  const n = Number(text.replace(/,/g, ''));
-  return text.trim() !== '' && Number.isInteger(n) && n >= min ? n : null;
+const DOUBT: Record<SaleToCheck['reason'], string> = {
+  affiliate_phone: 'The delivery phone number is the affiliate’s own.',
+  affiliate_browser: 'Same kind of phone or computer, on the same network, as the affiliate.',
+  repeat_browser: 'Looks like someone who already used an affiliate link.',
+  busy_network: 'Several orders for this affiliate came from one network in a day.',
+  no_device: 'We could not tell which device this came from.',
 };
 
 export default function Affiliates() {
@@ -112,6 +111,15 @@ export default function Affiliates() {
                 Open
               </Button>
             </div>
+          ))}
+        </Card>
+      ) : null}
+
+      {data && data.checks.length > 0 ? (
+        <Card title="Sales to check">
+          <p className="muted">These may be the same person again. The points wait until you decide. The buyer is not affected.</p>
+          {data.checks.map((sale) => (
+            <CheckSale key={sale.id} sale={sale} onDone={reload} />
           ))}
         </Card>
       ) : null}
@@ -221,6 +229,44 @@ function PayoutModal({ payout, onClose, onSaved }: { payout: Payout; onClose: ()
   );
 }
 
+function CheckSale({ sale, onDone }: { sale: SaleToCheck; onDone: () => void }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState<'counted' | 'refused' | null>(null);
+  async function decide(decision: 'counted' | 'refused') {
+    setBusy(decision);
+    try {
+      await affiliatesApi.decideSale(sale.id, decision);
+      toast.show(decision === 'counted' ? `${points(sale.points)} counted` : 'Points not given');
+      onDone();
+    } catch (cause) {
+      toast.show(reason(cause), 'critical');
+      setBusy(null);
+    }
+  }
+  return (
+    <div className="aff__check">
+      <ShieldAlert aria-hidden="true" />
+      <div>
+        <div className="pick__title">
+          <Link to={`/orders/${sale.orderId}`}>Order {sale.orderNumber}</Link>, {naira(sale.totalMinor)}
+        </div>
+        <div>{DOUBT[sale.reason]}</div>
+        <div className="muted">
+          {points(sale.points)} for {sale.affiliate}. Buyer: {sale.buyer ?? 'no email'}, {shortDate(sale.createdAt)}
+        </div>
+      </div>
+      <div className="aff__checkbtns">
+        <Button busy={busy === 'refused'} disabled={busy !== null} onClick={() => void decide('refused')}>
+          Don’t count
+        </Button>
+        <Button tone="primary" busy={busy === 'counted'} disabled={busy !== null} onClick={() => void decide('counted')}>
+          Count it
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function CopyLine({ label, text }: { label: string; text: string }) {
   const toast = useToast();
   return (
@@ -303,7 +349,7 @@ function PersonModal({ person, onClose, onSaved }: { person: Affiliate; onClose:
                   <div>{entryWords(e)}</div>
                   <div className="muted">
                     {shortDate(e.createdAt)}
-                    {e.state === 'waiting' ? ', waiting' : e.state === 'cancelled' ? ', cancelled' : ''}
+                    {e.review === 'waiting' ? ', needs checking' : e.review === 'refused' ? ', not counted' : e.state === 'waiting' ? ', waiting' : e.state === 'cancelled' ? ', cancelled' : ''}
                   </div>
                 </div>
                 <strong style={{ marginInlineStart: 'auto' }}>{e.points > 0 ? `+${e.points}` : e.points}</strong>
@@ -328,111 +374,6 @@ function PersonModal({ person, onClose, onSaved }: { person: Affiliate; onClose:
         ) : (
           <p className="muted">This person was removed, so their link no longer earns.</p>
         )}
-      </div>
-    </Modal>
-  );
-}
-
-function SettingsModal({ settings, onClose, onSaved }: { settings: AffiliateSettings; onClose: () => void; onSaved: () => void }) {
-  const toast = useToast();
-  const [open, setOpen] = useState(settings.open);
-  const [perOrder, setPerOrder] = useState(String(settings.pointsPerOrder));
-  const [worth, setWorth] = useState(String(settings.pointValueMinor / 100));
-  const [minOrder, setMinOrder] = useState(String(settings.minOrderMinor / 100));
-  const [minPayout, setMinPayout] = useState(String(settings.minPayoutPoints));
-  const [minItems, setMinItems] = useState(String(settings.minItems));
-  const [onBulk, setOnBulk] = useState(settings.onBulk);
-  const [tiers, setTiers] = useState(settings.tiers.map((t) => ({ from: String(t.fromMinor / 100), percent: String(t.percentBps / 100) })));
-  const [busy, setBusy] = useState(false);
-
-  const read = {
-    pointsPerOrder: whole(perOrder, 0),
-    pointValueMinor: kobo(worth) || null,
-    minOrderMinor: kobo(minOrder),
-    minPayoutPoints: whole(minPayout, 1),
-    minItems: whole(minItems, 1),
-  };
-  const readTiers = tiers.map((t) => ({ fromMinor: kobo(t.from), percentBps: Math.round(Number(t.percent) * 100) }));
-  const tierError = readTiers.some((t) => t.fromMinor === null || !(t.percentBps >= 1 && t.percentBps <= 9000))
-    ? 'Each line needs an amount and a percent up to 90.'
-    : new Set(readTiers.map((t) => t.fromMinor)).size !== readTiers.length
-      ? 'Two lines start at the same amount.'
-      : null;
-  const ready = tierError === null && Object.values(read).every((v) => v !== null);
-  const payoutWorth = read.minPayoutPoints !== null && read.pointValueMinor !== null ? naira(read.minPayoutPoints * read.pointValueMinor) : null;
-
-  async function save() {
-    setBusy(true);
-    try {
-      await affiliatesApi.saveSettings({ ...(read as Omit<AffiliateSettings, 'open' | 'tiers' | 'onBulk' | 'revision'>), open, onBulk, tiers: readTiers as AffiliateSettings['tiers'], revision: settings.revision });
-      toast.show('Saved');
-      onSaved();
-    } catch (cause) {
-      toast.show(reason(cause), 'critical');
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Modal
-      title="Affiliate settings"
-      onClose={onClose}
-      footer={
-        <>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button tone="primary" busy={busy} disabled={!ready} onClick={() => void save()}>
-            Save
-          </Button>
-        </>
-      }
-    >
-      <div className="stack">
-        <Checkbox label="Programme is on" hint="People can apply, earn and use their discount." checked={open} onChange={setOpen} />
-
-        <h3 className="card__title">What they earn</h3>
-        <TextField label="Points for each paid order" inputMode="numeric" value={perOrder} onChange={(e) => setPerOrder(e.target.value)} />
-        <MoneyField label="One point is worth" currency="NGN" value={worth} onChange={(e) => setWorth(e.target.value)} />
-        <MoneyField
-          label="Smallest order that earns"
-          currency="NGN"
-          value={minOrder}
-          hint="Stops tiny orders made just for points."
-          onChange={(e) => setMinOrder(e.target.value)}
-        />
-        <TextField
-          label="Fewest points for a payout"
-          inputMode="numeric"
-          value={minPayout}
-          hint={payoutWorth ? `That is ${payoutWorth}.` : undefined}
-          onChange={(e) => setMinPayout(e.target.value)}
-        />
-
-        <h3 className="card__title">Discount on their own orders</h3>
-        <TextField label="Fewest filaments" inputMode="numeric" value={minItems} onChange={(e) => setMinItems(e.target.value)} />
-        {tiers.map((t, i) => {
-          const set = (patch: Partial<typeof t>) => setTiers((now) => now.map((x, j) => (j === i ? { ...x, ...patch } : x)));
-          return (
-            <div key={i} style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-end' }}>
-              <div style={{ flex: 3, minWidth: 0 }}>
-                <MoneyField label="Orders from" currency="NGN" value={t.from} onChange={(e) => set({ from: e.target.value })} />
-              </div>
-              <div style={{ flex: 2, minWidth: 0 }}>
-                <AffixField label="Discount" suffix="%" inputMode="decimal" value={t.percent} onChange={(e) => set({ percent: e.target.value })} />
-              </div>
-              <Button iconOnly tone="plain" aria-label="Remove this line" onClick={() => setTiers((now) => now.filter((_, j) => j !== i))}>
-                <Trash2 aria-hidden="true" />
-              </Button>
-            </div>
-          );
-        })}
-        {tierError ? <span className="field__error">{tierError}</span> : null}
-        {tiers.length < 6 ? (
-          <Button onClick={() => setTiers((now) => [...now, { from: '', percent: '' }])}>
-            <Plus aria-hidden="true" />
-            Add a level
-          </Button>
-        ) : null}
-        <Checkbox label="Also on bulk prices" hint="Off means items with a bulk price get no affiliate discount." checked={onBulk} onChange={setOnBulk} />
       </div>
     </Modal>
   );

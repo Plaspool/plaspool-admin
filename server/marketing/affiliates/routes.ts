@@ -2,19 +2,23 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { currentDb, currentUser } from '../../app-env';
 import { UnauthenticatedError, pathParam, readJson, str } from '../../middleware/errors';
+import { clientIp, limit } from '../../middleware/ratelimit';
 import { requireAdmin, requireAuth } from '../../middleware/session';
 import { NotFoundError } from '../../repo/errors';
 import { execCtx } from '../../shop/prints/routes';
 import { storefrontOrigin } from '../../shop/storefront-url';
 import { foldEmail } from '../ledger/repo';
+import { DeviceBody, readDevice, rememberAffiliateDevice } from './referral';
 import { mailPayoutAsked, mailPayoutDecided } from './mail';
 import {
   adjustPoints,
   affiliateApplication,
   affiliateHistory,
   decidePayout,
+  decideSale,
   ensureAffiliate,
   getAffiliateSettings,
+  shownSettings,
   isAffiliate,
   listAffiliates,
   makeVoucher,
@@ -34,11 +38,18 @@ const SettingsBody = z
     pointValueMinor: z.number().int().min(1).max(10_000_000),
     minOrderMinor: z.number().int().min(0).max(2_000_000_000),
     minPayoutPoints: Points,
+    ownDiscount: z.boolean(),
     minItems: z.number().int().min(1).max(1000),
     tiers: z
       .array(z.object({ fromMinor: z.number().int().min(0).max(2_000_000_000), percentBps: z.number().int().min(1).max(9000) }).strict())
       .max(6),
-    onBulk: z.boolean(),
+    earnBy: z.enum(['order', 'spend']),
+    stepMinor: z.number().int().min(100).max(2_000_000_000),
+    pointsPerStep: z.number().int().min(1).max(1_000_000),
+    maxPoints: z.number().int().min(1).max(1_000_000).nullable(),
+    friendPercentBps: z.number().int().min(0).max(9000),
+    friendMinOrderMinor: z.number().int().min(0).max(2_000_000_000),
+    friendMaxOffMinor: z.number().int().min(1).max(2_000_000_000).nullable(),
   })
   .strict();
 
@@ -76,6 +87,12 @@ export function createAffiliateRoutes(): Hono<AppEnv> {
         .strict(),
     );
     return c.json({ affiliate: await adjustPoints(currentDb(c), { email: foldEmail(pathParam(c, 'email')), ...body, now: Date.now() }) });
+  });
+
+  routes.post('/affiliates/sales/:id/decision', requireAdmin(), async (c) => {
+    const { decision } = await readJson(c, z.object({ decision: z.enum(['counted', 'refused']) }).strict());
+    await decideSale(currentDb(c), { id: pathParam(c, 'id'), decision, actorId: currentUser(c).id, now: Date.now() });
+    return c.json({ ok: true });
   });
 
   routes.post('/affiliates/payouts/:id/decision', requireAdmin(), async (c) => {
@@ -128,12 +145,20 @@ export function createCustomerAffiliateRoutes(deps: {
     ]);
     c.header('cache-control', 'private, no-store');
     return c.json({
-      settings,
+      settings: shownSettings(settings),
       affiliate,
       link: shareLink(affiliate.code),
-      entries: history.entries,
+      entries: history.entries.map(({ review: _, ...entry }) => entry),
       payouts: history.payouts.map((x) => ({ ...x, accountNumber: x.accountNumber.slice(-4) })),
     });
+  });
+
+  routes.post('/me/affiliate/device', async (c) => {
+    const email = await member(c);
+    await limit(c, `affiliate-device:${email}`, 30, 60 * 60_000);
+    const device = readDevice(await readJson(c, DeviceBody), c.req.header('cf-connecting-ip') ?? clientIp(c));
+    await rememberAffiliateDevice(currentDb(c), email, device, Date.now());
+    return c.json({ ok: true });
   });
 
   routes.post('/me/affiliate/voucher', async (c) => {

@@ -237,7 +237,7 @@ export const HOW_TO = {
     title: 'Run the affiliate programme',
     path: '/promotions/affiliates',
     domain: 'marketing',
-    steps: [look('Affiliates', 'Settings has the discounts and points. Payout requests are at the top, and pressing a name lets you give or take points.')],
+    steps: [look('Affiliates', 'Settings has how affiliates earn, the discount for people they invite, and a discount on their own orders, which is off until you turn it on. Payout requests and sales to check are at the top, and pressing a name lets you give or take points.')],
   },
   assistant_changes: {
     title: 'Let the assistant make changes itself',

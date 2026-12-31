@@ -35,6 +35,7 @@ const BODIES: Record<string, string> = {
   'POST /shop/admin/payments/intents/:id/refunds': '{amount, reason?, idempotencyKey: any new text of 8 letters or more}',
   'PATCH /posts/:id': '{patch: {title?, excerpt?, category?, tags?}, baseRevision}. Use write_post for the words.',
   'POST /marketing/affiliates/payouts/:id/decision': '{decision: paid|declined, note?}. Paid only records that you sent the money.',
+  'POST /marketing/affiliates/sales/:id/decision': '{decision: counted|refused}. id is from checks in read_store affiliates. It cannot be undone.',
   'POST /marketing/affiliates/people/:email/points': '{points: below zero takes away, note}',
   'PUT /marketing/affiliates/settings':
     'every field of settings from read_store affiliates except revision, plus expectedRevision',

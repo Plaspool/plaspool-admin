@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { MAX_PROMOTION_CANDIDATES } from '../../../shared/marketing/promotions';
-import { affiliateCandidates } from '../affiliates/repo';
+import { affiliateCandidates, friendCandidates } from '../affiliates/repo';
 import { comboCandidates } from '../discounts/combo';
 import { codeTextList, discountRule } from '../discounts/port';
 import { audienceMatch } from '../audiences/membership';
@@ -53,7 +53,7 @@ import type { PromotionPurpose } from '../schema';
 
 export function promotionPort(db: Db): PromotionPort {
   return {
-    async resolve({ email, customerId, currency, now }) {
+    async resolve({ cartId, email, customerId, currency, now }) {
       let address = email === null ? null : email.trim().toLowerCase();
       if (address === null && customerId !== null) {
         const res = await db.execute(sql`
@@ -69,6 +69,7 @@ export function promotionPort(db: Db): PromotionPort {
       const combos = (
         await Promise.all([
           affiliateCandidates(db, { customerId, currency, now }),
+          cartId ? friendCandidates(db, { cartId, currency, now }) : [],
           comboCandidates(db, { viewer: { customerId, email: address }, currency, now }),
         ])
       ).flat();
