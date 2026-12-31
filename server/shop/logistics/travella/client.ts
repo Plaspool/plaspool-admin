@@ -185,6 +185,8 @@ export class TravellaClient {
     /* Lie #1, and the reason a 200 is not enough. Note the shape varies:
        `verify-funding` nests the HTTP idea under `status`, the top-level
        `error`/`message` pair is the ordinary one. */
+    const said = str(body.mode) ?? str((body.wallet as Record<string, unknown> | undefined)?.mode);
+    if (!mode && said) this.#mode = said;
     if (body.success === false) {
       throw new LogisticsError(
         res.status === 200 ? 'provider_rejected' : 'bad_response',
