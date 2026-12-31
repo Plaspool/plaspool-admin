@@ -131,7 +131,11 @@ export default function SettingsShipping() {
       label: 'Role',
       tight: true,
       render: (z) =>
-        z.isFallback ? <Badge tone="info">Catch-all</Badge> : <Badge>Named regions</Badge>,
+        z.isFallback ? (
+          <Badge tone="info">Catch-all</Badge>
+        ) : (
+          <Badge>{z.countries.some((c) => c !== HOME_COUNTRY) ? 'Country' : 'Named regions'}</Badge>
+        ),
     },
     {
       key: 'tax',
@@ -267,7 +271,7 @@ export default function SettingsShipping() {
       />
 
       <p className="page__learn">
-        An order is matched on the state in its delivery address. You need exactly
+        An order is matched on the country and state in its delivery address. You need exactly
         one catch-all zone, which covers anywhere the other zones don't name.
       </p>
 
@@ -276,6 +280,7 @@ export default function SettingsShipping() {
           zone={editing === 'new' ? null : editing}
           onlyFallback={editing !== 'new' && editing.isFallback && fallbackCount <= 1}
           position={(zones ?? []).length}
+          taken={(zones ?? []).filter((z) => editing === 'new' || z.id !== editing.id).flatMap((z) => z.countries)}
           onClose={() => setEditing('closed')}
           onDone={(zone, created) => {
             setEditing('closed');
@@ -389,11 +394,8 @@ function WhereWeShip({ zones }: { zones: ShopShippingZone[] | null }) {
   }
 
   const chosen = settings?.servedCountries ?? [];
-  /* Which countries a zone actually names. A country in NO zone's list falls to
-     the catch-all, which is the deliberately punitive international rate — so
-     switching one on without pricing it is the mistake worth naming. */
-  const zoned = new Set((zones ?? []).flatMap((z) => z.countries.map((c) => c.toUpperCase())));
-  const unpriced = chosen.filter((c) => c !== HOME_COUNTRY && !zoned.has(c));
+  const zoned = new Set((zones ?? []).filter((z) => z.options.length > 0).flatMap((z) => z.countries));
+  const unpriced = zones === null ? [] : chosen.filter((c) => c !== HOME_COUNTRY && !zoned.has(c));
   const available = SHIPPABLE_COUNTRIES.filter((c) => !chosen.includes(c)).slice().sort(byName);
 
   return (
@@ -415,10 +417,8 @@ function WhereWeShip({ zones }: { zones: ShopShippingZone[] | null }) {
 
       {unpriced.length > 0 ? (
         <Banner tone="warn" title="Some of these have no delivery price">
-          {unpriced.map(countryName).join(', ')} {unpriced.length === 1 ? 'has' : 'have'} no zone of
-          its own, so {unpriced.length === 1 ? 'it uses' : 'they use'} the catch-all zone’s price.
-          Add a zone below naming {unpriced.length === 1 ? 'it' : 'them'} before you tell customers
-          you ship there.
+          Customers in {unpriced.map(countryName).join(', ')} can’t order yet. Add a zone below for{' '}
+          {unpriced.length === 1 ? 'it' : 'each one'}, with a delivery price.
         </Banner>
       ) : null}
 
@@ -492,6 +492,8 @@ function ZoneStates({ zone }: { zone: ShopShippingZone }) {
   }, [cancelLeave]);
   useEffect(() => cancelLeave, [cancelLeave]);
 
+  const abroad = zone.countries.filter((c) => c !== HOME_COUNTRY);
+  if (zone.regions.length === 0 && abroad.length > 0) return <>All of {abroad.map(countryName).join(', ')}</>;
   if (zone.regions.length === 0) return <>Anywhere not covered by another zone</>;
   if (rest.length === 0) return <>{named.join(', ')}</>;
 
@@ -551,6 +553,7 @@ function ZoneModal({
   zone,
   onlyFallback,
   position,
+  taken,
   onClose,
   onDone,
 }: {
@@ -558,12 +561,18 @@ function ZoneModal({
   /** True when this IS the only fallback — the flag is pinned on. */
   onlyFallback: boolean;
   position: number;
+  /** Countries other zones already price. */
+  taken: string[];
   onClose: () => void;
   onDone: (zone: ShopShippingZone, created: boolean) => void;
 }) {
   const toast = useToast();
   const creating = zone === null;
   const [label, setLabel] = useState(zone?.label ?? '');
+  const [country, setCountry] = useState(zone?.countries[0] ?? HOME_COUNTRY);
+  const abroad = country !== HOME_COUNTRY;
+  const picksCountry = creating || (zone.countries.length === 1 && !zone.isFallback);
+  const countries = SHIPPABLE_COUNTRIES.filter((c) => c !== HOME_COUNTRY && !taken.includes(c)).slice().sort(byName);
   const [regions, setRegions] = useState<string[]>(zone?.regions ?? []);
   const [taxPercent, setTaxPercent] = useState(
     zone ? String(zone.taxRateBps / 100) : '0',
@@ -585,7 +594,7 @@ function ZoneModal({
       return;
     }
     const taxRateBps = Math.round(pct * 100);
-    if (!isFallback && regions.length === 0) {
+    if (!isFallback && !abroad && regions.length === 0) {
       setError('Name at least one region, or make this the catch-all zone.');
       return;
     }
@@ -595,8 +604,8 @@ function ZoneModal({
       if (creating) {
         const created = await shopApi.createShippingZone({
           label: label.trim(),
-          countries: ['NG'],
-          regions: isFallback ? [] : regions,
+          countries: [country],
+          regions: isFallback || abroad ? [] : regions,
           taxRateBps,
           taxLabel: taxLabel.trim(),
           shippingTaxable,
@@ -608,7 +617,8 @@ function ZoneModal({
       } else {
         const saved = await shopApi.saveShippingZone(zone.id, {
           label: label.trim(),
-          regions: isFallback ? [] : regions,
+          ...(picksCountry ? { countries: [country] } : {}),
+          regions: isFallback || (picksCountry && abroad) ? [] : regions,
           taxRateBps,
           taxLabel: taxLabel.trim(),
           shippingTaxable,
@@ -637,7 +647,29 @@ function ZoneModal({
       }
     >
       <div className="stack">
+        {picksCountry ? (
+          <SelectField
+            label="Country"
+            hint={abroad ? 'Covers the whole country. Customers can order once it has a price and is listed under Where we ship.' : undefined}
+            value={country}
+            onChange={(e) => {
+              const next = e.currentTarget.value;
+              if (!label.trim() || label === countryName(country)) setLabel(next === HOME_COUNTRY ? '' : countryName(next));
+              setCountry(next);
+              if (next !== HOME_COUNTRY) setIsFallback(false);
+              setError(null);
+            }}
+          >
+            <option value={HOME_COUNTRY}>{countryName(HOME_COUNTRY)}</option>
+            {countries.map((code) => (
+              <option key={code} value={code}>
+                {countryName(code)}
+              </option>
+            ))}
+          </SelectField>
+        ) : null}
         <TextField label="Name" value={label} placeholder="Abuja" autoFocus onChange={(e) => setLabel(e.target.value)} />
+        {picksCountry && abroad ? null : (
         <Checkbox
           label="Catch-all zone"
           hint={
@@ -650,7 +682,8 @@ function ZoneModal({
             if (!onlyFallback) setIsFallback(next);
           }}
         />
-        {isFallback ? null : (
+        )}
+        {isFallback || (picksCountry && abroad) ? null : (
           <TagInput
             label="Regions"
             value={regions}

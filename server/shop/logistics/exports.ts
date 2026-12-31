@@ -78,7 +78,7 @@ export async function exportCountries(
      otherwise it is sold at the Nigerian fallback rate. */
   try {
     const cached = provider === 'manual' ? null : await readExports(db, provider);
-    if (cached === null) return [...new Set((await loadShippingZonesForCheckout(db)).flatMap((z) => z.countries))];
+    if (cached === null) return [...new Set((await loadShippingZonesForCheckout(db)).filter((z) => z.options.length > 0).flatMap((z) => z.countries))];
     return [...new Set(cached.destinations.flatMap((d) => d.countryCodes))];
   } catch {
     return null;
