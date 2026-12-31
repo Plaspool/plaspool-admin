@@ -1320,6 +1320,7 @@ async function priceCart(
   const promotions: PromotionOffer[] = [];
   if (discount === null && config.promotions && base.ok) {
     const judged = await config.promotions(db).resolve({
+      cartId: cart.id,
       email: cart.email,
       customerId: cart.customerId,
       currency: cart.currency,

@@ -32,7 +32,8 @@ import { cartCookie } from '../identity/cookies';
 import { CHECKOUT_START_LIMIT, CHECKOUT_START_WINDOW_MS } from '../limits';
 import type { CheckoutConfig, PricingRefusal } from '../checkout/repo';
 import type { ShopCartDeps } from './deps';
-import { shopDb, shopLimit } from '../shop-env';
+import { shopClientIp, shopDb, shopLimit } from '../shop-env';
+import { DeviceBody, readDevice } from '../../../marketing/affiliates/referral';
 import type { ShopEnv } from '../shop-env';
 import type { Context } from 'hono';
 import type { Db } from '../../../db/client';
@@ -55,7 +56,10 @@ import type { CodeDiscount, FrozenTotals } from '../../../../shared/commerce/por
  * exported function whose caller is the seam contract §6 leaves open — see
  * AMENDMENTS A-007.
  */
-const StartBody = z.object({ referral: str().regex(/^[A-Z0-9]{3,20}$/).optional() });
+const StartBody = z.object({
+  referral: str().regex(/^[A-Z0-9]{3,20}$/).optional(),
+  device: DeviceBody.optional().catch(undefined),
+});
 
 export function checkoutRoutes(deps: ShopCartDeps): Hono<ShopEnv> {
   const routes = new Hono<ShopEnv>();
@@ -108,7 +112,7 @@ export function checkoutRoutes(deps: ShopCartDeps): Hono<ShopEnv> {
   /** Reserve stock. Freezes nothing. */
   routes.post('/checkout/start', async (c) => {
     const db = shopDb(c);
-    const { referral } = await readJsonOrEmpty(c, StartBody);
+    const { referral, device } = await readJsonOrEmpty(c, StartBody);
     const cart = await requireCart(c, db);
     await shopLimit(
       c,
@@ -118,7 +122,10 @@ export function checkoutRoutes(deps: ShopCartDeps): Hono<ShopEnv> {
     );
 
     if (referral) {
-      await db.execute(sql`UPDATE shop_carts SET referral_code = ${referral} WHERE id = ${cart.id}`).catch(() => undefined);
+      const seen = device ? JSON.stringify(readDevice(device, c.req.header('cf-connecting-ip') ?? shopClientIp(c))) : null;
+      await db
+        .execute(sql`UPDATE shop_carts SET referral_code = ${referral}, referral_device = ${seen}::jsonb WHERE id = ${cart.id}`)
+        .catch(() => undefined);
     }
     const result = await startCheckout(db, deps.catalog, { cartId: cart.id });
     if (!result.ok) {

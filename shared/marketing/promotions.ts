@@ -150,6 +150,8 @@ export interface PromotionPort {
    * shopper has no opinion about.
    */
   resolve(input: {
+    /** Where an affiliate's link is remembered. Absent outside a checkout. */
+    cartId?: string;
     email: string | null;
     customerId: string | null;
     currency: string;

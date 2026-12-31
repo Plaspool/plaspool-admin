@@ -750,6 +750,13 @@
                         "when":  1799366400000,
                         "tag":  "1770_delivery_weight",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  107,
+                        "version":  "7",
+                        "when":  1799452800000,
+                        "tag":  "1780_affiliate_friends",
+                        "breakpoints":  true
                     }
                 ]
 }
