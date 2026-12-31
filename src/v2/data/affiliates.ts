@@ -56,7 +56,12 @@ export const affiliatesApi = {
   list: (signal?: AbortSignal) =>
     apiFetch<{ settings: AffiliateSettings; affiliates: Affiliate[]; payouts: Payout[]; applications: number }>(BASE, { signal }),
   person: (email: string, signal?: AbortSignal) =>
-    apiFetch<{ link: string; affiliate: Pick<Affiliate, 'balance' | 'waiting'>; entries: AffiliateEntry[] }>(
+    apiFetch<{
+      link: string;
+      application: { questions: { key: string; label: string; kind: string }[]; answers: Record<string, string> };
+      affiliate: Pick<Affiliate, 'balance' | 'waiting'>;
+      entries: AffiliateEntry[];
+    }>(
       `${BASE}/people/${encodeURIComponent(email)}`,
       { signal },
     ),

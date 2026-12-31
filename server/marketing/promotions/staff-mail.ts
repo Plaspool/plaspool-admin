@@ -2,6 +2,7 @@ import { adminOrigin } from '../../admin-url';
 import { button, esc, h1, p, shell } from '../../mail/brand';
 import { getNotificationSettings } from '../../shop/notifications/repo';
 import { resolveRecipients } from '../../shop/orders/staff-mail';
+import { readPageLink } from '../../../shared/marketing/page-link';
 import type { Db } from '../../db/client';
 import type { Mailer } from '../../mail/port';
 import type { Promotion, PromotionGrant } from './repo';
@@ -22,13 +23,22 @@ export async function mailStaffAboutApplication(
     const line = `${grant.customerEmail} wants to join. Say yes or no when you're ready.`;
     const answers = promotion.evidenceFields
       .filter((field) => grant.evidence[field.key])
-      .map((field) => ({ label: field.label, value: grant.evidence[field.key]! }));
+      .map((field) => {
+        const value = grant.evidence[field.key]!;
+        return { label: field.label, value, link: field.kind === 'link' ? readPageLink(value) : null };
+      });
     const message = {
       subject,
       text: [line, ...answers.map((a) => `${a.label}: ${a.value}`), `Review it: ${url}`].join('\n\n'),
       html: shell({
         title: subject,
-        body: h1(subject) + p(esc(line)) + answers.map((a) => p(`<strong>${esc(a.label)}</strong><br>${esc(a.value)}`)).join('') + button('Review it', url),
+        body: h1(subject) + p(esc(line)) + answers
+          .map((a) =>
+            a.link
+              ? p(`<strong>${esc(a.link.siteName)}</strong><br><a href="${esc(a.link.url)}">${esc(a.link.who)}</a>`)
+              : p(`<strong>${esc(a.label)}</strong><br>${esc(a.value)}`),
+          )
+          .join('') + button('Review it', url),
       }),
     };
     const results = await Promise.allSettled(recipients.map((to) => mailer.send({ to, ...message })));

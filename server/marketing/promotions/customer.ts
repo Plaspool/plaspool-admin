@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { readPageLink } from '../../../shared/marketing/page-link';
 import { UnauthenticatedError, pathParam, readJson, str } from '../../middleware/errors';
 import { BadRequestError, NotFoundError } from '../../repo/errors';
 import { currentDb } from '../../app-env';
@@ -60,6 +61,12 @@ function evidenceAnswers(
     const value = (answers[field.key] ?? '').trim();
     if (value === '') {
       if (field.required) throw new BadRequestError(`evidence.${field.key}`);
+      continue;
+    }
+    if (field.kind === 'link') {
+      const link = readPageLink(value);
+      if (!link) throw new BadRequestError(`evidence.${field.key}`);
+      out[field.key] = link.url;
       continue;
     }
     out[field.key] = value;

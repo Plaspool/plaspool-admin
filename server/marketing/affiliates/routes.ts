@@ -10,6 +10,7 @@ import { foldEmail } from '../ledger/repo';
 import { mailPayoutAsked, mailPayoutDecided } from './mail';
 import {
   adjustPoints,
+  affiliateApplication,
   affiliateHistory,
   decidePayout,
   ensureAffiliate,
@@ -60,7 +61,8 @@ export function createAffiliateRoutes(): Hono<AppEnv> {
     const email = foldEmail(pathParam(c, 'email'));
     if (!(await isAffiliate(db, email))) throw new NotFoundError(email);
     const affiliate = await ensureAffiliate(db, email, Date.now());
-    return c.json({ affiliate, link: shareLink(affiliate.code), ...(await affiliateHistory(db, email)) });
+    const [history, application] = await Promise.all([affiliateHistory(db, email), affiliateApplication(db, email)]);
+    return c.json({ affiliate, link: shareLink(affiliate.code), application, ...history });
   });
 
   routes.post('/affiliates/people/:email/points', requireAdmin(), async (c) => {

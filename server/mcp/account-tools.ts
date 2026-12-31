@@ -115,7 +115,7 @@ export function registerAccountTools(server: McpServer, a: { db: Db; call: Call;
 
   tool(server, 'apply_to_programme', {
     description:
-      "Join or apply to a programme from see_programmes; one with no questions may let them in at once, so get their yes first. Ask the customer each question and send their own answers, keyed by the question's key. Never make one up.",
+      "Join or apply to a programme from see_programmes; one with no questions may let them in at once, so get their yes first. Ask the customer each question and send their own answers, keyed by the question's key. A question of kind link needs a full web address. Never make one up.",
     input: {
       key: z.string().min(1).max(120),
       answers: z.record(z.string().min(1).max(40), z.string().max(2000)).optional(),
