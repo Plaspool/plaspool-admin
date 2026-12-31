@@ -39,7 +39,7 @@ import { Timeline, type TimelineEvent } from '../ui/Timeline';
 import { useToast } from '../ui/Toast';
 import { CourierDialog, describeCourierError } from './CourierDialog';
 import { CombineShippingModal } from './CombineShippingModal';
-import { COURIER_COPY, PROVIDER_LABEL, canBook, courierStateBadge } from './courier-copy';
+import { COURIER_COPY, PROVIDER_LABEL, canBook, cancelRequested, courierStateBadge } from './courier-copy';
 import {
   dayLabel,
   diffSnapshots,
@@ -1655,7 +1655,7 @@ function FulfilmentRow({
 
   /* ── the courier, if one is switched on ─────────────────────────────── */
   const state = fulfillment.courierState ?? null;
-  const badge = courierStateBadge(state);
+  const badge = courierStateBadge(state, fulfillment.providerStatus);
   const courierOn = courier.provider !== 'manual';
   const bookable = courierOn && fulfillment.status === 'pending' && canBook(state);
   const rebookable = !fulfillment.providerRef || canBook(state);
@@ -1671,9 +1671,15 @@ function FulfilmentRow({
   const showRefresh =
     fulfillment.status === 'shipped'
       ? Boolean(fulfillment.provider)
-      : courierOn && !bookable && state !== null && state !== 'draft';
+      : Boolean(fulfillment.provider) && !canBook(state);
+  const moving = state === 'picked_up' || state === 'in_transit' || fulfillment.status === 'shipped';
   const showCancelCourier =
-    fulfillment.status === 'pending' && courierOn && !bookable && state === 'booked';
+    (fulfillment.status === 'pending' || fulfillment.status === 'shipped')
+    && !cancelRequested(fulfillment.providerStatus)
+    && (moving
+      ? fulfillment.provider === 'travella' && !canBook(state) && state !== 'delivered'
+      : state === 'booked');
+  const [confirmLate, setConfirmLate] = useState(false);
   /* Whether the menu holds anything of its own. A shipped parcel with no courier
      behind it has exactly one move, and an empty trigger is worse than none. */
   const hasMenu = fulfillment.status === 'pending' || showRefresh || showCancelCourier;
@@ -1708,8 +1714,12 @@ function FulfilmentRow({
           !res.changed && res.transitioned === null ? P.refreshedNoChange : P.refreshed(index),
         );
       } else {
-        await shopApi.cancelCourier(fulfillment.id);
-        toast.show(P.courierCancelled(index));
+        const res = await shopApi.cancelCourier(fulfillment.id);
+        toast.show(
+          res.requested
+            ? P.cancelRequested(fulfillment.provider ? PROVIDER_LABEL[fulfillment.provider] : courier.label)
+            : P.courierCancelled(index, res.refundedMinor ? money(res.refundedMinor, 'NGN') : null),
+        );
       }
       onChanged(false);
     } catch (cause) {
@@ -1799,7 +1809,7 @@ function FulfilmentRow({
         {fulfillment.provider ? (
           <div className="row" style={{ gap: 'var(--s2)', marginTop: 4, flexWrap: 'wrap' }}>
             {badge ? <Badge tone={badge.tone}>{badge.label}</Badge> : null}
-            {fulfillment.providerStatus && badge && fulfillment.providerStatus !== badge.label ? (
+            {fulfillment.providerStatus && badge && fulfillment.providerStatus !== badge.label && !cancelRequested(fulfillment.providerStatus) ? (
               <span className="muted" style={{ fontSize: 'var(--t-sm)' }}>
                 {fulfillment.providerStatus}
               </span>
@@ -1885,10 +1895,11 @@ function FulfilmentRow({
                       icon={<Ban aria-hidden="true" />}
                       onSelect={() => {
                         close();
-                        void courierAction('cancel');
+                        if (moving) setConfirmLate(true);
+                        else void courierAction('cancel');
                       }}
                     >
-                      {P.cancelCourier}
+                      {moving ? P.requestCancel : P.cancelCourier}
                     </MenuItem>
                   ) : null}
                   {fulfillment.status === 'pending' && group && rebookable ? (
@@ -1939,6 +1950,28 @@ function FulfilmentRow({
             <Button onClick={onShip}>Mark shipped</Button>
           )}
         </div>
+      ) : null}
+      {confirmLate ? (
+        <Modal
+          title={`${P.requestCancel}?`}
+          onClose={() => setConfirmLate(false)}
+          footer={
+            <>
+              <Button onClick={() => setConfirmLate(false)}>{P.lateCancelKeep}</Button>
+              <Button
+                tone="critical"
+                onClick={() => {
+                  setConfirmLate(false);
+                  void courierAction('cancel');
+                }}
+              >
+                {P.requestCancel}
+              </Button>
+            </>
+          }
+        >
+          <p style={{ margin: 0 }}>{P.lateCancelBody}</p>
+        </Modal>
       ) : null}
     </div>
   );

@@ -516,3 +516,10 @@ export async function listCourierParcelsToSync(db: Db, limit: number): Promise<F
      LIMIT ${limit}`);
   return res.rows.map(rowToFulfillment);
 }
+
+/** A refund from the courier lowers what the parcel cost. */
+export async function recordCourierCost(db: Db, f: Pick<Fulfillment, 'id' | 'shipmentGroupId'>, costMinor: number): Promise<void> {
+  await db.execute(f.shipmentGroupId
+    ? sql`UPDATE shop_shipment_groups SET provider_cost_minor = ${costMinor}::bigint WHERE id = ${f.shipmentGroupId}`
+    : sql`UPDATE shop_fulfillments SET provider_cost_minor = ${costMinor}::bigint WHERE id = ${f.id}`);
+}

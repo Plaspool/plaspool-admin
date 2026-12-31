@@ -38,6 +38,8 @@ const TRAVELLA: Record<string, CourierState> = {
   'out-for-delivery': 'in_transit',
   delivered: 'delivered', 'delivery-failed': 'failed', failed: 'failed',
   cancelled: 'cancelled', canceled: 'cancelled', returned: 'returned',
+  /* Travella still holds the parcel while it decides, so it must not look free to book again. */
+  'cancel-requested': 'booked',
 };
 /* GIGL scan codes. A missed delivery stays in transit because GIGL tries again, and a failed parcel is no longer checked. */
 const GIGL: Record<string, CourierState> = {

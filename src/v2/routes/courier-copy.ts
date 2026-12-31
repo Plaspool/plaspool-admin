@@ -91,7 +91,7 @@ export const QUOTES_AGAINST_THE_BOX: Record<CourierActiveId, boolean> = {
 export const SWITCH_EXTRA: Record<CourierActiveId, string | null> = {
   fez: null,
   terminal: null,
-  travella: 'Travella takes ₦100 for every price it gives, whether you book or not, and it has no way to cancel: a booked parcel has to be stopped by phone.',
+  travella: 'Travella takes ₦100 for every price it gives, whether you book or not. Cancelling before the parcel is on its way returns the full delivery cost.',
   gigl: 'GIGL takes the delivery cost from your GIGL wallet when you book, so keep money in it.',
 };
 
@@ -219,8 +219,8 @@ export const COURIER_COPY = {
        */
       hint: (p: CourierActiveId) =>
         QUOTE_COST[p] === null
-          ? 'Four questions worth asking before a real parcel depends on the answers. Nothing here books anything or spends money.'
-          : `Four questions worth asking before a real parcel depends on the answers. Nothing here books anything, but ${PROVIDER_SHORT[p]} charges ${QUOTE_COST[p]} for a price — so the price test spends money even if you book nothing.`,
+          ? 'Check this courier before a real parcel depends on it. Nothing here books anything or spends money.'
+          : `Check this courier before a real parcel depends on it. Nothing here books anything, but ${PROVIDER_SHORT[p]} charges ${QUOTE_COST[p]} for a price — so the price test spends money even if you book nothing.`,
       connection: 'Check the connection',
       connectionHint: 'Whether the credentials on this server still work.',
       quote: 'Ask for a test price',
@@ -238,6 +238,10 @@ export const COURIER_COPY = {
       addressLine: 'Test address line',
       city: 'Test city',
       region: 'Test state',
+      pickState: 'Choose a state…',
+      pickCity: 'Choose a city…',
+      otherCity: 'Another city…',
+      otherCityName: 'City name',
       postalCode: 'Test postal code',
       weight: 'Test weight in grams',
       weightHint: 'Leave blank for 1 kg.',
@@ -268,7 +272,7 @@ export const COURIER_COPY = {
        * succeeding silently.
        */
       refreshPlaces: 'Refresh place lists',
-      refreshPlacesHint: 'Ask this courier which states and places it will accept, and keep the answer. Those are the names a shopper picks from at checkout, and the ones offered here when a courier will not recognise an address.',
+      refreshPlacesHint: 'Get the latest states and cities this courier delivers to.',
       /* A courier with no city list is not a smaller answer, it is a different
          one — it means a shopper may type whatever they like below the state,
          and saying "0 places" would read as "nowhere is acceptable". */
@@ -319,7 +323,12 @@ export const COURIER_COPY = {
      *  when the courier had nothing new to say — this is that toast, so a
      *  press of the button never looks identical to one that moved nothing. */
     refreshedNoChange: 'Nothing new from the courier yet',
-    courierCancelled: (index: number) => `Parcel ${index} courier cancelled`,
+    courierCancelled: (index: number, refund: string | null) =>
+      `Parcel ${index} courier cancelled${refund ? `. ${refund} went back to your courier wallet` : ''}`,
+    cancelRequested: (label: string) => `${label} is reviewing your cancellation. The parcel updates here when they decide`,
+    requestCancel: 'Ask courier to cancel',
+    lateCancelBody: 'This parcel has been collected. If it is already on its way, the courier decides whether to cancel it and how much to refund, which may be nothing.',
+    lateCancelKeep: 'Keep parcel',
     cost: (amount: string) => `Cost ${amount}`,
     lastError: (msg: string) => `Courier problem: ${msg}`,
     /**
@@ -458,7 +467,10 @@ const STATE_BADGE: Record<CourierState, { label: string; tone: BadgeTone }> = {
   unknown: { label: 'Unknown', tone: 'warn' },
 };
 
-export function courierStateBadge(state: CourierState | null | undefined): { label: string; tone: BadgeTone } | null {
+export const cancelRequested = (rawStatus: string | null | undefined): boolean => rawStatus === 'cancel_requested';
+
+export function courierStateBadge(state: CourierState | null | undefined, rawStatus?: string | null): { label: string; tone: BadgeTone } | null {
+  if (cancelRequested(rawStatus)) return { label: 'Cancellation requested', tone: 'warn' };
   return state ? STATE_BADGE[state] : null;
 }
 
