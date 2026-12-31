@@ -135,16 +135,16 @@ export interface ExportsUnsupported {
 export async function refreshExports(
   db: Db,
   deps: ResolvedLogisticsDeps,
+  asked?: ProviderId,
 ): Promise<ExportsRefreshed | ExportsUnsupported> {
-  const settings = await getLogisticsSettings(db);
-  if (settings.provider === 'manual') {
+  const provider = asked ?? (await getLogisticsSettings(db)).provider;
+  if (provider === 'manual') {
     throw new LogisticsError(
       'not_configured',
       'The shop ships by hand, so there is no courier to ask where it exports to',
     );
   }
 
-  const provider = settings.provider;
   const adapter = deps.providerFor(provider);
   if (!adapter) {
     throw new LogisticsError('not_configured', `${provider} has no credentials in this deployment`);
