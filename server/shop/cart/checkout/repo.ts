@@ -5,7 +5,7 @@ import { BadRequestError, NotFoundError } from '../../../repo/errors';
 import { CartPreconditionError, CartStaleWriteError, NotImplementedError } from '../errors';
 import { newId } from '../ids';
 import { CART_TTL_MS, canTransition, getCart, listLines, updateCartFields } from '../cart/repo';
-import type { Cart } from '../cart/repo';
+import type { Cart, CartLine } from '../cart/repo';
 import { paymentStatusRank } from '../../../../shared/commerce/ports';
 import type { CheckoutPaymentsPort } from '../payments-port';
 import { heldReservations, reserveForCheckout } from '../reservations/repo';
@@ -23,6 +23,7 @@ import type { DeliveryRules } from '../../settings/repo';
 import type { CatalogPort } from '../catalog-port';
 import {
   amountFromCourierOptionId,
+  basketGrams,
   courierLabel,
   courierShippingOptions,
   isCourierOptionId,
@@ -569,17 +570,16 @@ async function districtRuling(
   return { refused: false, rateMinor: raw == null ? null : Number(raw) };
 }
 
-/**
- * A zone option, re-priced at the district's flat rate.
- *
- * THE OVERRIDE REPLACES THE AMOUNT AND NOTHING ELSE. The option's id, label and
- * taxability still come from the zone: the district table stores one number,
- * not a shipping catalogue, and an owner pricing Gwarinpa is answering "what
- * does delivery there cost", not designing new delivery methods for it.
- */
-function districtPriced(option: ShippingQuote, ruling: DistrictRuling): ShippingQuote {
-  if (ruling.rateMinor == null) return option;
-  return { ...option, amount: { ...option.amount, amount: ruling.rateMinor } };
+/** What the basket weighs, for the shop's own delivery prices. */
+async function gramsFor(
+  db: Db,
+  lines: readonly Pick<CartLine, 'id' | 'variantId' | 'qty'>[],
+  catalog?: CatalogPort,
+): Promise<number> {
+  const weights = await Promise.all(
+    lines.map(async (l) => [l.variantId, (await catalog?.quote(db, l.variantId))?.shippingWeightGrams ?? null] as const),
+  );
+  return basketGrams(lines, new Map(weights), 0);
 }
 
 /**
@@ -763,8 +763,9 @@ export async function shippingOffer(
   /* THE COURIER PRICES DELIVERY WHENEVER ONE IS SWITCHED ON, and the zone and
      district rates below become what the shop charges when it cannot be reached
      — `null` is every failure a courier can have (`courier-rates.ts`). */
+  const lines = await listLines(db, cartId);
   const request = catalog && {
-    lines: await listLines(db, cartId),
+    lines,
     address,
     currency: config.storeCurrency,
     taxable: zone.shippingTaxable,
@@ -785,9 +786,7 @@ export async function shippingOffer(
     return { options: [], refusal: { code: courier.code, message: courier.message } };
   }
   return {
-    options: shippingOptionsFor(zone, config.storeCurrency).map((option) =>
-      districtPriced(option, ruling),
-    ),
+    options: shippingOptionsFor(zone, config.storeCurrency, await gramsFor(db, lines, catalog), ruling.rateMinor),
     refusal: null,
   };
 }
@@ -859,7 +858,8 @@ export async function setShipping(
       ? offered.find((o) => (parseCourierOption(o.id)?.carrier ?? null) === (wanted?.carrier ?? null))
       : offered[0]) ?? null;
   } else {
-    option = shippingOptionById(zone, config.storeCurrency, a.optionId);
+    const grams = await gramsFor(db, await listLines(db, a.cartId), catalog);
+    option = shippingOptionById(zone, config.storeCurrency, a.optionId, grams, ruling.rateMinor);
   }
   // An option from ANOTHER zone is refused rather than honoured: accepting the
   // UK next-day price for a parcel to France is a real loss on every order.
@@ -877,10 +877,7 @@ export async function setShipping(
   // Re-priced on the way OUT, not on the way in: the cart stores the option ID
   // and the freeze re-derives the amount, so what matters is that the number
   // shown here is the number the freeze will reach — same ruling, same result.
-  /* A COURIER'S PRICE IS ALREADY THE PRICE. The district override exists to
-     correct a zone's flat rate for one area; a quote for this exact basket to
-     this exact state is not a flat rate and has nothing to correct. */
-  return isCourierOptionId(option.id) || parseCombinedOption(option.id) ? option : districtPriced(option, ruling);
+  return option;
 }
 
 // ---------------------------------------------------------------------- start
@@ -1120,23 +1117,15 @@ async function priceCart(
   const storedOptionId = cart.shippingOptionId;
   const together = storedOptionId ? parseCombinedOption(storedOptionId) : null;
   const courierMinor = together?.amountMinor ?? (storedOptionId ? amountFromCourierOptionId(storedOptionId) : null);
-  let chosen: ShippingQuote | null = null;
+  let shipping: ShippingQuote | null = null;
   if (storedOptionId && courierMinor != null) {
-    chosen = {
+    shipping = {
       id: storedOptionId,
       label: together ? COMBINED_LABEL : courierLabel(storedOptionId),
       amount: money(courierMinor, config.storeCurrency),
       taxable: zone.shippingTaxable,
     };
-  } else if (storedOptionId) {
-    chosen = shippingOptionById(zone, config.storeCurrency, storedOptionId);
   }
-  // The district's flat rate replaces the zone amount HERE, before the totals
-  // engine runs — so the frozen number, the only number ever charged, is the
-  // district one. `setShipping` showed the customer this same figure. A
-  // courier's own quote is left alone, for the reason `setShipping` gives.
-  const shipping =
-    chosen == null ? null : courierMinor != null ? chosen : districtPriced(chosen, districts);
 
   /*
    * ONE `quote` PER LINE, and the result is carried forward rather than
@@ -1147,6 +1136,12 @@ async function priceCart(
   const quotes = await Promise.all(
     lines.map((line) => catalog.quote(db, line.variantId).then((q) => ({ line, quote: q }))),
   );
+
+  if (storedOptionId && !shipping) {
+    const grams = basketGrams(lines, new Map(quotes.map((q) => [q.line.variantId, q.quote?.shippingWeightGrams ?? null])), 0);
+    const own = shippingOptionById(zone, config.storeCurrency, storedOptionId, grams, districts.rateMinor);
+    shipping = own && { id: own.id, label: own.label, amount: own.amount, taxable: own.taxable };
+  }
 
   if (together && !(await stillTogether(db, cart.id, together, address, lines))) {
     return { ok: false, reason: 'shipping_changed' };

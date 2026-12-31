@@ -59,11 +59,16 @@ function normalizeCountries(countries: string[]): string[] {
   return countries.map((c) => c.trim().toUpperCase());
 }
 
+const IncludedKg = z.number().int().min(0).max(1000).optional();
+const PerKg = z.number().int().min(0).max(1_000_000_000).optional();
+
 const OptionBody = z
   .object({
     zoneId: str().min(1).max(200),
     label: str().min(1).max(200),
     amountMinor: z.number().int().min(0),
+    includedKg: IncludedKg,
+    perKgMinor: PerKg,
     estimate: str().max(400).optional(),
     position: z.number().int().min(0).optional(),
   })
@@ -73,6 +78,8 @@ const OptionPatchBody = z
   .object({
     label: str().min(1).max(200).optional(),
     amountMinor: z.number().int().min(0).optional(),
+    includedKg: IncludedKg,
+    perKgMinor: PerKg,
     estimate: str().max(400).optional(),
     position: z.number().int().min(0).optional(),
   })
@@ -113,6 +120,8 @@ shippingZoneRoutes.post('/admin/shipping-options', auth, async (c) => {
     zoneId: body.zoneId,
     label: body.label,
     amountMinor: body.amountMinor,
+    includedKg: body.includedKg,
+    perKgMinor: body.perKgMinor,
     estimate: body.estimate ?? '',
     position: body.position ?? 0,
   });

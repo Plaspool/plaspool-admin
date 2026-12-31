@@ -1802,6 +1802,8 @@ export interface ShopShippingOption {
   label: string;
   /** Minor units, in the store currency. Integer. */
   amountMinor: number;
+  includedKg: number;
+  perKgMinor: number;
   estimate: string;
   position: number;
 }
@@ -1853,6 +1855,8 @@ export interface ShopShippingOptionDraft {
   zoneId: string;
   label: string;
   amountMinor: number;
+  includedKg?: number;
+  perKgMinor?: number;
   estimate?: string;
   position?: number;
 }
@@ -1888,6 +1892,8 @@ export interface ShopDeliveryAreasBulkWrite {
 export interface ShopShippingOptionPatch {
   label?: string;
   amountMinor?: number;
+  includedKg?: number;
+  perKgMinor?: number;
   estimate?: string;
   position?: number;
 }

@@ -34,6 +34,9 @@ export interface ShippingOptionConfig {
   label: string;
   /** Minor units, in the store currency. Integer. */
   amountMinor: number;
+  /** `amountMinor` covers this many kilograms; each one above it adds `perKgMinor`. */
+  includedKg?: number;
+  perKgMinor?: number;
 }
 
 export interface ShippingZone {
@@ -180,26 +183,40 @@ export function zoneFor(
   return fallback;
 }
 
-/** The zone's options, priced in the store currency. */
+const naira = (minor: number) => `₦${(minor / 100).toLocaleString('en-NG')}`;
+
+/** The options a zone offers for a basket this heavy. `areaMinor` is the area's own price, when it has one. */
 export function shippingOptionsFor(
   zone: ShippingZone,
   currency: string,
+  grams = 0,
+  areaMinor: number | null = null,
 ): ShippingQuote[] {
-  return zone.options.map((option) => ({
-    id: option.id,
-    label: option.label,
-    amount: money(option.amountMinor, currency),
-    taxable: zone.shippingTaxable,
-  }));
+  return zone.options.map((option) => {
+    const included = option.includedKg ?? 0;
+    const over = Math.max(0, Math.ceil(grams / 1000) - included);
+    const extra = over * (option.perKgMinor ?? 0);
+    return {
+      id: option.id,
+      label: option.label,
+      amount: money((areaMinor ?? option.amountMinor) + extra, currency),
+      taxable: zone.shippingTaxable,
+      ...(extra > 0
+        ? { note: `Includes ${naira(extra)} for weight. Your parcel is about ${included + over} kg and the basic price covers ${included} kg.` }
+        : {}),
+    };
+  });
 }
 
-/** One option by id, or `null` — an unknown id is the caller's 400, not a throw. */
+/** One option by id, or null when this zone does not offer it. */
 export function shippingOptionById(
   zone: ShippingZone,
   currency: string,
   id: string,
+  grams = 0,
+  areaMinor: number | null = null,
 ): ShippingQuote | null {
-  return shippingOptionsFor(zone, currency).find((option) => option.id === id) ?? null;
+  return shippingOptionsFor(zone, currency, grams, areaMinor).find((option) => option.id === id) ?? null;
 }
 
 export function taxRateFor(zone: ShippingZone): TaxRate {
