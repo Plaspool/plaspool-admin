@@ -1,4 +1,5 @@
-import { ASSISTANT_NAME, type AssistantBlock, type AssistantMessage } from '../../../../shared/assistant';
+import { ZodError, z } from 'zod';
+import { ASSISTANT_NAME, type AssistantBlock, type AssistantMessage, type GuideBlock } from '../../../../shared/assistant';
 import { askModel, type AiBinding, type ModelMessage } from './model';
 import { Evidence, keepProven, problemsIn } from './figures';
 import { PeriodError, lagosDay } from './period';
@@ -7,8 +8,8 @@ import { TOOLS, type AssistantTool, type ToolScope } from './tools';
 import { CallError } from '../../../mcp/internal';
 import { hasDomain, type Role } from '../../../../shared/roles';
 
-const MAX_ROUNDS = 3;
-const MAX_CALLS_PER_ROUND = 4;
+const MAX_ROUNDS = 4;
+const MAX_CALLS_PER_ROUND = 8;
 const HISTORY = 10;
 const SHOWN_ROWS = 12;
 const SHOWN_BLOCKS = 4;
@@ -67,13 +68,16 @@ How to answer:
 - Get figures with a tool first, unless they are on the screen or were already shown in this chat for the same dates. Never guess, estimate or work out a figure yourself. Copy figures exactly as the tool wrote them, with the name the tool gave them.
 - Pass the period exactly as asked: 50 days means days=50. Never swap it for another period.
 - For sales figures, name the period in the first sentence, using the dates the tool returned. If the tool gives a note about the period or missing cost prices, say it plainly.
-- Answer the question in the first sentence, then add at most three short points. Use plain, everyday words.
+- Answer the question in the first sentence, then add at most three short points, unless they asked for several things. Use plain, everyday words.
 - The screen already shows the tool's table or chart, so do not repeat it or draw your own. Say what matters in it.
 - Use **bold** for the one or two key figures. No headings, no tables, no emojis, no long dashes.
 - For why questions, check two or three tools, compare with the period before, and say what changed. Do not invent reasons.
 - Before saying you do not have something, look through all the tools: they cover sales figures and every list in the admin. Website visits and ad spend are not recorded here.
-- You can only read. You cannot change, send, refund or save anything, so never say you did. When they want something changed, call show_how: it puts a button on their screen that walks them through it. Say what the button does in one sentence, and do not list the steps yourself.
+- You can only read. You cannot change, send, refund or save anything, so never say you did. When they want something changed, call show_how, or change_affiliate_rules for affiliate settings: it puts a button on their screen that walks them through it. Say what the button does in one sentence, and do not list the steps yourself.
 - Only call show_how when they ask to change or do something, or ask how to. When they ask what is going on or what something means, explain it instead.
+- They may ask for several things in one message, or give long steps. Do every part, in their order: call a tool for each part, all of them before you answer, then write one short line for each part. Never drop a part quietly: say which one you could not do and why. If one part is unclear, do the others and ask about that one.
+- Follow their limits exactly, such as "only", "except" and "do not touch". Pass every number they gave to the tool, and never add a change they did not ask for.
+- For affiliates, use affiliate_programme to explain and change_affiliate_rules to change the settings, all in one call. Then say what changes from and to, and give one example order from what it returns.
 - If show_how asks for something, ask them that one question instead of guessing.
 - If figures look incomplete because something was never filled in, say what is missing and that the button below your answer walks them through it. For "what should I fix", call check_setup.
 - If a period has nothing in it, say so and say why, using the tool's own words.
@@ -127,6 +131,22 @@ const shownBefore = (history: AssistantMessage[]): string => {
   return shown.length ? `[Tables you showed me earlier in this chat, oldest first:\n${shown.join('\n\n')}]\n\n` : '';
 };
 
+/** Several changes asked for together become one walk, so nobody has to come back for the next button. */
+function oneAfterAnother(guides: GuideBlock[]): GuideBlock[] {
+  if (guides.length < 2) return guides;
+  const title = `Make these ${guides.length} changes`;
+  const steps = guides.flatMap(({ guide }) => guide.steps.map((step, i) => (i === 0 ? { ...step, path: step.path ?? guide.path } : step)));
+  return [
+    {
+      kind: 'guide',
+      title,
+      period: '',
+      note: guides.map((g, i) => `${i + 1}. ${g.title}`).join('. '),
+      guide: { title, path: guides[0]!.guide.path, steps },
+    },
+  ];
+}
+
 export async function answer(a: {
   ai: AiBinding;
   scope: ToolScope;
@@ -155,7 +175,9 @@ export async function answer(a: {
   let costsOffered = false;
   let emptyPeriod = '';
   const show = (block: AssistantBlock) => {
-    if (blocks.some((b) => b.kind === block.kind && b.title === block.title && b.period === block.period)) return;
+    const same = (b: AssistantBlock) =>
+      b.kind === block.kind && b.title === block.title && b.period === block.period && (block.kind !== 'guide' || JSON.stringify(b) === JSON.stringify(block));
+    if (blocks.some(same)) return;
     blocks.push(block);
     a.onBlock(block);
   };
@@ -206,6 +228,7 @@ export async function answer(a: {
         done.set(key, JSON.stringify({ error: said }));
         return done.get(key)!;
       }
+      if (cause instanceof ZodError) return JSON.stringify({ error: `Those inputs were not right, so nothing was prepared. Fix them and call it again. ${z.prettifyError(cause)}` });
       console.error('[assistant] tool failed', name, cause instanceof Error ? cause.name : 'unknown');
       text = JSON.stringify({ error: 'That did not work. Check the inputs, or say you could not get this.' });
     }
@@ -249,6 +272,7 @@ export async function answer(a: {
         : `Here is what I found. ${first.period}.`;
   }
   /* Looking into a why can open many tables. The last ones are the ones the answer rests on. */
+  const guides = blocks.filter((b) => b.kind === 'guide');
   const cards = blocks.filter((b) => b.kind !== 'guide' && b.kind !== 'todo').slice(-MAX_CARDS);
-  return { text, blocks: blocks.filter((b) => b.kind === 'guide' || b.kind === 'todo' || cards.includes(b)), checked: true };
+  return { text, blocks: [...blocks.filter((b) => b.kind === 'todo' || cards.some((c) => c === b)), ...oneAfterAnother(guides)], checked: true };
 }

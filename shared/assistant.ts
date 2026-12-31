@@ -3,7 +3,7 @@ import type { Guide } from './guides';
 /** What Loopy sends to the screen. Every figure here comes from the database, never from the model. */
 export const ASSISTANT_NAME = 'Loopy';
 export const QUESTIONS_PER_CHAT = 20;
-export const QUESTION_MAX = 500;
+export const QUESTION_MAX = 1500;
 export const QUOTE_MAX = 400;
 export const SCREEN_MAX = 4000;
 export const FEEDBACK_MAX = 500;

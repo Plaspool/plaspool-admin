@@ -83,6 +83,10 @@ export const LISTS = {
     title: 'Banners', domain: 'content', path: '/marketing/banners', key: 'banners',
     row: (b) => ({ Banner: b.title, Shows: b.placement === 'popup' ? 'Popup' : 'Top bar', Status: say(b.status), ...window(b) }),
   },
+  affiliates: {
+    title: 'Affiliates', domain: 'marketing', path: '/marketing/affiliates', key: 'affiliates',
+    row: (a) => ({ Affiliate: a.name ?? a.email, Code: a.code ?? undefined, Status: a.active ? 'Active' : 'Removed', Orders: String(a.orders), 'Points earned': String(a.earned), 'Points now': String(a.balance), 'Points waiting': a.waiting ? String(a.waiting) : undefined }),
+  },
   audiences: {
     title: 'Audiences', domain: 'marketing', path: '/marketing/audiences', key: 'audiences',
     row: (a) => ({ Audience: a.name, 'Who is in it': say(a.kind), 'Extra emails': String(a.memberCount) }),

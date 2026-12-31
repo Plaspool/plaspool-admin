@@ -4,6 +4,8 @@ import type { AssistantBlock, GuideBlock } from '../../../../shared/assistant';
 import { ROLE_INFO, hasDomain, type Domain, type Role } from '../../../../shared/roles';
 import type { Db } from '../../../db/client';
 import { HOW_TO, HOW_TO_IDS, type HowToId } from '../../../mcp/how-to';
+import { AffiliateChange, differences, examplesFor, guideFor, money, rulesInWords, withChange } from '../../../marketing/affiliates/change';
+import { DOUBT_WORDS, type Doubt } from '../../../../shared/marketing/affiliate-earn';
 import type { Json } from '../../../mcp/internal';
 import { costSteps, plan, type Plan, type Task } from '../../../mcp/plans';
 import { DEFAULT_ITEM_GRAMS } from '../../cart/checkout/courier-rates';
@@ -74,6 +76,10 @@ const Words = z.string().trim().max(300).nullish().transform((v) => v || undefin
 const Amount = z.coerce.number().positive().max(100_000_000).nullish().transform((v) => v ?? undefined).catch(undefined);
 
 export class Unclear extends Error {}
+
+/** The model sends null for what it leaves out, and sometimes a number as "₦10,000". */
+const loose = (v: unknown) => (v === null || v === '' ? undefined : typeof v === 'string' && /^₦?\s?[\d,]+(\.\d+)?%?$/.test(v) ? Number(v.replace(/[₦,%\s]/g, '')) : v);
+const AFFILIATE_INPUT = Object.fromEntries(Object.entries(AffiliateChange.shape).map(([key, field]) => [key, z.preprocess(loose, field)]));
 
 /** The product meant, from its name or the screen they are on. Asks instead of guessing when several fit. */
 async function pickVersion(scope: ToolScope, item: string | undefined): Promise<Version> {
@@ -241,6 +247,15 @@ const CHECKS: Check[] = [
     },
   },
   {
+    domain: 'marketing',
+    look: async ({ call }) => {
+      const { checks, payouts } = await call('GET', '/marketing/affiliates');
+      const asked = (payouts as Json[]).filter((p) => p.status === 'requested').length;
+      if (asked) return { title: 'Affiliates want to be paid', detail: `${several(asked, 'payout request is', 'payout requests are')} waiting.`, guide: howTo('affiliate_payouts') };
+      return checks.length ? { title: 'Affiliate sales need checking', detail: `${several(checks.length, 'sale is', 'sales are')} held because it may be the same person again.`, guide: howTo('affiliate_sales') } : null;
+    },
+  },
+  {
     domain: 'payments',
     look: async ({ call }) => {
       const p = await call('GET', '/shop/admin/payments/settings');
@@ -334,6 +349,48 @@ export const ADMIN_TOOLS: Record<string, AssistantTool> = {
       need(scope, about ? about.domain : HOW_TO[task as HowToId].domain);
       const made = await plan(scope.call, about ? await about.task(scope, a) : { task: 'how_to', what: task as HowToId, note: a.details });
       return { data: { ...ready, guide: made.title, steps: made.steps.map((s) => s.title) }, block: guideBlock(made) };
+    },
+  }),
+
+  affiliate_programme: define({
+    description: 'How the affiliate programme is set up now, what real orders earn and save, held sales and payout requests. Use it for any question about affiliates, influencers, their points or the friend discount. look_up affiliates has the people.',
+    domain: 'marketing',
+    status: 'Reading the affiliate settings',
+    properties: { orderNaira: { type: 'number', description: 'An order amount to work out, only if they gave one' } },
+    input: { orderNaira: Amount },
+    run: async ({ call }, { orderNaira }) => {
+      const { settings, checks, payouts, applications } = await call('GET', '/marketing/affiliates');
+      const rules = rulesInWords(settings);
+      const waiting = (payouts as Json[]).filter((p) => p.status === 'requested');
+      return {
+        data: {
+          rules,
+          examples: examplesFor(settings, orderNaira ? Math.round(orderNaira * 100) : undefined),
+          peopleWhoWantToJoin: applications,
+          payoutsAskedFor: waiting.map((p) => ({ affiliate: p.name, amount: money(p.amountMinor) })),
+          heldSales: (checks as Json[]).map((s) => ({ order: s.orderNumber, affiliate: s.affiliate, points: s.points, why: DOUBT_WORDS[s.reason as Doubt] })),
+          alwaysTrue: 'A link counts once for each person and device. The friend discount comes off after the bulk discount and adds to nothing else. Affiliates cannot use their own link or another affiliate link.',
+        },
+        block: { kind: 'stats', title: 'Affiliate settings', period: 'As it stands now', rows: rules },
+      };
+    },
+  }),
+
+  change_affiliate_rules: define({
+    description: 'Puts a button on their screen that walks them through changing the affiliate settings, with every value filled in. Pass everything they asked for in one call and leave out what they did not mention. "10 points for every ₦10,000, at most 250" is earnBy=spend, everyNaira=10000, pointsForEvery=10, mostPointsAnOrder=250.',
+    domain: 'marketing',
+    status: 'Preparing the steps',
+    properties: z.toJSONSchema(AffiliateChange).properties as Record<string, unknown>,
+    input: AFFILIATE_INPUT,
+    run: async (scope, args) => {
+      const change = args as AffiliateChange;
+      const { settings } = await scope.call('GET', '/marketing/affiliates');
+      const next = withChange(settings, change);
+      const made = guideFor(settings, change);
+      return {
+        data: { result: 'A button that starts the steps is now on their screen. Nothing has changed yet: they press Save themselves.', willChange: differences(settings, next), afterThat: examplesFor(next) },
+        block: guideBlock(made),
+      };
     },
   }),
 

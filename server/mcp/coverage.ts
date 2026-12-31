@@ -72,10 +72,10 @@ export const COVERED: Record<string, string[]> = {
   'guide_money_action:create_discount': ['POST /marketing/discounts'],
   'read_store:affiliates': ['GET /marketing/affiliates'],
   'read_store:affiliate': ['GET /marketing/affiliates/people/:email'],
+  change_affiliate_rules: ['PUT /marketing/affiliates/settings'],
+  decide_affiliate_sale: ['POST /marketing/affiliates/sales/:id/decision'],
   'how_to:affiliates': [
-    'PUT /marketing/affiliates/settings',
     'POST /marketing/affiliates/payouts/:id/decision',
-    'POST /marketing/affiliates/sales/:id/decision',
     'POST /marketing/affiliates/people/:email/points',
   ],
   see_affiliate: [
