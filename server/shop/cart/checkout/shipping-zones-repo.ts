@@ -41,6 +41,8 @@ export interface ShippingOptionRow {
   zoneId: string;
   label: string;
   amountMinor: number;
+  includedKg: number;
+  perKgMinor: number;
   estimate: string;
   position: number;
 }
@@ -86,6 +88,8 @@ function toOption(row: Record<string, unknown>): ShippingOptionRow {
     zoneId: String(row.zone_id),
     label: String(row.label),
     amountMinor: Number(row.amount_minor),
+    includedKg: Number(row.included_kg),
+    perKgMinor: Number(row.per_kg_minor),
     estimate: row.estimate == null ? '' : String(row.estimate),
     position: Number(row.position ?? 0),
   };
@@ -116,7 +120,7 @@ export async function listShippingZones(db: Db): Promise<ShippingZoneRow[]> {
       FROM shop_shipping_zones
      ORDER BY position ASC, lower(label) ASC`);
   const optionRes = await db.execute(sql`
-    SELECT id, zone_id, label, amount_minor, estimate, position
+    SELECT id, zone_id, label, amount_minor, included_kg, per_kg_minor, estimate, position
       FROM shop_shipping_options
      ORDER BY position ASC, lower(label) ASC`);
 
@@ -147,7 +151,7 @@ export async function loadShippingZonesForCheckout(db: Db): Promise<readonly Shi
     taxLabel: zone.taxLabel,
     shippingTaxable: zone.shippingTaxable,
     fallback: zone.isFallback || undefined,
-    options: zone.options.map((o) => ({ id: o.id, label: o.label, amountMinor: o.amountMinor })),
+    options: zone.options.map((o) => ({ id: o.id, label: o.label, amountMinor: o.amountMinor, includedKg: o.includedKg, perKgMinor: o.perKgMinor })),
   }));
 }
 
@@ -355,7 +359,7 @@ export async function updateShippingZone(
   if (!row) throw new NotFoundError(id);
 
   const optionRes = await db.execute(sql`
-    SELECT id, zone_id, label, amount_minor, estimate, position
+    SELECT id, zone_id, label, amount_minor, included_kg, per_kg_minor, estimate, position
       FROM shop_shipping_options WHERE zone_id = ${id}
      ORDER BY position ASC, lower(label) ASC`);
   return toZone(row, optionRes.rows.map(toOption));
@@ -401,6 +405,8 @@ export interface ShippingOptionInput {
   zoneId: string;
   label: string;
   amountMinor: number;
+  includedKg?: number;
+  perKgMinor?: number;
   estimate: string;
   position: number;
 }
@@ -413,16 +419,19 @@ export async function createShippingOption(
   const now = Date.now();
   const res = await db.execute(sql`
     INSERT INTO shop_shipping_options
-      (id, zone_id, label, amount_minor, estimate, position, created_at, updated_at)
+      (id, zone_id, label, amount_minor, included_kg, per_kg_minor, estimate, position, created_at, updated_at)
     VALUES (${newOptionId()}, ${input.zoneId}, ${input.label}, ${input.amountMinor},
+            ${input.includedKg ?? 5}, ${input.perKgMinor ?? 0},
             ${input.estimate}, ${input.position}, ${now}, ${now})
-    RETURNING id, zone_id, label, amount_minor, estimate, position`);
+    RETURNING id, zone_id, label, amount_minor, included_kg, per_kg_minor, estimate, position`);
   return toOption(res.rows[0]);
 }
 
 export interface ShippingOptionPatch {
   label?: string;
   amountMinor?: number;
+  includedKg?: number;
+  perKgMinor?: number;
   estimate?: string;
   position?: number;
 }
@@ -445,11 +454,13 @@ export async function updateShippingOption(
     UPDATE shop_shipping_options
        SET label        = COALESCE(${nextLabel}::text, label),
            amount_minor = COALESCE(${nextAmount}::bigint, amount_minor),
+           included_kg  = COALESCE(${patch.includedKg ?? null}::int, included_kg),
+           per_kg_minor = COALESCE(${patch.perKgMinor ?? null}::bigint, per_kg_minor),
            estimate     = COALESCE(${nextEstimate}::text, estimate),
            position     = COALESCE(${nextPosition}::int, position),
            updated_at   = ${now}
      WHERE id = ${id}
-    RETURNING id, zone_id, label, amount_minor, estimate, position`);
+    RETURNING id, zone_id, label, amount_minor, included_kg, per_kg_minor, estimate, position`);
 
   const row = res.rows[0];
   if (!row) throw new NotFoundError(id);

@@ -723,11 +723,56 @@ function OptionsModal({
   );
 }
 
+interface WeightDraft {
+  covers: string;
+  perKg: string;
+}
+
+function readWeight(draft: WeightDraft): { includedKg: number; perKgMinor: number } | { error: string } {
+  const includedKg = Number(draft.covers.trim() || '0');
+  if (!Number.isInteger(includedKg) || includedKg < 0 || includedKg > 1000) {
+    return { error: 'The weight covered must be a whole number of kg, up to 1,000.' };
+  }
+  if (draft.perKg.trim() === '') return { includedKg, perKgMinor: 0 };
+  const perKg = parseMajor(draft.perKg, STORE_CURRENCY);
+  if (!perKg.ok) return { error: moneyRefusalMessage(perKg.reason, STORE_CURRENCY) };
+  return { includedKg, perKgMinor: perKg.minor };
+}
+
+function WeightFields({ draft, onChange }: { draft: WeightDraft; onChange: (next: WeightDraft) => void }) {
+  return (
+    <div className="row" style={{ alignItems: 'flex-start', gap: 'var(--s2)' }}>
+      <div style={{ flex: 1 }}>
+        <AffixField
+          label="Price covers up to"
+          suffix="kg"
+          inputMode="numeric"
+          value={draft.covers}
+          onChange={(e) => onChange({ ...draft, covers: e.target.value })}
+        />
+      </div>
+      <div style={{ flex: 1 }}>
+        <MoneyField
+          label="Each extra kg adds"
+          currency={STORE_CURRENCY}
+          value={draft.perKg}
+          placeholder="0.00"
+          onChange={(e) => onChange({ ...draft, perKg: e.target.value })}
+        />
+      </div>
+    </div>
+  );
+}
+
 function OptionRow({ option, onChanged }: { option: ShopShippingOption; onChanged: () => void }) {
   const toast = useToast();
   const [editing, setEditing] = useState(false);
   const [label, setLabel] = useState(option.label);
   const [amount, setAmount] = useState(plainMajor(option.amountMinor, STORE_CURRENCY));
+  const [weight, setWeight] = useState<WeightDraft>({
+    covers: String(option.includedKg),
+    perKg: option.perKgMinor ? plainMajor(option.perKgMinor, STORE_CURRENCY) : '',
+  });
   const [estimate, setEstimate] = useState(option.estimate);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -742,11 +787,17 @@ function OptionRow({ option, onChanged }: { option: ShopShippingOption; onChange
       setError('Give the option a name. Customers see it at checkout.');
       return;
     }
+    const byWeight = readWeight(weight);
+    if ('error' in byWeight) {
+      setError(byWeight.error);
+      return;
+    }
     setBusy(true);
     try {
       await shopApi.saveShippingOption(option.id, {
         label: label.trim(),
         amountMinor: parsed.minor,
+        ...byWeight,
         estimate: estimate.trim(),
       });
       toast.show(`${label.trim()} saved`);
@@ -778,6 +829,9 @@ function OptionRow({ option, onChanged }: { option: ShopShippingOption; onChange
           <div style={{ fontSize: 'var(--t-md)', fontWeight: 'var(--w-medium)' }}>{option.label}</div>
           <div className="muted" style={{ fontSize: 'var(--t-sm)' }}>
             {money(option.amountMinor, STORE_CURRENCY)}
+            {option.perKgMinor > 0
+              ? ` up to ${option.includedKg} kg, then ${money(option.perKgMinor, STORE_CURRENCY)} per kg`
+              : ' at any weight'}
             {option.estimate ? ` · ${option.estimate}` : ''}
           </div>
         </div>
@@ -810,6 +864,13 @@ function OptionRow({ option, onChanged }: { option: ShopShippingOption; onChange
           <TextField label="Estimate" value={estimate} placeholder="1–2 days" onChange={(e) => setEstimate(e.target.value)} />
         </div>
       </div>
+      <WeightFields
+        draft={weight}
+        onChange={(next) => {
+          setWeight(next);
+          setError(null);
+        }}
+      />
       {error ? (
         <span className="field__error" role="alert">
           {error}
@@ -832,6 +893,7 @@ function NewOptionRow({ zone, onChanged }: { zone: ShopShippingZone; onChanged: 
   const [open, setOpen] = useState(zone.options.length === 0);
   const [label, setLabel] = useState('');
   const [amount, setAmount] = useState('');
+  const [weight, setWeight] = useState<WeightDraft>({ covers: '5', perKg: '' });
   const [estimate, setEstimate] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -846,18 +908,25 @@ function NewOptionRow({ zone, onChanged }: { zone: ShopShippingZone; onChanged: 
       setError(moneyRefusalMessage(parsed.reason, STORE_CURRENCY));
       return;
     }
+    const byWeight = readWeight(weight);
+    if ('error' in byWeight) {
+      setError(byWeight.error);
+      return;
+    }
     setBusy(true);
     try {
       await shopApi.createShippingOption({
         zoneId: zone.id,
         label: label.trim(),
         amountMinor: parsed.minor,
+        ...byWeight,
         estimate: estimate.trim() || undefined,
         position: zone.options.length,
       });
       toast.show(`${label.trim()} added`);
       setLabel('');
       setAmount('');
+      setWeight({ covers: '5', perKg: '' });
       setEstimate('');
       setOpen(false);
       onChanged();
@@ -901,6 +970,13 @@ function NewOptionRow({ zone, onChanged }: { zone: ShopShippingZone; onChanged: 
           <TextField label="Estimate" value={estimate} placeholder="1–2 days" onChange={(e) => setEstimate(e.target.value)} />
         </div>
       </div>
+      <WeightFields
+        draft={weight}
+        onChange={(next) => {
+          setWeight(next);
+          setError(null);
+        }}
+      />
       {error ? (
         <span className="field__error" role="alert">
           {error}
