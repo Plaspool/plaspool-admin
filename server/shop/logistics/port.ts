@@ -15,6 +15,17 @@ export type ProviderId = 'fez' | 'terminal' | 'travella' | 'gigl';
  * `readonly ProviderId[]`.
  */
 export const PROVIDER_IDS = ['fez', 'terminal', 'travella', 'gigl'] as const;
+/**
+ * The couriers the shop offers. To bring one back, uncomment its line.
+ * A parcel already booked with a commented-out courier keeps being tracked.
+ */
+export const OFFERED_PROVIDER_IDS = [
+  // 'fez',
+  // 'terminal',
+  'travella',
+  'gigl',
+] as const satisfies readonly ProviderId[];
+export const isOffered = (id: string): boolean => (OFFERED_PROVIDER_IDS as readonly string[]).includes(id);
 export const SETTINGS_PROVIDER_IDS = ['manual', ...PROVIDER_IDS] as const;
 
 /**

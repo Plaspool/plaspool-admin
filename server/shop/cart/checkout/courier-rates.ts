@@ -7,7 +7,7 @@ import { logisticsEnv } from '../../logistics/config';
 import type { LogisticsEnv } from '../../logistics/config';
 import { resolveLogisticsDeps } from '../../logistics/deps';
 import { matchExport, readExports } from '../../logistics/exports';
-import { NEEDS_SHIP_FROM, PRICES_BY_DISTANCE, PROVIDER_IDS, QUOTE_IS_CHARGED } from '../../logistics/port';
+import { isOffered, NEEDS_SHIP_FROM, PRICES_BY_DISTANCE, PROVIDER_IDS, QUOTE_IS_CHARGED } from '../../logistics/port';
 import type { LogisticsProvider, ParcelInput, ParcelLine, ProviderId } from '../../logistics/port';
 import { courierOptionId, isCourierOptionId, parseCourierOption } from '../../logistics/option-id';
 import { getLogisticsSettings } from '../../logistics/repo';
@@ -222,7 +222,7 @@ export function checkoutCouriers(settings: LogisticsSettings): ProviderId[] {
 }
 
 export function canQuote(settings: LogisticsSettings, id: ProviderId): boolean {
-  if (resolveLogisticsDeps().providerFor(id) === null || !checkoutPricingAllowed(id)) return false;
+  if (!isOffered(id) || resolveLogisticsDeps().providerFor(id) === null || !checkoutPricingAllowed(id)) return false;
   return !NEEDS_SHIP_FROM[id] || shipFromMissing(settings.shipFrom).length === 0;
 }
 
