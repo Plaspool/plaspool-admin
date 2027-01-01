@@ -191,7 +191,7 @@ export function registerShopTools(
   tool(server, 'update_cart_item', {
     description: 'Change how many of a basket item there are. Quantity 0 removes it.',
     input: { lineId: z.string().min(1).max(128), quantity: z.number().int().min(0).max(1000) },
-    hints: { ...WRITE, idempotentHint: true },
+    hints: { ...WRITE, destructiveHint: true, idempotentHint: true },
     run: async ({ lineId, quantity }) => {
       const id = await needCart();
       const path = `/shop/cart/lines/${encodeURIComponent(lineId)}`;
