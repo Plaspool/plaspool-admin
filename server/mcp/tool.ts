@@ -4,7 +4,7 @@ import { BadRequestError, NotFoundError } from '../repo/errors';
 import { isDatabaseDown } from '../db/client';
 import { CallError } from './internal';
 
-export const READ = { readOnlyHint: true, openWorldHint: false } as const;
+export const READ = { readOnlyHint: true, destructiveHint: false, openWorldHint: false } as const;
 export const WRITE = { readOnlyHint: false, destructiveHint: false, openWorldHint: false } as const;
 
 interface Hints {

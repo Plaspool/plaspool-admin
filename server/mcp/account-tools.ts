@@ -79,7 +79,7 @@ export function registerAccountTools(server: McpServer, a: { db: Db; call: Call;
       phone: z.string().min(7).max(40),
       name: z.string().max(200).optional(),
     },
-    hints: WRITE,
+    hints: { ...WRITE, destructiveHint: true },
     run: async ({ quantity, areaId, address, phone, name }) => {
       const made = await call('POST', '/marketing/me/returns', {
         qtyDeclared: quantity,
@@ -120,7 +120,7 @@ export function registerAccountTools(server: McpServer, a: { db: Db; call: Call;
       key: z.string().min(1).max(120),
       answers: z.record(z.string().min(1).max(40), z.string().max(2000)).optional(),
     },
-    hints: WRITE,
+    hints: { ...WRITE, destructiveHint: true },
     run: async ({ key, answers }) => {
       const { grant } = await call('POST', `/marketing/me/promotions/${encodeURIComponent(key)}/apply`, {
         ...(answers ? { evidence: answers } : {}),
@@ -152,7 +152,7 @@ export function registerAccountTools(server: McpServer, a: { db: Db; call: Call;
       title: z.string().max(200).optional(),
       name: z.string().max(120).optional().describe('The name to show, when the account has none'),
     },
-    hints: WRITE,
+    hints: { ...WRITE, destructiveHint: true },
     run: async ({ productSlug, rating, review, title, name }) => {
       const sent = await call('POST', '/shop/reviews/submit', {
         productSlug,
@@ -197,7 +197,7 @@ export function registerAccountTools(server: McpServer, a: { db: Db; call: Call;
     description:
       'Turn affiliate points into a code for money off filament. Read see_affiliate first, tell the customer how much the points are worth, and only call this after they say yes. The points are spent straight away. The code works once, at checkout.',
     input: { points: z.number().int().min(1).max(10_000_000) },
-    hints: WRITE,
+    hints: { ...WRITE, destructiveHint: true },
     run: async ({ points }) => {
       const { voucher } = await call('POST', '/marketing/me/affiliate/voucher', { points });
       return { code: voucher.code, worth: moneyText(voucher.amountMinor) };
